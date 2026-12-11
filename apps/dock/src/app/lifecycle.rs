@@ -229,6 +229,7 @@ pub fn run() -> Result<()> {
             taskbar_worker: None,
             taskbar_retry: false,
             taskbar_attempts: 0,
+            taskbar_owned: false,
             fullscreen: false,
             smart_hidden: false,
             peek_until: None,
@@ -450,6 +451,11 @@ pub fn run() -> Result<()> {
         startup.elapsed().as_millis()
     ));
     message_loop();
+    APP.with_borrow_mut(|app| {
+        if let Some(app) = app {
+            app.menubar = None;
+        }
+    });
     // The taskbar's overlay calls go back to Explorer.
     crate::overlays::stop();
     // SAFETY: The drop target was registered on this window in this thread.
@@ -622,6 +628,10 @@ impl App {
     /// Explorer can block on taking over the taskbar, especially after it
     /// restarts. Coalesce notifications while the worker owns that request.
     pub(super) fn request_taskbar(&mut self, rebuild: bool) -> Result<()> {
+        if rebuild && self.taskbar_owned {
+            self.taskbar_owned = false;
+            self.sync_live_tray();
+        }
         if self.taskbar_worker.is_some() {
             self.taskbar_retry |= rebuild;
             return Ok(());
@@ -650,10 +660,12 @@ impl App {
     pub(super) fn taskbar_taken(&mut self, rebuild: bool, hidden: bool) -> Result<()> {
         // The worker has finished its Explorer call and posted this reply.
         self.taskbar_worker = None;
+        self.taskbar_owned = hidden;
         if std::mem::take(&mut self.taskbar_retry) {
             return self.request_taskbar(true);
         }
         if !hidden {
+            self.sync_live_tray();
             // Explorer is still starting or recreated its taskbar during our
             // request. Retry briefly without blocking the UI or polling forever.
             if self.taskbar_attempts < TASKBAR_MAX_ATTEMPTS {
@@ -673,6 +685,8 @@ impl App {
             self.appbar = AppBar::register(self.visual, APPBAR_CALLBACK);
             self.menubar = None;
             self.apply_menu_bar_setting();
+        } else {
+            self.sync_live_tray();
         }
         self.stage = None;
         self.refresh()

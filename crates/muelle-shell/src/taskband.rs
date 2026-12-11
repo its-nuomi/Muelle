@@ -20,7 +20,7 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM},
         UI::WindowsAndMessaging::{
-            EnumChildWindows, FindWindowW, GetClassNameW, GetPropW, IsWindow, SetPropW, WM_USER,
+            EnumChildWindows, GetClassNameW, GetPropW, IsWindow, SetPropW, WM_USER,
         },
     },
     core::{BOOL, PCWSTR, w},
@@ -101,7 +101,18 @@ impl Progress {
 
 fn tray() -> Option<HWND> {
     // SAFETY: Read-only lookup with a static class name.
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()
+    crate::taskbar::explorer_taskbar()
+}
+
+/// Give external ITaskbarList callers the same task band when their class
+/// lookup reaches our proxy. This only sets a property on the proxy.
+pub fn mirror_target(shell: HWND, proxy: HWND) -> windows::core::Result<()> {
+    // SAFETY: Both names and handles are scalar. The property belongs to our window.
+    let target = unsafe { GetPropW(shell, PROPERTY) };
+    if !target.is_invalid() {
+        unsafe { SetPropW(proxy, PROPERTY, Some(target))? };
+    }
+    Ok(())
 }
 
 /// Explorer's task band, where the property points when nobody took it.

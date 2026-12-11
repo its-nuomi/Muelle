@@ -271,7 +271,7 @@ pub fn open_start_menu() {
     // SAFETY: A lookup and a queued system command to Explorer's taskbar,
     // which opens Start for it; nothing is read back.
     let asked = unsafe {
-        FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|taskbar| {
+        crate::taskbar::explorer_taskbar().is_some_and(|taskbar| {
             PostMessageW(
                 Some(taskbar),
                 WM_SYSCOMMAND,
@@ -652,6 +652,11 @@ fn foreground_is_tray_context(front: HWND) -> bool {
         return true;
     }
     let class = crate::tracker::class_name(front);
+    if matches!(class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        && !crate::taskbar::is_explorer_window(front)
+    {
+        return false;
+    }
     // SAFETY: Read-only Win32 queries on a live or transiently destroyed HWND.
     let (visible, in_menu, style, ex_style, is_shell_desktop, covers_monitor) = unsafe {
         let visible = IsWindowVisible(front).as_bool();

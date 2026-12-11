@@ -10,6 +10,14 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### English
 
+- The menu bar mirrors live images for tray icons shown in the Windows
+  taskbar. Their original app menus open near the menu bar, and hidden icons
+  stay in the Windows overflow flyout. Set `menuBarLiveTray` to `false` in
+  the configuration file to use the previous tray behavior.
+- Opening the Windows overflow flyout keeps the promoted tray icons visible
+  while Explorer moves its taskbar controls.
+- Switching input languages or IME modes keeps neighboring menu bar icons in place.
+- The menu bar's input indicator follows Windows keyboard layout shortcuts.
 - Native glass backdrop blur on Windows 10 (version 1903 and later) for the
   dock, menu bar, popups and search window, using Windows' host backdrop
   composition when transparency effects are on and falling back cleanly to
@@ -17,6 +25,16 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### Español
 
+- La barra superior refleja en directo los iconos de bandeja visibles en la
+  barra de tareas de Windows. Sus menús se abren cerca de la barra superior y
+  los iconos ocultos siguen en el panel de Windows. Configura
+  `menuBarLiveTray` en `false` para volver al comportamiento anterior.
+- Al abrir el panel de iconos ocultos de Windows, los iconos visibles
+  permanecen en la barra superior mientras Explorer mueve sus controles.
+- Los iconos de la barra superior mantienen su posición al cambiar de idioma
+  o de modo de entrada.
+- El indicador de entrada de la barra superior se actualiza con los atajos
+  de teclado de Windows.
 - Cristal translúcido nativo en Windows 10 (versión 1903 y posteriores) para el
   dock, la barra superior, los paneles emergentes y la ventana de búsqueda,
   usando la composición de fondo del sistema cuando los efectos de

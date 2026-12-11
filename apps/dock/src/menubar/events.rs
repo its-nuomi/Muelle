@@ -214,9 +214,16 @@ impl MenuBar {
             .zones
             .iter()
             .find(|(left, right, _)| x >= *left && x < *right)
-            && let Some(tray) = &self.tray
+            && let Some(tray) = &self.tray_input
         {
-            tray.invoke(*id, true);
+            tray.invoke(*id, true, self.hwnd, self.tray_click_point(x, y));
+        }
+    }
+
+    fn tray_click_point(&self, x: f32, y: f32) -> POINT {
+        POINT {
+            x: self.bounds.left + x as i32,
+            y: self.bounds.top + y as i32,
         }
     }
 
@@ -308,8 +315,8 @@ impl MenuBar {
         };
         match hit.map(|(_, _, action)| *action) {
             Some(Action::TrayIcon(id)) => {
-                if let Some(tray) = &self.tray {
-                    tray.invoke(id, false);
+                if let Some(tray) = &self.tray_input {
+                    tray.invoke(id, false, self.hwnd, self.tray_click_point(x, y));
                 }
             }
             Some(Action::AccessoryIndicator) => {}
@@ -496,7 +503,7 @@ impl MenuBar {
         }
         let appearance = appearance::menu_bar();
         let input = system::input_language();
-        self.sync_input_timer(input.as_deref());
+        self.sync_input_timer(input.is_some());
         let look = Look {
             tray: self
                 .tray
@@ -564,11 +571,15 @@ impl MenuBar {
         }
     }
 
-    /// Reads the IME mode again only while the language in front has one.
-    fn sync_input_timer(&self, input: Option<&str>) {
-        // SAFETY: A timer on our own window; setting an existing id replaces it.
+    fn sync_input_timer(&self, wanted: bool) {
+        // SetTimer resets the deadline of an existing timer. Other status
+        // refreshes must not postpone the input check.
+        if wanted == self.look.as_ref().is_some_and(|look| look.input.is_some()) {
+            return;
+        }
+        // SAFETY: Timer owned by this window.
         unsafe {
-            if input.is_some_and(|input| input.contains(':')) {
+            if wanted {
                 SetTimer(Some(self.hwnd), INPUT_TIMER, INPUT_EVERY_MS, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), INPUT_TIMER);
@@ -576,13 +587,19 @@ impl MenuBar {
         }
     }
 
-    /// Redraws when the IME mode in front changed since the last draw.
+    /// Redraws when the foreground layout or IME mode changes.
     pub fn input_tick(&mut self, gfx: &Gfx) -> Result<()> {
-        let shown = self.look.as_ref().and_then(|look| look.input.as_deref());
-        if system::input_language().as_deref() == shown {
+        let Some(look) = &self.look else {
+            return self.refresh(gfx);
+        };
+        let input = system::input_language();
+        if input == look.input {
             return Ok(());
         }
-        self.refresh(gfx)
+        let mut look = look.clone();
+        self.sync_input_timer(input.is_some());
+        look.input = input;
+        self.apply_look(gfx, look)
     }
 
     /// A new sample of the system monitor; redraws if what it shows changed.

@@ -17,26 +17,107 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM},
+        Foundation::{COLORREF, CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM},
+        System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        },
         UI::{
             Controls::TTM_POP,
             Shell::{ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage},
             WindowsAndMessaging::{
-                FindWindowExW, FindWindowW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor,
-                GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowRect,
-                GetWindowThreadProcessId, IsWindow, LWA_ALPHA, PostMessageW, SW_HIDE,
-                SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-                ShowWindowAsync, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+                FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor,
+                GetLayeredWindowAttributes, GetShellWindow, GetWindow, GetWindowLongPtrW,
+                GetWindowRect, GetWindowThreadProcessId, IsWindow, LWA_ALPHA, PostMessageW,
+                SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
+                SetWindowPos, ShowWindowAsync, WS_EX_LAYERED, WS_EX_TRANSPARENT,
             },
         },
     },
-    core::{PCWSTR, w},
+    core::{PCWSTR, PWSTR, w},
 };
 
 const PRIMARY: PCWSTR = w!("Shell_TrayWnd");
 const SECONDARY: PCWSTR = w!("Shell_SecondaryTrayWnd");
 const GHOST_STYLES: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+
+/// The desktop shell's owner. A same-named taskbar in a different process
+/// is not trusted for Shell commands or taskbar restoration.
+pub fn explorer_pid() -> Option<u32> {
+    static KNOWN: std::sync::Mutex<Option<(isize, u32)>> = std::sync::Mutex::new(None);
+    let shell = unsafe { GetShellWindow() };
+    let pid = window_pid(shell);
+    if pid == 0 {
+        return None;
+    }
+    let identity = (shell.0 as isize, pid);
+    if KNOWN
+        .lock()
+        .ok()
+        .is_some_and(|known| *known == Some(identity))
+    {
+        return Some(pid);
+    }
+    let mut path = [0u16; 32768];
+    let mut len = path.len() as u32;
+    // SAFETY: Query-only handle with a bounded output buffer. Always closed.
+    let queried = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        result
+    };
+    queried.ok()?;
+    if !is_explorer_image(&String::from_utf16_lossy(path.get(..len as usize)?)) {
+        return None;
+    }
+    if let Ok(mut known) = KNOWN.lock() {
+        *known = Some(identity);
+    }
+    Some(pid)
+}
+
+fn is_explorer_image(image: &str) -> bool {
+    Path::new(image)
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: The supplied PID buffer is writable.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+pub fn is_explorer_window(hwnd: HWND) -> bool {
+    explorer_pid().is_some_and(|pid| pid == window_pid(hwnd))
+}
+
+/// Finds the primary taskbar even when an independent tray proxy is first
+/// in the class lookup order.
+pub fn explorer_taskbar() -> Option<HWND> {
+    taskbar_windows(PRIMARY, explorer_pid()?).next()
+}
+
+fn taskbar_windows(class: PCWSTR, pid: u32) -> impl Iterator<Item = HWND> {
+    let mut previous = None;
+    std::iter::from_fn(move || {
+        while let Ok(hwnd) = unsafe { FindWindowExW(None, previous, class, None) } {
+            previous = Some(hwnd);
+            if window_pid(hwnd) == pid {
+                return Some(hwnd);
+            }
+        }
+        None
+    })
+}
 
 fn state_file() -> PathBuf {
     PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
@@ -61,7 +142,7 @@ fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
     // A logon task can run before Explorer creates Shell_TrayWnd. Saving
     // an absent shell's state would lose the user's original preference.
     // SAFETY: Read-only lookup; a secondary bar alone cannot supply GETSTATE.
-    if bars.is_empty() || unsafe { FindWindowW(PRIMARY, None) }.is_err() {
+    if bars.is_empty() || explorer_taskbar().is_none() {
         return false;
     }
     let Some(autohide) = autohide_enabled() else {
@@ -130,7 +211,7 @@ pub fn give_back() -> bool {
     restore_saved(&state_file(), |original| {
         let bars = taskbars();
         // SAFETY: Read-only lookup of Explorer's primary taskbar.
-        if bars.is_empty() || unsafe { FindWindowW(PRIMARY, None) }.is_err() {
+        if bars.is_empty() || explorer_taskbar().is_none() {
             return original.is_none();
         }
         let mut restored = true;
@@ -306,25 +387,19 @@ fn in_lower_half(screen: RECT, point: POINT) -> bool {
 }
 
 fn taskbars() -> Vec<HWND> {
-    let mut found = Vec::new();
-    // SAFETY: Read-only calls with valid static strings.
-    unsafe {
-        if let Ok(hwnd) = FindWindowW(PRIMARY, None) {
-            found.push(hwnd);
-        }
-        let mut previous = None;
-        while let Ok(hwnd) = FindWindowExW(None, previous, SECONDARY, None) {
-            found.push(hwnd);
-            previous = Some(hwnd);
-        }
-    }
-    found
+    let Some(pid) = explorer_pid() else {
+        return Vec::new();
+    };
+    taskbar_windows(PRIMARY, pid)
+        .take(1)
+        .chain(taskbar_windows(SECONDARY, pid))
+        .collect()
 }
 
 fn appbar_data() -> APPBARDATA {
     APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,
-        hWnd: taskbars().first().copied().unwrap_or_default(),
+        hWnd: explorer_taskbar().unwrap_or_default(),
         ..Default::default()
     }
 }
@@ -337,7 +412,7 @@ fn autohide_enabled() -> Option<bool> {
     let present = unsafe {
         !data.hWnd.is_invalid()
             && IsWindow(Some(data.hWnd)).as_bool()
-            && FindWindowW(PRIMARY, None).ok() == Some(data.hWnd)
+            && explorer_taskbar() == Some(data.hWnd)
     };
     present.then_some(state as u32 & ABS_AUTOHIDE != 0)
 }
@@ -413,6 +488,14 @@ fn is_ghosted(hwnd: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_image_check_uses_the_exact_basename() {
+        assert!(is_explorer_image(r"C:\Windows\EXPLORER.EXE"));
+        assert!(!is_explorer_image(r"C:\Other\explorer.exe.backup"));
+        assert!(!is_explorer_image(r"C:\Windows\TrayProxy.exe"));
+        assert!(!is_explorer_window(HWND::default()));
+    }
 
     struct Backup(PathBuf);
 

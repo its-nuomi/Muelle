@@ -421,7 +421,9 @@ fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
             Some((&raw mut desc).cast()),
         )
     };
-    if written == 0 || desc.bmWidth <= 0 || desc.bmHeight <= 0 {
+    // Notification icons can be supplied by another process. Bound the DIB
+    // allocation before multiplying the bitmap dimensions.
+    if written == 0 || !(1..=1024).contains(&desc.bmWidth) || !(1..=1024).contains(&desc.bmHeight) {
         return None;
     }
     let (width, height) = (desc.bmWidth as u32, desc.bmHeight as u32);

@@ -733,6 +733,7 @@ pub(crate) struct App {
     taskbar_worker: Option<thread::JoinHandle<()>>,
     taskbar_retry: bool,
     taskbar_attempts: u8,
+    taskbar_owned: bool,
     fullscreen: bool,
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for

@@ -1232,9 +1232,12 @@ impl Gfx {
         let height = (16.0 * scale).round();
         let box_width = (metrics.width + 8.0 * scale).max(height).round();
         let gap = (4.0 * scale).round();
-        let width = mode
+        let content_width = mode
             .as_ref()
             .map_or(box_width, |(_, mode)| (box_width + gap + mode.width).ceil());
+        // Reserve room for the language and an IME glyph even in the EN state.
+        let width = (48.0 * scale).round();
+        let left = ((width - content_width) / 2.0).round();
         let stroke = (1.2 * scale).max(1.0);
         let brush = self.draw(width as u32, height as u32, |dc| {
             // SAFETY: The brush and layouts live for the drawing calls.
@@ -1244,9 +1247,9 @@ impl Gfx {
                 dc.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
-                            left: stroke / 2.0,
+                            left: left + stroke / 2.0,
                             top: stroke / 2.0,
-                            right: box_width - stroke / 2.0,
+                            right: left + box_width - stroke / 2.0,
                             bottom: height - stroke / 2.0,
                         },
                         radiusX: radius,
@@ -1258,7 +1261,7 @@ impl Gfx {
                 );
                 dc.DrawTextLayout(
                     Vector2 {
-                        X: ((box_width - metrics.width) / 2.0).round(),
+                        X: left + ((box_width - metrics.width) / 2.0).round(),
                         Y: ((height - metrics.height) / 2.0).round(),
                     },
                     &layout,
@@ -1268,7 +1271,7 @@ impl Gfx {
                 if let Some((layout, metrics)) = &mode {
                     dc.DrawTextLayout(
                         Vector2 {
-                            X: box_width + gap,
+                            X: left + box_width + gap,
                             Y: ((height - metrics.height) / 2.0).round(),
                         },
                         layout,
@@ -1832,6 +1835,26 @@ mod recovery_tests {
             DispatcherQueueOptions,
         },
     };
+
+    #[test]
+    fn input_labels_use_the_same_slot_across_ime_modes_and_dpi() -> Result<()> {
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let english = gfx.input_brush("EN", scale, Ink::Dark)?;
+            for label in ["ZH:A", "ZH:中", "JA:Ａ", "KO:한"] {
+                let brush = gfx.input_brush(label, scale, Ink::Dark)?;
+                assert_eq!(brush.width, english.width, "{label} at {scale}x");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn labels_follow_the_first_letter_instead_of_the_ui_locale() {

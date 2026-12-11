@@ -1,4 +1,5 @@
 //! Read-only identity and icon cache. Never changes Windows' visibility choices.
+use super::proxy::{self, Key};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -14,10 +15,7 @@ use windows::{
             },
         },
         UI::{
-            Shell::{
-                KF_FLAG_DEFAULT, NOTIFYICONIDENTIFIER, SHGetKnownFolderPath,
-                Shell_NotifyIconGetRect,
-            },
+            Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath},
             WindowsAndMessaging::{
                 EnumWindows, FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE,
             },
@@ -49,8 +47,8 @@ pub(super) struct Record {
     pub executable: Option<PathBuf>,
 }
 
-struct Key(HKEY);
-impl Drop for Key {
+struct RegistryKey(HKEY);
+impl Drop for RegistryKey {
     fn drop(&mut self) {
         // SAFETY: This key was opened by us and has a single owner.
         unsafe {
@@ -125,7 +123,7 @@ pub(super) fn records() -> Vec<Record> {
         if RegOpenKeyExW(HKEY_CURRENT_USER, PATH, None, KEY_READ, &mut root).is_err() {
             return Vec::new();
         }
-        let root = Key(root);
+        let root = RegistryKey(root);
         let mut records = Vec::new();
         for index in 0..4096 {
             let mut name = [0u16; 256];
@@ -151,7 +149,7 @@ pub(super) fn records() -> Vec<Record> {
             if RegOpenKeyExW(root.0, PCWSTR(name.as_ptr()), None, KEY_READ, &mut key).is_err() {
                 continue;
             }
-            let key = Key(key);
+            let key = RegistryKey(key);
             // Visibility comes from the live tray tree, not this historical
             // preference: Windows' own default-visible icons can omit it.
             records.push(Record {
@@ -191,7 +189,7 @@ pub(super) fn snapshot(id: u64) -> Option<Vec<u8>> {
         .ok()
         .ok()?;
     }
-    let key = Key(key);
+    let key = RegistryKey(key);
     value(key.0, w!("IconSnapshot"), RRF_RT_REG_BINARY, 256 * 1024)
 }
 
@@ -260,25 +258,20 @@ pub(super) fn owners(records: &[Record]) -> HashMap<PathBuf, Vec<isize>> {
 }
 
 pub(super) fn location(
+    explorer: HWND,
     record: &Record,
     owners: &HashMap<PathBuf, Vec<isize>>,
-) -> Option<windows::Win32::Foundation::RECT> {
-    let mut identifier = NOTIFYICONIDENTIFIER {
-        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
-        ..Default::default()
-    };
+) -> Option<(Key, windows::Win32::Foundation::RECT)> {
     if let Some(guid) = record.guid {
-        identifier.guidItem = guid;
-        // SAFETY: Shell validates a documented GUID identity without invoking the app.
-        return unsafe { Shell_NotifyIconGetRect(&identifier).ok() };
+        let key = Key::guid(guid);
+        return proxy::native_rect(explorer, key).map(|rect| (key, rect));
     }
-    identifier.uID = record.uid?;
+    let uid = record.uid?;
     let path = path_key(record.executable.as_ref()?);
     for window in owners.get(&path)? {
-        identifier.hWnd = HWND(*window as _);
-        // SAFETY: Exact executable + HWND + UID, not tooltip or basename guessing.
-        if let Ok(rect) = unsafe { Shell_NotifyIconGetRect(&identifier) } {
-            return Some(rect);
+        let key = Key::Window(*window as u32, uid);
+        if let Some(rect) = proxy::native_rect(explorer, key) {
+            return Some((key, rect));
         }
     }
     None

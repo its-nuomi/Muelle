@@ -1,37 +1,43 @@
-//! Promoted Windows notification icons. No taskbar reveal, injection or polling.
-//! Windows remains the visibility authority. UIA and registry access run off UI.
+//! Windows' promoted notification icons. UIA owns visibility and ordering.
+//! The optional shadow window supplies live images and native click callbacks.
 #[cfg(test)]
 #[path = "tray/fixture.rs"]
 mod fixture;
 #[path = "tray/native.rs"]
 mod native;
+#[path = "tray/order.rs"]
+mod order;
+#[path = "tray/protocol.rs"]
+mod protocol;
+#[path = "tray/proxy.rs"]
+mod proxy;
 #[path = "tray/registry.rs"]
 mod registry;
-pub fn registry_path() -> windows::core::PCWSTR {
-    registry::PATH
-}
 
-use muelle_shell::icons::IconImage;
+use muelle_shell::{icons::IconImage, taskbar};
 use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicIsize, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     time::{Duration, Instant},
 };
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, WPARAM},
+    Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
     System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
-    UI::WindowsAndMessaging::PostMessageW,
+    UI::{Accessibility::IUIAutomationElement, WindowsAndMessaging::PostMessageW},
 };
+
+pub fn registry_path() -> windows::core::PCWSTR {
+    registry::PATH
+}
 
 #[derive(Clone)]
 pub struct Icon {
     pub id: u64,
     pub name: String,
     pub image: Arc<IconImage>,
-    png: Arc<[u8]>,
 }
 #[derive(Clone, Default)]
 pub struct Snapshot(Arc<Vec<Icon>>);
@@ -47,28 +53,61 @@ impl PartialEq for Snapshot {
 }
 
 enum Command {
-    Refresh,
+    Wake,
     Invoke(u64, bool),
 }
+
 #[derive(Clone)]
 struct Signal {
     sender: SyncSender<Command>,
-    pending: Arc<AtomicBool>,
+    refresh_pending: Arc<AtomicBool>,
+    live_pending: Arc<AtomicBool>,
 }
 impl Signal {
-    fn refresh(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel)
-            && self.sender.try_send(Command::Refresh).is_err()
-        {
-            self.pending.store(false, Ordering::Release);
+    fn wake(&self, pending: &AtomicBool) {
+        if !pending.swap(true, Ordering::AcqRel) {
+            // A full queue already guarantees a wake-up. The flag is checked
+            // independently of the command, so the latest update is retained.
+            let _ = self.sender.try_send(Command::Wake);
         }
     }
+    fn refresh(&self) {
+        self.wake(&self.refresh_pending);
+    }
+    fn live(&self) {
+        self.wake(&self.live_pending);
+    }
 }
-pub struct Watch {
+
+#[derive(Clone)]
+pub struct Interaction {
     signal: Signal,
+    live: Arc<proxy::Live>,
+}
+impl Interaction {
+    pub fn geometry(&self, hwnd: isize, slots: Vec<(u64, RECT)>) {
+        self.live.geometry(hwnd, slots);
+    }
+
+    pub fn invoke(&self, id: u64, context: bool, window: HWND, point: POINT) {
+        with_uia_fallback(self.live.invoke(id, context, window, point), || {
+            let _ = self.signal.sender.try_send(Command::Invoke(id, context));
+        });
+    }
+}
+
+fn with_uia_fallback(delivered: bool, fallback: impl FnOnce()) {
+    if !delivered {
+        fallback();
+    }
+}
+
+pub struct Watch {
+    interaction: Interaction,
     snapshot: Arc<Mutex<Snapshot>>,
     target: Arc<AtomicIsize>,
     stopped: Arc<AtomicBool>,
+    host: Option<proxy::Host>,
 }
 impl Watch {
     pub fn new(hwnd: isize, message: u32) -> Option<Self> {
@@ -76,200 +115,335 @@ impl Watch {
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let target = Arc::new(AtomicIsize::new(hwnd));
         let stopped = Arc::new(AtomicBool::new(false));
-        let output = snapshot.clone();
-        let window = target.clone();
-        let stop = stopped.clone();
-        let signal = Signal {
-            sender,
-            pending: Arc::new(AtomicBool::new(false)),
+        let interaction = Interaction {
+            signal: Signal {
+                sender,
+                refresh_pending: Arc::new(AtomicBool::new(false)),
+                live_pending: Arc::new(AtomicBool::new(false)),
+            },
+            live: Arc::new(proxy::Live::default()),
         };
-        let events = signal.clone();
-        let pending = signal.pending.clone();
+        let (input, output, window, stop) = (
+            interaction.clone(),
+            snapshot.clone(),
+            target.clone(),
+            stopped.clone(),
+        );
         std::thread::Builder::new()
             .name("tray-icons".into())
             .spawn(move || {
-                // SAFETY: The worker owns the MTA and all UIA interfaces, destroyed
-                // before CoUninitialize; no UI thread waits for a provider.
-                if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }.is_err() {
-                    return;
+                Worker {
+                    interaction: input,
+                    output,
+                    window,
+                    stop,
+                    bindings: Vec::new(),
+                    message,
                 }
-                if let Ok(mut client) = native::Client::new(events) {
-                    let mut last_scan = Instant::now() - Duration::from_secs(1);
-                    let mut retry = None;
-                    while !stop.load(Ordering::Acquire) {
-                        let mut command = match retry {
-                            Some(delay) => match receiver.recv_timeout(delay) {
-                                Ok(command) => command,
-                                Err(RecvTimeoutError::Timeout) => Command::Refresh,
-                                Err(RecvTimeoutError::Disconnected) => break,
-                            },
-                            None => match receiver.recv() {
-                                Ok(command) => command,
-                                Err(_) => break,
-                            },
-                        };
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                        // Coalesce provider bursts without delaying user actions.
-                        if matches!(command, Command::Refresh) {
-                            let wait =
-                                Duration::from_millis(250).saturating_sub(last_scan.elapsed());
-                            let until = Instant::now() + wait;
-                            while Instant::now() < until {
-                                match receiver
-                                    .recv_timeout(until.saturating_duration_since(Instant::now()))
-                                {
-                                    Ok(next @ Command::Invoke(_, _)) => {
-                                        command = next;
-                                        break;
-                                    }
-                                    Ok(Command::Refresh) => {}
-                                    Err(_) => break,
-                                }
-                            }
-                            pending.store(false, Ordering::Release);
-                        }
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let records = registry::records();
-                        let owners = registry::owners(&records);
-                        let buttons = if records.is_empty() {
-                            Vec::new()
-                        } else {
-                            client.buttons().unwrap_or_default()
-                        };
-                        // Retry only a failed attachment (startup/Explorer restart).
-                        // An attached, idle tray blocks on events without polling.
-                        retry = if !records.is_empty() && !client.connected() {
-                            Some(retry.map_or(Duration::from_secs(1), |d: Duration| {
-                                (d * 2).min(Duration::from_secs(30))
-                            }))
-                        } else {
-                            None
-                        };
-                        let old = output.lock().map(|s| s.clone()).unwrap_or_default();
-                        let locations: Vec<_> = records
-                            .iter()
-                            .filter_map(|r| registry::location(r, &owners).map(|rect| (r.id, rect)))
-                            .collect();
-                        let mut icons = Vec::new();
-                        for record in records {
-                            let Some((_, rect)) = locations.iter().find(|(id, _)| *id == record.id)
-                            else {
-                                continue;
-                            };
-                            let mut matches =
-                                buttons.iter().filter(|b| native::contains(b.rect, *rect));
-                            let Some(button) = matches.next() else {
-                                continue;
-                            };
-                            if matches.next().is_some() {
-                                continue;
-                            }
-                            // Never paint two cached records for one live button or
-                            // guess which app to activate when identities disagree.
-                            if locations
-                                .iter()
-                                .filter(|(_, r)| native::contains(button.rect, *r))
-                                .count()
-                                != 1
-                            {
-                                continue;
-                            }
-                            if let Command::Invoke(id, context) = command
-                                && id == record.id
-                                && let Err(error) = native::Client::invoke(button, context)
-                            {
-                                muelle_shell::log::line(&format!(
-                                    "bandeja: acción no disponible ({:?})",
-                                    error.code()
-                                ));
-                            }
-                            let Some(png) = registry::snapshot(record.id) else {
-                                continue;
-                            };
-                            let previous = old
-                                .icons()
-                                .iter()
-                                .find(|i| i.id == record.id && i.png.as_ref() == png);
-                            let image = previous
-                                .map(|i| i.image.clone())
-                                .or_else(|| decode(&png).map(Arc::new));
-                            let Some(image) = image else {
-                                continue;
-                            };
-                            icons.push((
-                                rect.left,
-                                Icon {
-                                    id: record.id,
-                                    name: button.name.clone(),
-                                    image,
-                                    png: previous.map_or_else(|| Arc::from(png), |i| i.png.clone()),
-                                },
-                            ));
-                        }
-                        icons.sort_by_key(|(left, _)| *left);
-                        let icons: Vec<_> = icons.into_iter().map(|(_, i)| i).collect();
-                        let changed = icons.len() != old.icons().len()
-                            || icons.iter().zip(old.icons()).any(|(a, b)| {
-                                a.id != b.id || a.name != b.name || !Arc::ptr_eq(&a.image, &b.image)
-                            });
-                        if changed {
-                            if let Ok(mut state) = output.lock() {
-                                *state = Snapshot(Arc::new(icons));
-                            }
-                            let hwnd = window.load(Ordering::Acquire);
-                            if hwnd != 0 {
-                                // SAFETY: Target is cleared before Watch drops. Posting
-                                // only; never wait on the UI thread from a provider.
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        Some(HWND(hwnd as _)),
-                                        message,
-                                        WPARAM(0),
-                                        LPARAM(0),
-                                    );
-                                }
-                            }
-                        }
-                        last_scan = Instant::now();
-                        // Refresh signals are interchangeable; leave action commands
-                        // ordered rather than draining and losing a click.
-                    }
-                }
-                unsafe {
-                    CoUninitialize();
-                }
+                .run(receiver);
             })
             .ok()?;
         let watch = Self {
-            signal,
+            interaction,
             snapshot,
             target,
             stopped,
+            host: None,
         };
         watch.refresh();
         Some(watch)
     }
+
+    pub fn interaction(&self) -> Interaction {
+        self.interaction.clone()
+    }
+
+    pub fn set_live(&mut self, enabled: bool) {
+        if let Some(host) = &self.host {
+            if host.enable(enabled) && !enabled {
+                self.interaction.live.active(false);
+                self.interaction.signal.live();
+            }
+        } else if enabled {
+            let target = self.target.load(Ordering::Acquire);
+            self.host = proxy::Host::start(
+                self.interaction.live.clone(),
+                target,
+                self.interaction.signal.clone(),
+            )
+            .inspect_err(|error| {
+                muelle_shell::log::line(&format!("inicio del proxy de bandeja: {error:#}"))
+            })
+            .ok();
+        }
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.lock().map(|s| s.clone()).unwrap_or_default()
     }
     pub fn refresh(&self) {
-        self.signal.refresh();
+        self.interaction.signal.refresh();
     }
-    pub fn invoke(&self, id: u64, context: bool) {
-        let _ = self.signal.sender.try_send(Command::Invoke(id, context));
+
+    #[cfg(test)]
+    fn invoke(&self, id: u64, context: bool) {
+        self.interaction
+            .invoke(id, context, HWND::default(), POINT::default());
     }
 }
 impl Drop for Watch {
     fn drop(&mut self) {
         self.target.store(0, Ordering::Release);
         self.stopped.store(true, Ordering::Release);
-        let _ = self.signal.sender.try_send(Command::Refresh);
-        // No join on UI: bounded UIA transactions and COM teardown stay on worker.
+        let _ = self.interaction.signal.sender.try_send(Command::Wake);
+        // The bounded relay must be gone before the watchdog restores Explorer.
+        self.host = None;
+        // The independent UIA worker tears down COM without joining the UI.
     }
+}
+
+struct Binding {
+    id: u64,
+    key: proxy::Key,
+    element: IUIAutomationElement,
+    name: String,
+    png: Vec<u8>,
+    fallback: Option<Arc<IconImage>>,
+}
+
+struct Worker {
+    interaction: Interaction,
+    output: Arc<Mutex<Snapshot>>,
+    window: Arc<AtomicIsize>,
+    stop: Arc<AtomicBool>,
+    bindings: Vec<Binding>,
+    message: u32,
+}
+
+impl Worker {
+    fn run(mut self, receiver: Receiver<Command>) {
+        // SAFETY: The UIA client and all its interfaces remain on this MTA.
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }.is_err() {
+            return;
+        }
+        if let Ok(mut client) = native::Client::new(self.interaction.signal.clone()) {
+            self.receive(&mut client, &receiver);
+        }
+        drop(self);
+        unsafe { CoUninitialize() };
+    }
+
+    fn receive(&mut self, client: &mut native::Client, receiver: &Receiver<Command>) {
+        let interval = Duration::from_millis(250);
+        let mut last_scan = Instant::now() - interval;
+        let mut retry: Option<(Instant, Duration)> = None;
+        let mut invoke = None;
+        let signal = self.interaction.signal.clone();
+        while !self.stop.load(Ordering::Acquire) {
+            let now = Instant::now();
+            let refresh = signal.refresh_pending.load(Ordering::Acquire);
+            if invoke.is_some()
+                || (refresh && now >= last_scan + interval)
+                || retry.is_some_and(|(when, _)| when <= now)
+            {
+                signal.refresh_pending.store(false, Ordering::Release);
+                let retry_needed = self.scan(client, invoke.take());
+                last_scan = Instant::now();
+                retry = retry_needed.then(|| {
+                    let delay = retry.map_or(Duration::from_secs(1), |(_, delay)| {
+                        (delay * 2).min(Duration::from_secs(30))
+                    });
+                    (last_scan + delay, delay)
+                });
+                self.publish();
+            }
+            if signal.live_pending.swap(false, Ordering::AcqRel) {
+                // Icon-only changes never enumerate processes, reread the
+                // registry, or call UIA. The promoted binding stays authoritative.
+                self.publish();
+            }
+            if self.stop.load(Ordering::Acquire) {
+                break;
+            }
+            let scan_at = signal
+                .refresh_pending
+                .load(Ordering::Acquire)
+                .then_some(last_scan + interval);
+            let retry_at = retry.map(|(when, _)| when);
+            let deadline = match (scan_at, retry_at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                _ => scan_at.or(retry_at),
+            };
+            let received = match deadline {
+                Some(when) => receiver.recv_timeout(when.saturating_duration_since(Instant::now())),
+                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match received {
+                Ok(Command::Invoke(id, context)) => invoke = Some((id, context)),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Command::Wake) | Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    fn scan(&mut self, client: &mut native::Client, invoke: Option<(u64, bool)>) -> bool {
+        let records = registry::records();
+        let explorer = taskbar::explorer_taskbar();
+        let owners = registry::owners(&records);
+        let buttons = if records.is_empty() {
+            Vec::new()
+        } else {
+            client.buttons().unwrap_or_default()
+        };
+        let locations: Vec<_> = explorer.map_or_else(Vec::new, |explorer| {
+            records
+                .iter()
+                .filter_map(|record| {
+                    registry::location(explorer, record, &owners)
+                        .map(|(key, rect)| (record.id, key, rect))
+                })
+                .collect()
+        });
+        let button_rects: Vec<_> = buttons.iter().map(|button| button.rect).collect();
+        let mut bindings = Vec::new();
+        for (id, key, rect) in &locations {
+            let previous = self
+                .bindings
+                .iter()
+                .find(|entry| entry.id == *id && entry.key == *key);
+            let Some(index) = matching_button(
+                &button_rects,
+                *rect,
+                locations.iter().map(|(_, _, rect)| *rect),
+                |index| {
+                    previous.is_some_and(|entry| {
+                        client.same_element(&entry.element, &buttons[index].element)
+                    })
+                },
+            ) else {
+                continue;
+            };
+            let button = &buttons[index];
+            if let Some((wanted, context)) = invoke
+                && wanted == *id
+                && let Err(error) = native::Client::invoke(button, context)
+            {
+                muelle_shell::log::line(&format!(
+                    "bandeja: acción no disponible ({:?})",
+                    error.code()
+                ));
+            }
+            let png = registry::snapshot(*id).unwrap_or_default();
+            let previous = previous.filter(|entry| entry.png == png);
+            let fallback = previous.map_or_else(
+                || decode(&png).map(Arc::new),
+                |entry| entry.fallback.clone(),
+            );
+            bindings.push((
+                button.rect.left,
+                Binding {
+                    id: *id,
+                    key: *key,
+                    element: button.element.clone(),
+                    name: button.name.clone(),
+                    png,
+                    fallback,
+                },
+            ));
+        }
+        bindings.sort_by_key(|(left, _)| *left);
+        self.bindings = bindings.into_iter().map(|(_, binding)| binding).collect();
+        self.interaction.live.promoted(
+            self.bindings
+                .iter()
+                .map(|binding| (binding.id, binding.key)),
+        );
+        // Only a failed attachment is retried. An attached tray has no timers.
+        !records.is_empty() && !client.connected()
+    }
+
+    fn publish(&self) {
+        let mut icons: Vec<_> = self
+            .bindings
+            .iter()
+            .filter_map(|binding| {
+                let (image, tooltip) = self
+                    .interaction
+                    .live
+                    .picture(binding.key)
+                    .unwrap_or_default();
+                Some(Icon {
+                    id: binding.id,
+                    name: tooltip
+                        .filter(|text| !text.is_empty())
+                        .unwrap_or_else(|| binding.name.clone()),
+                    image: image.or_else(|| binding.fallback.clone())?,
+                })
+            })
+            .collect();
+        let Ok(mut output) = self.output.lock() else {
+            return;
+        };
+        let old = output.icons();
+        for icon in &mut icons {
+            if let Some(previous) = old.iter().find(|previous| previous.id == icon.id)
+                && !Arc::ptr_eq(&previous.image, &icon.image)
+                && proxy::same_image(&previous.image, &icon.image)
+            {
+                icon.image = previous.image.clone();
+            }
+        }
+        if old.len() == icons.len()
+            && old
+                .iter()
+                .zip(&icons)
+                .all(|(a, b)| a.id == b.id && a.name == b.name && Arc::ptr_eq(&a.image, &b.image))
+        {
+            return;
+        }
+        *output = Snapshot(Arc::new(icons));
+        drop(output);
+        let hwnd = self.window.load(Ordering::Acquire);
+        if hwnd != 0 {
+            // SAFETY: Only scalar data is posted to the menu bar's owning thread.
+            let _ =
+                unsafe { PostMessageW(Some(HWND(hwnd as _)), self.message, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+fn matching_button(
+    buttons: &[RECT],
+    icon: RECT,
+    locations: impl Iterator<Item = RECT>,
+    mut same_element: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    let mut matches = buttons
+        .iter()
+        .enumerate()
+        .filter(|&(_, &button)| native::contains(button, icon));
+    let (index, expected_locations) = if let Some((index, _)) = matches.next() {
+        if matches.next().is_some() {
+            return None;
+        }
+        (index, 1)
+    } else {
+        // Explorer can move its UIA buttons while GetRect still reports
+        // their parked bounds. Reuse only a current native icon paired
+        // with the same current UIA element from a previous scan.
+        let mut previous = (0..buttons.len()).filter(|&index| same_element(index));
+        let index = previous.next()?;
+        if previous.next().is_some() {
+            return None;
+        }
+        (index, 0)
+    };
+    // A current rectangle claim by another icon rules out continuity.
+    let claims = locations
+        .filter(|&candidate| native::contains(buttons[index], candidate))
+        .take(2)
+        .count();
+    (claims == expected_locations).then_some(index)
 }
 
 fn decode(bytes: &[u8]) -> Option<IconImage> {
@@ -316,6 +490,49 @@ fn decode(bytes: &[u8]) -> Option<IconImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_tray_button_keeps_its_binding_only_while_both_sources_agree_on_identity() {
+        let parked = RECT {
+            left: 1983,
+            top: 1598,
+            right: 2031,
+            bottom: 1670,
+        };
+        let shown = RECT {
+            top: 1528,
+            bottom: 1600,
+            ..parked
+        };
+        assert_eq!(
+            matching_button(&[parked], parked, [parked].into_iter(), |_| false),
+            Some(0)
+        );
+        assert_eq!(
+            matching_button(&[shown], parked, [parked].into_iter(), |_| true),
+            Some(0)
+        );
+        assert_eq!(
+            matching_button(&[shown], parked, [parked].into_iter(), |_| false),
+            None
+        );
+        assert_eq!(
+            matching_button(&[], parked, [parked].into_iter(), |_| true),
+            None
+        );
+        assert_eq!(
+            matching_button(&[shown], parked, [parked, shown].into_iter(), |_| true),
+            None
+        );
+    }
+
+    #[test]
+    fn a_failed_live_action_is_sent_to_uia_once() {
+        let count = std::cell::Cell::new(0);
+        with_uia_fallback(false, || count.set(count.get() + 1));
+        with_uia_fallback(true, || count.set(count.get() + 1));
+        assert_eq!(count.get(), 1);
+    }
 
     #[test]
     fn empty_snapshots_do_not_force_menu_bar_redraws() {

@@ -962,6 +962,8 @@ pub(super) unsafe extern "system" fn wndproc(
             crate::overlays::reclaim();
             with_app("Explorer reiniciado", |app| {
                 app.taskbar_attempts = 0;
+                app.taskbar_owned = false;
+                app.sync_live_tray();
                 Ok(())
             });
             // SAFETY: `hwnd` is this live window on its owning UI thread.

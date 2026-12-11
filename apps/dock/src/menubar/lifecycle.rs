@@ -221,9 +221,9 @@ impl MenuBar {
             privacy_watch: primary
                 .then(|| status::watch_privacy(hwnd.0 as isize, REGISTRY_CHANGED))
                 .flatten(),
-            tray: primary
-                .then(|| tray::Watch::new(hwnd.0 as isize, TRAY_CHANGED))
-                .flatten(),
+            tray: None,
+            tray_input: None,
+            tray_slots: Vec::new(),
             tray_registry: primary
                 .then(|| {
                     RegistryWatch::new(
@@ -253,12 +253,21 @@ impl MenuBar {
         };
         // A copy draws once the primary bar gives it something to draw.
         if primary {
+            bar.tray = tray::Watch::new(hwnd.0 as isize, TRAY_CHANGED);
+            bar.tray_input = bar.tray.as_ref().map(tray::Watch::interaction);
             AUDIO_TICK_PENDING.store(false, Ordering::Relaxed);
             bar.update_status();
             bar.refresh(gfx)?;
             bar.schedule_next_minute();
         }
         Ok(bar)
+    }
+
+    pub fn set_live_tray(&mut self, enabled: bool) {
+        if let Some(tray) = &mut self.tray {
+            tray.set_live(enabled);
+            tray.refresh();
+        }
     }
 
     pub fn set_app_name(&mut self, gfx: &Gfx, name: &str) -> Result<()> {
@@ -384,6 +393,7 @@ impl MenuBar {
                 continue;
             }
             let mut bar = Self::create_mirror(gfx, display, self.hide_setting, self.widgets)?;
+            bar.tray_input.clone_from(&self.tray_input);
             bar.set_smart_hide(self.smart)?;
             bar.set_clock_target(self.clock_target.as_deref());
             bar.visible = self.visible;
@@ -720,6 +730,9 @@ impl Drop for MenuBar {
     fn drop(&mut self) {
         self.music_meter = None;
         self.tray_registry = None;
+        if let Some(input) = self.tray_input.take() {
+            input.geometry(self.hwnd.0 as isize, Vec::new());
+        }
         self.tray = None;
         self.keyboard = None;
         self.cancel_progress();

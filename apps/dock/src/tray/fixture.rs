@@ -158,7 +158,8 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         if with_guid { "GUID" } else { "HWND + UID" }
     );
     CLICKS.store(0, Ordering::Relaxed);
-    let native_taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None)? };
+    let native_taskbar = muelle_shell::taskbar::explorer_taskbar()
+        .ok_or_else(|| anyhow::anyhow!("Explorer taskbar not found"))?;
     let native_visibility =
         unsafe { GetWindowLongPtrW(native_taskbar, GWL_STYLE) } & WS_VISIBLE.0 as isize;
     let mut fixture = unsafe {
@@ -234,7 +235,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
             "message-only callback owner not discovered"
         );
         assert!(
-            registry::location(&record, &owners).is_some(),
+            registry::location(native_taskbar, &record, &owners).is_some(),
             "live HWND + UID not found by Shell"
         );
         return Ok(());

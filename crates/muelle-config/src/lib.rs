@@ -113,6 +113,9 @@ pub struct Config {
     pub jump_lists: bool,
     /// macOS-style bar across the top with the clock and status items.
     pub menu_bar: bool,
+    /// Mirrors live images and callbacks for Windows' visible tray icons.
+    #[serde(alias = "menu_bar_live_tray")]
+    pub menu_bar_live_tray: bool,
     /// Keep the menu bar off screen until the pointer touches the top edge.
     pub menu_bar_auto_hide: bool,
     /// Intelligent hiding of the menu bar, as the dock's (issue #61): it
@@ -694,6 +697,7 @@ impl Default for Config {
             click_shows_windows: true,
             jump_lists: true,
             menu_bar: true,
+            menu_bar_live_tray: true,
             menu_bar_auto_hide: false,
             menu_bar_smart_hide: false,
             ai_usage: true,
@@ -1629,6 +1633,21 @@ mod tests {
         assert!(older.menu_bar_all_displays);
         let chosen: Config = serde_json::from_str(r#"{"menuBarAllDisplays":false}"#)?;
         assert!(!chosen.menu_bar_all_displays);
+        Ok(())
+    }
+
+    #[test]
+    fn live_tray_is_on_for_old_and_new_configs_and_respects_opt_out()
+    -> Result<(), serde_json::Error> {
+        assert!(Config::default().menu_bar_live_tray);
+        assert!(serde_json::from_str::<Config>(r#"{"menuBar":true}"#)?.menu_bar_live_tray);
+        for key in ["menuBarLiveTray", "menu_bar_live_tray"] {
+            let disabled: Config = serde_json::from_value(serde_json::json!({ key: false }))?;
+            assert!(!disabled.menu_bar_live_tray);
+            let saved = serde_json::to_value(&disabled)?;
+            assert_eq!(saved["menuBarLiveTray"], false);
+            assert!(!serde_json::from_value::<Config>(saved)?.menu_bar_live_tray);
+        }
         Ok(())
     }
 

@@ -419,7 +419,16 @@ impl App {
             }
         }
         self.sync_menu_bar_displays();
+        self.sync_live_tray();
         self.apply_edge_settings();
+    }
+
+    pub(super) fn sync_live_tray(&mut self) {
+        if let Some(bar) = &mut self.menubar {
+            bar.set_live_tray(
+                self.taskbar_owned && self.config.menu_bar && self.config.menu_bar_live_tray,
+            );
+        }
     }
 
     /// Copies of the menu bar on the other displays, when chosen; run again

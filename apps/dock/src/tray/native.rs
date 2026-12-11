@@ -4,9 +4,8 @@
 //! taskbar crashed Muelle with heap corruption (issue #114): every crash was
 //! UI Automation freeing the event's value right after our handler returned,
 //! and the handler frees nothing. The tray needs no property events anyway:
-//! icons are added and removed as structure changes. The registry watch refreshes
-//! cached images when Explorer replaces them; it is not a live NIM_MODIFY image
-//! source (issue #121). More registry/property events cannot supply those pixels.
+//! icons are added and removed as structure changes. The separate tray proxy
+//! supplies live images; the registry still supplies the startup/fallback image.
 use super::Signal;
 use windows::{
     Win32::{
@@ -15,11 +14,11 @@ use windows::{
         UI::{
             Accessibility::*,
             WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, FindWindowW, GetClassNameW,
+                ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, GetClassNameW,
             },
         },
     },
-    core::{BOOL, Interface, Ref, implement, w},
+    core::{BOOL, Interface, Ref, implement},
 };
 
 #[implement(IUIAutomationStructureChangedEventHandler)]
@@ -87,7 +86,9 @@ impl Client {
         // SAFETY: Read-only traversal. The bridge exposes the real tray buttons even
         // when Shell_TrayWnd itself exposes only its legacy, empty accessibility tree.
         unsafe {
-            let taskbar = FindWindowW(w!("Shell_TrayWnd"), None)?;
+            let taskbar = muelle_shell::taskbar::explorer_taskbar().ok_or_else(|| {
+                windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
+            })?;
             let mut bridges = Vec::<isize>::new();
             let _ = EnumChildWindows(
                 Some(taskbar),
@@ -180,6 +181,12 @@ impl Client {
 
     pub fn connected(&self) -> bool {
         self.root.is_some()
+    }
+
+    pub fn same_element(&self, a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
+        // SAFETY: Both elements belong to this client's MTA. UIA compares
+        // their runtime identities, which survive a change of screen bounds.
+        unsafe { self.automation.CompareElements(a, b) }.is_ok_and(|same| same.as_bool())
     }
 
     pub fn invoke(button: &Button, context: bool) -> windows::core::Result<()> {

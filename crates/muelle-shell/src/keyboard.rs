@@ -69,7 +69,7 @@ fn is_shell_window(window: HWND) -> bool {
         matches!(
             String::from_utf16_lossy(&class[..len.min(class.len())]).as_str(),
             "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow"
-        )
+        ) && crate::taskbar::is_explorer_window(window)
     }
 }
 

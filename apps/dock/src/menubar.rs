@@ -137,9 +137,8 @@ const TRACK_GAP: Duration = Duration::from_secs(4);
 const ISLAND_HOVER_TIMER: usize = 9;
 const ISLAND_HOVER_DELAY_MS: u32 = 150;
 const PANEL_CLOSE_TIMER: usize = 10;
-/// An IME's input mode ("KO:한" to "KO:A") changes without a window or
-/// layout event, so while the language in front has an IME the bar reads it
-/// again this often and redraws only when it changed.
+/// Settle the visible input indicator after layout shortcuts and catch
+/// IME mode changes between shell notifications.
 const INPUT_TIMER: usize = 11;
 const INPUT_EVERY_MS: u32 = 500;
 const PANEL_CLOSE_MS: u32 = 140;
@@ -653,6 +652,8 @@ pub struct MenuBar {
     app_name: String,
     look: Option<Look>,
     tray: Option<tray::Watch>,
+    tray_input: Option<tray::Interaction>,
+    tray_slots: Vec<(u64, i32, i32)>,
     tray_registry: Option<RegistryWatch>,
     /// Clickable spans, in window pixels.
     zones: Vec<(f32, f32, Action)>,

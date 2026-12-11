@@ -805,9 +805,10 @@ pub fn is_wallpaper(hwnd: HWND) -> bool {
 
 /// The desktop and the (hidden) taskbar: shell windows, not apps.
 pub fn is_desktop(hwnd: HWND) -> bool {
+    // Neither the real taskbar nor a same-class tray proxy belongs in the app list.
     matches!(
         class_name(hwnd).as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd"
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
     )
 }
 

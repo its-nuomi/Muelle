@@ -606,6 +606,27 @@ impl MenuBar {
                 );
             }
         }
+        if let Some(tray) = &self.tray_input {
+            let slots = if on_screen && !hidden {
+                self.tray_slots
+                    .iter()
+                    .map(|&(id, left, right)| {
+                        (
+                            id,
+                            RECT {
+                                left: bounds.left + left,
+                                right: bounds.left + right,
+                                top: bounds.top,
+                                bottom: bounds.bottom,
+                            },
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            tray.geometry(self.hwnd.0 as isize, slots);
+        }
         edge_watch::set_menu_bar(self.hwnd, (self.visible && hidden).then_some(bounds));
         self.release_music_if_hidden();
         self.sync_outside_click_hook()

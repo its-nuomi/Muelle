@@ -72,6 +72,7 @@ impl Fixture {
             taskbar_worker: None,
             taskbar_retry: false,
             taskbar_attempts: 0,
+            taskbar_owned: false,
             fullscreen: false,
             smart_hidden: false,
             peek_until: None,

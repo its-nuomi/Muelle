@@ -204,6 +204,7 @@ impl MenuBar {
         };
 
         self.zones.clear();
+        self.tray_slots.clear();
         let mut left_end = px(SIDE_MARGIN);
         let slop = px(HIT_SLOP);
         // The right edge of the icon, while it shows.
@@ -438,6 +439,10 @@ impl MenuBar {
             place(&layers, item, left, 0.0)?;
             if *action == Action::Sound {
                 speaker = Some((left, left + item.width));
+            }
+            if let Action::TrayIcon(id) = *action {
+                self.tray_slots
+                    .push((id, left.round() as i32, (left + item.width).round() as i32));
             }
             // The battery icon and its percentage form one control.
             // Accessory readings are passive status indicators, not controls.
