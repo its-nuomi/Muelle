@@ -16,7 +16,8 @@ copia la sección de la versión que se publica a la release de GitHub.
   the configuration file to use the previous tray behavior.
 - Opening the Windows overflow flyout keeps the promoted tray icons visible
   while Explorer moves its taskbar controls.
-- Switching input languages or IME modes keeps neighboring menu bar icons in place.
+- Input languages and IME modes share one compact badge, keeping neighboring
+  menu bar icons in place when the input source changes.
 - The menu bar's input indicator follows Windows keyboard layout shortcuts.
 - Native glass backdrop blur on Windows 10 (version 1903 and later) for the
   dock, menu bar, popups and search window, using Windows' host backdrop
@@ -31,8 +32,8 @@ copia la sección de la versión que se publica a la release de GitHub.
   `menuBarLiveTray` en `false` para volver al comportamiento anterior.
 - Al abrir el panel de iconos ocultos de Windows, los iconos visibles
   permanecen en la barra superior mientras Explorer mueve sus controles.
-- Los iconos de la barra superior mantienen su posición al cambiar de idioma
-  o de modo de entrada.
+- El idioma y el modo de entrada comparten un indicador compacto. Los iconos
+  vecinos mantienen su posición al cambiar de método de entrada.
 - El indicador de entrada de la barra superior se actualiza con los atajos
   de teclado de Windows.
 - Cristal translúcido nativo en Windows 10 (versión 1903 y posteriores) para el

@@ -1196,60 +1196,53 @@ impl Gfx {
         self.text_brush_sized(text, scale, 13.0, bold, ink)
     }
 
-    /// Input source in a rounded outline, as the macOS menu bar shows it:
-    /// "EN", or the IME mode of a CJK layout ("한", "あ", "A").
+    /// Input language and optional IME mode in a fixed-width badge.
     pub fn input_brush(&self, text: &str, scale: f32, ink: Ink) -> Result<LabelBrush> {
-        // "JA:あ": the language goes in the outline, as macOS outlines the
-        // input source, and the IME mode follows it as plain text.
-        let (boxed, after) = text.split_once(':').unwrap_or((text, ""));
-        // SAFETY: Strings and structures passed to each call remain alive for its duration.
-        let measure = |text: &str, weight| -> Result<(IDWriteTextLayout, DWRITE_TEXT_METRICS)> {
-            let utf16: Vec<u16> = text.encode_utf16().collect();
-            unsafe {
-                let format = self.dwrite.CreateTextFormat(
-                    text_font(),
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    11.0 * scale,
-                    w!(""),
-                )?;
-                let layout = self
-                    .dwrite
-                    .CreateTextLayout(&utf16, &format, 256.0, 256.0)?;
-                let mut metrics = DWRITE_TEXT_METRICS::default();
-                layout.GetMetrics(&mut metrics)?;
-                Ok((layout, metrics))
-            }
-        };
-        let (layout, metrics) = measure(boxed, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let mode = if after.is_empty() {
-            None
-        } else {
-            Some(measure(after, DWRITE_FONT_WEIGHT_SEMI_BOLD)?)
-        };
+        let text: Vec<u16> = text.replace(':', " ").encode_utf16().collect();
+        let width = (42.0 * scale).round();
         let height = (16.0 * scale).round();
-        let box_width = (metrics.width + 8.0 * scale).max(height).round();
-        let gap = (4.0 * scale).round();
-        let content_width = mode
-            .as_ref()
-            .map_or(box_width, |(_, mode)| (box_width + gap + mode.width).ceil());
-        // Reserve room for the language and an IME glyph even in the EN state.
-        let width = (48.0 * scale).round();
-        let left = ((width - content_width) / 2.0).round();
-        let stroke = (1.2 * scale).max(1.0);
+        let padding = (4.0 * scale).round();
+        let stroke = scale;
+        // SAFETY: DirectWrite receives an owned UTF-16 buffer that lives
+        // through the call.
+        let layout = unsafe {
+            let format = self.dwrite.CreateTextFormat(
+                text_font(),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                11.0 * scale,
+                w!(""),
+            )?;
+            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let layout =
+                self.dwrite
+                    .CreateTextLayout(&text, &format, width - 2.0 * padding, height)?;
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
+            layout.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                },
+                &ellipsis,
+            )?;
+            layout
+        };
         let brush = self.draw(width as u32, height as u32, |dc| {
             // SAFETY: The brush and layouts live for the drawing calls.
             unsafe {
                 let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
                 let radius = 4.0 * scale;
+                ink.SetOpacity(0.85);
                 dc.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
-                            left: left + stroke / 2.0,
+                            left: stroke / 2.0,
                             top: stroke / 2.0,
-                            right: left + box_width - stroke / 2.0,
+                            right: width - stroke / 2.0,
                             bottom: height - stroke / 2.0,
                         },
                         radiusX: radius,
@@ -1259,26 +1252,13 @@ impl Gfx {
                     stroke,
                     None,
                 );
+                ink.SetOpacity(0.95);
                 dc.DrawTextLayout(
-                    Vector2 {
-                        X: left + ((box_width - metrics.width) / 2.0).round(),
-                        Y: ((height - metrics.height) / 2.0).round(),
-                    },
+                    Vector2 { X: padding, Y: 0.0 },
                     &layout,
                     &ink,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
-                if let Some((layout, metrics)) = &mode {
-                    dc.DrawTextLayout(
-                        Vector2 {
-                            X: left + box_width + gap,
-                            Y: ((height - metrics.height) / 2.0).round(),
-                        },
-                        layout,
-                        &ink,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                    );
-                }
             }
             Ok(())
         })?;
@@ -1848,9 +1828,16 @@ mod recovery_tests {
         let gfx = Gfx::new()?;
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let english = gfx.input_brush("EN", scale, Ink::Dark)?;
-            for label in ["ZH:A", "ZH:中", "JA:Ａ", "KO:한"] {
+            for label in [
+                "FR", "DE", "RU", "AR", "FIL", "ZH:A", "ZH:中", "JA:あ", "JA:カ", "JA:ｶ", "JA:Ａ",
+                "KO:한",
+            ] {
                 let brush = gfx.input_brush(label, scale, Ink::Dark)?;
-                assert_eq!(brush.width, english.width, "{label} at {scale}x");
+                assert_eq!(
+                    (brush.width, brush.height),
+                    (english.width, english.height),
+                    "{label} at {scale}x"
+                );
             }
         }
         Ok(())
