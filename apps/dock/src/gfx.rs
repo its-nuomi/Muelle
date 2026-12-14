@@ -81,7 +81,7 @@ use windows::{
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL,
+                DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL, DWRITE_OVERHANG_METRICS,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
                 DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -1304,9 +1304,10 @@ impl Gfx {
         let height = (16.0 * scale).round();
         let padding = (2.0 * scale).round();
         let stroke = scale.max(1.0);
+        let layout_width = width - 2.0 * padding;
         // SAFETY: DirectWrite receives an owned UTF-16 buffer that lives
         // through the call.
-        let layout = unsafe {
+        let (layout, origin) = unsafe {
             let format = self.dwrite.CreateTextFormat(
                 text_font(),
                 None,
@@ -1318,9 +1319,9 @@ impl Gfx {
             )?;
             format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            let layout =
-                self.dwrite
-                    .CreateTextLayout(&utf16, &format, width - 2.0 * padding, height)?;
+            let layout = self
+                .dwrite
+                .CreateTextLayout(&utf16, &format, layout_width, height)?;
             layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
             layout.SetTrimming(
@@ -1330,7 +1331,10 @@ impl Gfx {
                 },
                 &ellipsis,
             )?;
-            layout
+            let overhang = layout.GetOverhangMetrics()?;
+            let origin =
+                optical_center_origin(width, height, layout_width, height, padding, overhang);
+            (layout, origin)
         };
         let brush = self.draw(width as u32, height as u32, |dc| {
             // SAFETY: The brush and layouts live for the drawing calls.
@@ -1354,12 +1358,7 @@ impl Gfx {
                     None,
                 );
                 ink.SetOpacity(0.95);
-                dc.DrawTextLayout(
-                    Vector2 { X: padding, Y: 0.0 },
-                    &layout,
-                    &ink,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                );
+                dc.DrawTextLayout(origin, &layout, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
             Ok(())
         })?;
@@ -1741,37 +1740,46 @@ impl Gfx {
         })
     }
 
-    /// Two switches, one on and one off: the control center glyph.
+    /// Two stacked rounded control cards with subtle indicator dots.
     pub fn control_center_brush(&self, scale: f32, ink: Ink) -> Result<LabelBrush> {
-        let (width, height) = ((19.0 * scale).round(), (16.0 * scale).round());
+        let width = (18.0 * scale).round();
+        let box_height = (6.8 * scale).round().max(5.0);
+        let gap = (2.0 * scale).round().max(2.0);
+        let height = 2.0 * box_height + gap;
         let brush = self.draw(width as u32, height as u32, |dc| {
-            let pill_height = height * 0.44;
-            let radius = pill_height / 2.0;
-            let stroke = (1.2 * scale).max(1.0);
+            let stroke = (1.0 * scale).max(1.0);
+            let half = stroke * 0.5;
+            let radius = (2.0 * scale).min(box_height * 0.30);
+            let dot_x = stroke + box_height * 0.45;
+            let dot_radius = (0.95 * scale).max(0.85);
             // SAFETY: The brush lives for the drawing calls.
             unsafe {
                 let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
-                for (row, knob_right) in [(0.0, true), (height - pill_height, false)] {
-                    let pill = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: stroke / 2.0,
-                            top: row + stroke / 2.0,
-                            right: width - stroke / 2.0,
-                            bottom: row + pill_height - stroke / 2.0,
+                ink.SetOpacity(0.85);
+                for row in [0.0, box_height + gap] {
+                    dc.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: half,
+                                top: row + half,
+                                right: width - half,
+                                bottom: row + box_height - half,
+                            },
+                            radiusX: radius,
+                            radiusY: radius,
                         },
-                        radiusX: radius,
-                        radiusY: radius,
-                    };
-                    dc.DrawRoundedRectangle(&pill, &ink, stroke, None);
-                    let center = if knob_right { width - radius } else { radius };
+                        &ink,
+                        stroke,
+                        None,
+                    );
                     dc.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: Vector2 {
-                                X: center,
-                                Y: row + radius,
+                                X: dot_x,
+                                Y: row + box_height * 0.5,
                             },
-                            radiusX: radius - stroke * 0.3,
-                            radiusY: radius - stroke * 0.3,
+                            radiusX: dot_radius,
+                            radiusY: dot_radius,
                         },
                         &ink,
                     );
@@ -2062,7 +2070,105 @@ mod recovery_tests {
                     "{label} at {scale}x"
                 );
             }
+            let cc = gfx.control_center_brush(scale * 0.82, Ink::Dark)?;
+            assert!(cc.width > 0.0 && cc.height > 0.0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn optical_center_origin_aligns_ink_bounds_to_canvas_center() {
+        // Uppercase Latin glyph sitting lower inside its line box:
+        // ink occupies x=[10, 20], y=[8, 19] inside a 30x24 layout on a 36x24 badge.
+        let origin = optical_center_origin(
+            36.0,
+            24.0,
+            30.0,
+            24.0,
+            3.0,
+            DWRITE_OVERHANG_METRICS {
+                left: -10.0,
+                top: -8.0,
+                right: -10.0,
+                bottom: -5.0,
+            },
+        );
+        assert_eq!(origin.X, 3.0);
+        assert_eq!(origin.Y, -1.5);
+
+        // Already-centered CJK glyph: ink occupies y=[5, 19] inside 30x24.
+        let cjk = optical_center_origin(
+            36.0,
+            24.0,
+            30.0,
+            24.0,
+            3.0,
+            DWRITE_OVERHANG_METRICS {
+                left: -8.0,
+                top: -5.0,
+                right: -8.0,
+                bottom: -5.0,
+            },
+        );
+        assert_eq!(cjk.X, 3.0);
+        assert_eq!(cjk.Y, 0.0);
+    }
+
+    #[test]
+    fn directwrite_overhang_lifts_latin_caps_more_than_cjk() -> Result<()> {
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        let scale = 1.5f32;
+        let measure = |label: &str| -> Result<(Vector2, DWRITE_OVERHANG_METRICS)> {
+            let font_size = 10.5 * scale;
+            let utf16: Vec<u16> = label.encode_utf16().collect();
+            let width = (24.0 * scale).round();
+            let height = (16.0 * scale).round();
+            let padding = (2.0 * scale).round();
+            let layout_width = width - 2.0 * padding;
+            unsafe {
+                let format = gfx.dwrite.CreateTextFormat(
+                    text_font(),
+                    None,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    font_size,
+                    w!(""),
+                )?;
+                format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                let layout = gfx
+                    .dwrite
+                    .CreateTextLayout(&utf16, &format, layout_width, height)?;
+                layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                let overhang = layout.GetOverhangMetrics()?;
+                let origin =
+                    optical_center_origin(width, height, layout_width, height, padding, overhang);
+                Ok((origin, overhang))
+            }
+        };
+        let (a_origin, a_overhang) = measure("A")?;
+        let (en_origin, en_overhang) = measure("EN")?;
+        let (zh_origin, zh_overhang) = measure("中")?;
+        assert!(
+            a_origin.Y < -0.5,
+            "expected 'A' to shift upward, got {a_origin:?} ({a_overhang:?})"
+        );
+        assert!(
+            en_origin.Y < -0.5,
+            "expected 'EN' to shift upward, got {en_origin:?} ({en_overhang:?})"
+        );
+        assert!(
+            zh_origin.Y.abs() < 1.5,
+            "expected '中' to stay near vertical center, got {zh_origin:?} ({zh_overhang:?})"
+        );
         Ok(())
     }
 
@@ -2114,6 +2220,31 @@ mod recovery_tests {
         gfx.check_device()?;
         Ok(())
     }
+}
+
+fn optical_center_origin(
+    canvas_width: f32,
+    canvas_height: f32,
+    layout_width: f32,
+    layout_height: f32,
+    fallback_x: f32,
+    overhang: DWRITE_OVERHANG_METRICS,
+) -> Vector2 {
+    let ink_left = -overhang.left;
+    let ink_right = layout_width + overhang.right;
+    let ink_top = -overhang.top;
+    let ink_bottom = layout_height + overhang.bottom;
+    let x = if ink_right > ink_left {
+        canvas_width / 2.0 - (ink_left + ink_right) / 2.0
+    } else {
+        fallback_x
+    };
+    let y = if ink_bottom > ink_top {
+        canvas_height / 2.0 - (ink_top + ink_bottom) / 2.0
+    } else {
+        0.0
+    };
+    Vector2 { X: x, Y: y }
 }
 
 fn input_badge_label(text: &str) -> &str {
