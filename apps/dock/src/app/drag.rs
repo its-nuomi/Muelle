@@ -210,7 +210,7 @@ impl App {
             return self.pin_action(&state);
         };
         let Some(id) = entry.id.clone() else {
-            return DropAction::Nothing;
+            return self.pin_action(&state);
         };
         match entry.role {
             Role::App
@@ -222,17 +222,27 @@ impl App {
                 DropAction::OpenWith(id)
             }
             Role::Trash => DropAction::Recycle,
-            Role::Folder => DropAction::Transfer {
-                copy: !self
+            Role::Folder | Role::PinnedFolder
+                if !self
                     .incoming
                     .iter()
-                    .all(|file| files::same_volume(file, &id)),
-                folder: id,
-            },
+                    .any(|file| file.eq_ignore_ascii_case(&id)) =>
+            {
+                DropAction::Transfer {
+                    copy: !self
+                        .incoming
+                        .iter()
+                        .all(|file| files::same_volume(file, &id)),
+                    folder: id,
+                }
+            }
             // The user arranges the shortcuts folder in Explorer.
             Role::App
+            | Role::Folder
+            | Role::PinnedFolder
             | Role::Group
             | Role::Start
+            | Role::Launchpad
             | Role::Window
             | Role::Shortcuts
             | Role::Separator => DropAction::Nothing,
@@ -241,6 +251,11 @@ impl App {
 
     /// A single app or shortcut dropped between icons is pinned there.
     pub(super) fn pin_action(&self, state: &muelle_core::magnify::Magnified) -> DropAction {
+        if let Some(folder) = self.incoming_folder.clone()
+            && self.pinned_folder(&folder).is_none()
+        {
+            return DropAction::PinFolder(folder);
+        }
         let Some(id) = self.incoming_pin.clone() else {
             return DropAction::Nothing;
         };
@@ -274,6 +289,12 @@ impl App {
             [file] => Some(normalize_id(file)).filter(|id| id.ends_with(".exe")),
             _ => None,
         };
+        self.incoming_folder = match incoming.as_slice() {
+            [file] if std::path::Path::new(file).is_dir() => {
+                super::folders::normalize_folder_path(file)
+            }
+            _ => None,
+        };
         self.incoming = incoming;
         self.drag_over = true;
         self.on_drag_over(point)
@@ -301,6 +322,7 @@ impl App {
 
     pub(super) fn on_drag_leave(&mut self) -> Result<()> {
         self.incoming.clear();
+        self.incoming_folder = None;
         self.end_drag_over();
         self.on_mouse_leave()
     }
@@ -432,6 +454,7 @@ impl App {
         let action = self.drop_action();
         let effect = action.effect();
         let files = std::mem::take(&mut self.incoming);
+        self.incoming_folder = None;
         self.end_drag_over();
         self.pending_drop = match action {
             DropAction::Nothing => None,
@@ -460,6 +483,10 @@ impl App {
                     save_settings(&self.roster, &self.config);
                     self.refresh()?;
                 }
+                None
+            }
+            DropAction::PinFolder(folder) => {
+                self.pin_folder(folder)?;
                 None
             }
         };
@@ -518,6 +545,7 @@ impl App {
     pub(super) fn cancel_drag(&mut self) -> Result<()> {
         self.press = None;
         self.group_was_open = None;
+        self.folder_stack_was_open = None;
         self.ghost = None;
         self.stop_drag_input();
         let Some(drag) = self.drag.take() else {

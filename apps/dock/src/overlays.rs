@@ -48,6 +48,9 @@ thread_local! {
 /// Starts taking the taskbar's calls; `notify` hears of every change.
 /// Does nothing if they are taken already.
 pub fn start(notify: HWND) {
+    STATE.with_borrow_mut(|state| {
+        state.notify = Some(notify);
+    });
     if STATE.with_borrow(|state| state.window.is_some()) {
         return;
     }
@@ -63,15 +66,18 @@ pub fn start(notify: HWND) {
     }
     STATE.with_borrow_mut(|state| {
         state.window = Some(window);
-        state.notify = Some(notify);
     });
 }
 
 /// Takes the calls again after Explorer restarted: its new taskbar points
-/// the property at its own task band.
+/// the property at its own task band. Also completes deferred startup if
+/// Explorer's task band was not ready when `start` first ran.
 pub fn reclaim() {
-    if let Some(window) = STATE.with_borrow(|state| state.window) {
+    let (window, notify) = STATE.with_borrow(|state| (state.window, state.notify));
+    if let Some(window) = window {
         taskband::claim(window);
+    } else if let Some(notify) = notify {
+        start(notify);
     }
 }
 

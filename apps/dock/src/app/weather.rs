@@ -162,6 +162,7 @@ impl App {
                 && !self.menu_open
                 && self.preview.is_none()
                 && self.group_view.is_none()
+                && self.folder_stack.is_none()
                 && self.drag.is_none()
                 && !self.drag_over,
             online: self.weather.online,
@@ -615,7 +616,7 @@ impl App {
         if event == 2 && self.config.weather_coordinates().is_none() {
             let rect = key.placement.bounds;
             return Ok(Some(Outside::OpenSettings {
-                weather: true,
+                page: crate::shell_work::SettingsPage::Weather,
                 point: POINT {
                     x: rect.left + (rect.right - rect.left) / 2,
                     y: rect.top,
@@ -671,7 +672,7 @@ impl App {
             SOURCE => Some(Outside::Open(muelle_weather::ATTRIBUTION_URL.into())),
             MET_SOURCE => Some(Outside::Open(muelle_weather::MET_ATTRIBUTION_URL.into())),
             SETTINGS => Some(Outside::OpenSettings {
-                weather: true,
+                page: crate::shell_work::SettingsPage::Weather,
                 point,
             }),
             DISABLE => {

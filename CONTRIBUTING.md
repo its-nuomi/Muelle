@@ -15,7 +15,7 @@ Use this structure in your issue or PR:
 
 | Part | Include |
 | --- | --- |
-| Problem | Reproduction steps, expected/actual behavior, Muelle version and Windows build. Link the issue in a PR. |
+| Problem | Reproduction steps, expected/actual behavior, Muelle version and Windows build. For bugs, Settings → Copy diagnostics, or your `%APPDATA%\Muelle\config.json` with your location and user name removed (the bug report form says how). Link the issue in a PR. |
 | Solution | What changes, why this approach, and any limitations or compatibility impact. |
 | Verification | Exact test commands and results, plus relevant manual checks. State what you could not test. |
 | Evidence | Before/after screenshots for visual changes; a short video for hover, dragging or animation issues. For logic changes, test results or relevant logs are sufficient. |

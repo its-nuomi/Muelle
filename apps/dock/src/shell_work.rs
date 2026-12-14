@@ -32,6 +32,19 @@ use windows::Win32::{
 };
 
 pub const FLAG: &str = "--shell-worker";
+
+/// Where Settings opens: one of its pages, never a free-form argument.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsPage {
+    /// Wherever it was, or its first page.
+    #[default]
+    Any,
+    /// The weather options of the Dock page.
+    Weather,
+    /// The Island page.
+    Island,
+}
 const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -40,7 +53,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub enum Action {
     /// A fixed Settings destination; no frontend-supplied command or arguments.
     Settings {
-        weather: bool,
+        page: SettingsPage,
         point: (i32, i32),
     },
     Open {
@@ -100,12 +113,18 @@ impl Action {
         // the dock their owner would disable its input during long operations.
         let owner = HWND::default();
         match self {
-            Self::Settings { weather, point } => {
+            Self::Settings { page, point } => {
                 let settings = env::current_exe()?.with_file_name("muelle-settings.exe");
                 let mut command = Command::new(settings);
                 command.arg(format!("--display-point={},{}", point.0, point.1));
-                if weather {
-                    command.arg("--weather");
+                match page {
+                    SettingsPage::Any => {}
+                    SettingsPage::Weather => {
+                        command.arg("--weather");
+                    }
+                    SettingsPage::Island => {
+                        command.args(["--section", "island"]);
+                    }
                 }
                 let child = command.spawn()?;
                 unsafe {
@@ -335,15 +354,26 @@ mod tests {
     #[test]
     fn settings_origin_survives_the_worker_queue_and_keeps_weather_navigation() -> Result<()> {
         let action = Action::Settings {
-            weather: true,
+            page: SettingsPage::Weather,
             point: (-1050, -200),
         };
         let parsed = read_action(serde_json::to_vec(&action)?.as_slice())?;
         assert!(matches!(
             parsed,
             Action::Settings {
-                weather: true,
+                page: SettingsPage::Weather,
                 point: (-1050, -200)
+            }
+        ));
+        let island = Action::Settings {
+            page: SettingsPage::Island,
+            point: (0, 0),
+        };
+        assert!(matches!(
+            read_action(serde_json::to_vec(&island)?.as_slice())?,
+            Action::Settings {
+                page: SettingsPage::Island,
+                ..
             }
         ));
         assert_eq!(parsed.launch_timeout_ms(), Some(30_000));

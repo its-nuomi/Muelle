@@ -782,6 +782,10 @@ Section Install
     Call CreateOrUpdateStartMenuShortcut
   !insertmacro MUI_STARTMENU_WRITE_END
 
+  ; Refresh Windows Explorer and Search icon caches after install or upgrade
+  ; so updated multi-resolution icons appear crisp immediately (SHCNE_ASSOCCHANGED).
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+
   ; Muelle: no desktop shortcut; the app lives in the Start menu and the dock.
 
   !ifmacrodef NSIS_HOOK_POSTINSTALL

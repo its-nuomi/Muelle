@@ -22,6 +22,9 @@ use crate::{
 
 use super::ISLAND_ROW_HEIGHT;
 
+/// What each limit after the current one takes in a panel row.
+const SECONDARY_HEIGHT: f32 = 40.0;
+
 pub(crate) fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
     Color {
         A: a,
@@ -361,7 +364,7 @@ pub(super) fn draw_usage_row(
                 })?
                 .cast()?,
                 left + px(14.0),
-                y + px(83.0 + index as f32 * 26.0),
+                y + px(83.0 + index as f32 * SECONDARY_HEIGHT),
                 width - px(28.0),
                 px(1.0),
             )?;
@@ -370,7 +373,7 @@ pub(super) fn draw_usage_row(
                 layers,
                 &format!("{} · {}%", secondary.title(), secondary.used_percent),
                 left + px(14.0),
-                y + px(87.0 + index as f32 * 26.0),
+                y + px(89.0 + index as f32 * SECONDARY_HEIGHT),
                 scale,
                 11.5,
                 true,
@@ -383,13 +386,35 @@ pub(super) fn draw_usage_row(
                     layers,
                     &format!("{} {reset}", text.usage_resets),
                     right - px(14.0),
-                    y + px(87.0 + index as f32 * 26.0),
+                    y + px(89.0 + index as f32 * SECONDARY_HEIGHT),
                     scale,
                     11.5,
                     false,
                     ink,
                     0.76,
                 )?;
+            }
+            // The same bar as the current limit's.
+            let top = y + px(109.0 + index as f32 * SECONDARY_HEIGHT);
+            let (left, width) = (left + px(14.0), width - px(28.0));
+            add_rounded_box(
+                c,
+                layers,
+                left,
+                top,
+                width,
+                px(6.0),
+                px(3.0),
+                if light {
+                    rgba(54, 73, 95, 43)
+                } else {
+                    rgba(224, 235, 248, 48)
+                },
+                None,
+            )?;
+            let fill = width * f32::from(secondary.used_percent.min(100)) / 100.0;
+            if fill > 0.0 {
+                add_rounded_box(c, layers, left, top, fill, px(6.0), px(3.0), accent, None)?;
             }
         }
     } else {
@@ -422,5 +447,13 @@ pub(super) fn draw_usage_row(
 }
 
 pub(super) fn usage_row_height(usage: &ProviderUsage) -> f32 {
-    ISLAND_ROW_HEIGHT + usage.windows.len().saturating_sub(2) as f32 * 26.0
+    // A row has room for the current limit and a line; each further limit
+    // adds its text and bar.
+    let more = usage.windows.len().saturating_sub(1);
+    ISLAND_ROW_HEIGHT
+        + if more == 0 {
+            0.0
+        } else {
+            14.0 + (more - 1) as f32 * SECONDARY_HEIGHT
+        }
 }

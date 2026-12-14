@@ -10,9 +10,11 @@ import {
   type DockApps,
   type DockAutoHideSpeed,
   type DockHidingMode,
+  type IconStyle,
   type GenieSpeed,
   type MascotCharacter,
-  type IslandStyle,
+  type IslandStyle, type IslandPosition, type PlayerStyle,
+  type UsageGrouping, type UsageGauge, type ClockFormat,
   type Language,
   type UpdateInfo,
   type WindowsPreferences,
@@ -20,6 +22,8 @@ import {
   ICON_SIZE,
   DOCK_EDGE_GAP,
   DOCK_WINDOW_GAP,
+  USAGE_SPACING,
+  USAGE_INNER_SPACING,
   MAX_MAGNIFIED_SIZE,
   type IconProblem,
   type MenuBarIcon,
@@ -38,6 +42,8 @@ import {
   takeSettingsTarget,
   openReleaseNotes,
   openRepository,
+  diagnostics,
+  importSettings,
   pickClockTarget,
   pickFolder,
   saveConfig,
@@ -46,8 +52,8 @@ import {
 import { Card, FeatureTile, FeatureTiles, Row, Segmented, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
 import {
   AccessoriesTilePreview, DisplaysTilePreview, DockClockPreview, DockDensityPreview, DockItemPreview, DockPreview, dockWidgets, HidingPreview, HoverPreview,
-  IslandPreview, MascotPreview, MenuIconPreview, MonitorTilePreview, MusicTilePreview, MusicVisualizerPreview, NotificationsTilePreview, SettingIcon,
-  SpeedPreview, ThemePreview, UsageTilePreview,
+  IslandPreview, MascotPreview, MenuIconPreview, MonitorTilePreview, MusicTilePreview, MusicVisualizerPreview, NotificationsTilePreview, PlayerStylePreview, SettingIcon,
+  SpeedPreview, ThemePreview, UsageGaugePreview, UsageTilePreview, IconStylePreview, TintSwatches,
 } from "./visuals";
 import { type SectionId, SectionIcon } from "./icons";
 import { SearchSection } from "./SearchSection";
@@ -97,6 +103,10 @@ export function App() {
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "checking" });
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [projectError, setProjectError] = useState(false);
+  const [diagnosticsState, setDiagnosticsState] = useState<"" | "copied" | "error">("");
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importState, setImportState] = useState<"" | "done" | "empty" | "invalid" | "error">("");
   const [wallpaper, setWallpaper] = useState<string | null>(null);
   const wallpaperRevision = useRef(0);
   /** "Later" hides the banner until Settings is opened again. */
@@ -180,13 +190,13 @@ export function App() {
           .catch(() => alive && setUpdateState({ kind: "error" }));
       })
       .catch((error) => alive && setFailed(String(error)));
-    // The search window's "settings" result opens this app at its page.
-    initialSection()
-      .then((wanted) => { if (alive && wanted === "search") setSection("search"); })
-      .catch(() => { });
-    const shown = listen<string>("show-section", ({ payload }) => {
-      if (alive && payload === "search") setSection("search");
-    });
+    // The search window's "settings" result opens this app at its page, and
+    // the island's menu at the Island page.
+    const openSection = (wanted: string | null) => {
+      if (alive && (wanted === "search" || wanted === "island")) setSection(wanted);
+    };
+    initialSection().then(openSection).catch(() => { });
+    const shown = listen<string>("show-section", ({ payload }) => openSection(payload));
     getVersion()
       .then((current) => alive && setVersion(current))
       .catch(logError("version"));
@@ -292,6 +302,36 @@ export function App() {
     if (info.notes) openReleaseNotes(info.notes).catch(logError("release notes"));
   }, []);
 
+  // Built by the backend with the location and user name removed; the user
+  // decides where to paste it.
+  const copyDiagnostics = useCallback(() => {
+    diagnostics()
+      .then((text) => navigator.clipboard.writeText(text))
+      .then(() => setDiagnosticsState("copied"))
+      .catch((error) => {
+        logError("diagnostics")(error);
+        setDiagnosticsState("error");
+      });
+  }, []);
+
+  // Saves any change still waiting first, so it cannot overwrite what was
+  // imported a moment later.
+  const runImport = useCallback(() => {
+    void flushSettings()
+      .then(() => importSettings(importText))
+      .then((imported) => {
+        setConfig(imported);
+        setImportText("");
+        setImportOpen(false);
+        setImportState("done");
+      })
+      .catch((error) => {
+        const code = String(error);
+        setImportState(code === "empty" || code === "invalid" ? code : "error");
+        if (code !== "empty" && code !== "invalid") logError("import settings")(error);
+      });
+  }, [flushSettings, importText]);
+
   const showProject = useCallback(() => {
     openRepository().then(() => setProjectError(false)).catch(() => setProjectError(true));
   }, []);
@@ -355,6 +395,11 @@ export function App() {
       .then((target) => target && update({ menuBarClockTarget: target }))
       .catch((error) => setFailed(String(error)));
   };
+  const chooseMusicFolder = () => {
+    pickFolder(config.menuBarMusicFolder ?? null)
+      .then((folder) => folder && update({ menuBarMusicFolder: folder }))
+      .catch((error) => setFailed(String(error)));
+  };
   const chooseMenuIcon = () => {
     pickMenuIcon(config.menuBarIconFile ?? null, t.menuBarIconImages)
       .then((file) => {
@@ -366,9 +411,34 @@ export function App() {
   const menuIcon = config.menuBarIcon ?? "windows";
   const iconShown = config.menuBarCircle ?? true;
   const ownMenuBarTheme = config.menuBarAppearance != null;
+  // The island needs the menu bar and something to put in it.
+  const islandAvailable = config.menuBar && (config.menuBarMusic || config.aiUsage);
+  const islandShown = islandAvailable && (config.menuBarIsland ?? true);
+  // Unless one was chosen, each style keeps its own place.
+  const islandPosition = config.menuBarIslandPosition && config.menuBarIslandPosition !== "auto"
+    ? config.menuBarIslandPosition
+    : config.menuBarIslandStyle === "bubble" ? "right" : "center";
+  // Separate from the island, the AI usage shows even while the island is hidden.
+  const usageAvailable = config.menuBar && config.aiUsage;
+  const usageSeparate = usageAvailable && (config.menuBarUsageSeparate ?? false);
+  const usagePosition = config.menuBarUsagePosition && config.menuBarUsagePosition !== "auto"
+    ? config.menuBarUsagePosition
+    : "right";
+  const usageGrouping = config.menuBarUsageGrouping ?? "together";
+  // The border needs a capsule per AI. Elsewhere the classic design stands in
+  // for it, and the saved choice stays as it was.
+  const borderOffered = usageSeparate && usageGrouping === "capsules";
+  const savedGauge = config.menuBarUsageGauge ?? "classic";
+  const usageGauge = savedGauge === "border" && !borderOffered ? "classic" : savedGauge;
+  const gaugeChoices: readonly UsageGauge[] = borderOffered ? ["classic", "ring", "border"] : ["classic", "ring"];
+  const usageShown = usageAvailable && (usageSeparate || islandShown);
+  const usageInNotch = !usageSeparate && config.menuBarIslandStyle !== "bubble";
+  const usageManualSpacing = config.menuBarUsageManualSpacing ?? false;
+  const playerShown = islandShown && config.menuBarMusic;
   const displays = windowsPreferences?.displays ?? [];
   const selectedDisplay = displays.find((display) => display.id.toLowerCase() === config.dockMonitor?.toLowerCase());
   const allDisplaysValue = "__all_displays__";
+  const tileColorCount = Object.keys(config.iconTileColors ?? {}).length;
   const monitorChoices = [
     { value: "", label: t.dockMonitorAutomatic },
     { value: allDisplaysValue, label: t.dockMonitorAll },
@@ -485,7 +555,7 @@ export function App() {
               <Card>
                 <VisualChoices<Appearance>
                   label={ownMenuBarTheme ? t.themeDock : t.theme}
-                  columns={3}
+                  columns={4}
                   value={config.appearance ?? "auto"}
                   options={themeChoices}
                   onChange={(appearance) => update({ appearance })}
@@ -510,6 +580,15 @@ export function App() {
                     onChange={(menuBarAppearance) => update({ menuBarAppearance })}
                   />
                 </SubRow>
+                {config.menuBar ? (
+                  <Row icon={<SettingIcon name="menu" />} label={t.menuBarWindowTint} hint={t.menuBarWindowTintHint}>
+                    <Toggle
+                      label={t.menuBarWindowTint}
+                      checked={config.menuBarWindowTint ?? false}
+                      onChange={(menuBarWindowTint) => update({ menuBarWindowTint })}
+                    />
+                  </Row>
+                ) : null}
               </Card>
               <WallpaperGallery texts={t} onApplied={(image) => {
                 wallpaperRevision.current += 1;
@@ -529,6 +608,44 @@ export function App() {
                   ]}
                   onChange={(dockPosition) => update({ dockPosition })}
                 />
+                <SubRow
+                  label={t.dockPositionByDisplay}
+                  hint={t.dockPositionByDisplayHint}
+                  stacked
+                  open={Boolean(config.dockAllDisplays && displays.length > 1)}
+                >
+                  <div className="display-positions">
+                    {displays.map((display, index) => {
+                      const title = `${index + 1} · ${display.name}`;
+                      const meta = `${display.width} × ${display.height}${display.primary ? ` · ${t.dockMonitorPrimary}` : ""}`;
+                      return (
+                        <div className="display-position-row" key={display.id}>
+                          <div className="display-position-info">
+                            <span className="display-position-name">{title}</span>
+                            <span className="display-position-meta">{meta}</span>
+                          </div>
+                          <Segmented<DisplayPositionChoice>
+                            label={`${t.dockPositionByDisplay}: ${title}`}
+                            value={displayPositionOf(config.dockPositionByDisplay, display.id)}
+                            options={[
+                              { value: "default", label: t.dockPositionDefault },
+                              { value: "left", label: t.dockPositionLeft },
+                              { value: "bottom", label: t.dockPositionBottom },
+                              { value: "right", label: t.dockPositionRight },
+                            ]}
+                            onChange={(choice) => update({
+                              dockPositionByDisplay: withDisplayPosition(
+                                config.dockPositionByDisplay,
+                                display.id,
+                                choice,
+                              ),
+                            })}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </SubRow>
                 <Row label={t.dockMonitor}>
                   <Select label={t.dockMonitor} value={config.dockAllDisplays ? allDisplaysValue : selectedDisplay?.id ?? config.dockMonitor ?? ""}
                     options={monitorChoices} onChange={(dockMonitor) => update(dockMonitor === allDisplaysValue
@@ -566,6 +683,35 @@ export function App() {
                   ]}
                   onChange={(dockDensity) => update({ dockDensity })}
                 />
+                <VisualChoices<IconStyle>
+                  label={t.iconStyle}
+                  columns={2}
+                  value={config.iconTiles ? config.iconTileStyle ?? "light" : "original"}
+                  options={(
+                    [
+                      ["original", t.iconStyleOriginal, undefined],
+                      ["light", t.iconStyleLight, t.iconStyleLightHint],
+                      ["dark", t.iconStyleDark, undefined],
+                      ["tinted", t.iconStyleTinted, undefined],
+                    ] as const
+                  ).map(([value, label, hint]) => ({ value, label, hint, preview: <IconStylePreview style={value} tint={config.iconTint ?? ""} /> }))}
+                  onChange={(style) => update(style === "original" ? { iconTiles: false } : { iconTiles: true, iconTileStyle: style })}
+                />
+                <SubRow label={t.iconTint} open={Boolean(config.iconTiles) && config.iconTileStyle === "tinted"}>
+                  <TintSwatches
+                    value={config.iconTint ?? ""}
+                    auto={t.iconTintAuto}
+                    custom={t.iconTintCustom}
+                    onChange={(iconTint) => update({ iconTint })}
+                  />
+                </SubRow>
+                <SubRow label={t.iconTileColors} hint={t.iconTileColorsHint} open={Boolean(config.iconTiles)}>
+                  {tileColorCount > 0 ? (
+                    <button type="button" className="push" onClick={() => update({ iconTileColors: {} })}>
+                      {t.iconTileColorsReset.replace("{count}", String(tileColorCount))}
+                    </button>
+                  ) : null}
+                </SubRow>
                 <Row icon={<SettingIcon name="magnification" />} label={t.magnification} hint={t.magnificationHint}>
                   <Toggle
                     label={t.magnification}
@@ -843,45 +989,31 @@ export function App() {
                   />
                 </SubRow>
                 <SubRow
-                  label={t.islandStyle}
-                  stacked
-                  open={config.menuBar && (config.menuBarMusic || config.aiUsage)}
-                >
-                  <VisualChoices<IslandStyle>
-                    label={t.islandStyle}
-                    hideLabel
-                    value={config.menuBarIslandStyle}
-                    options={[
-                      { value: "notch", label: t.islandStyleNotch, preview: <IslandPreview style="notch" wallpaper={wallpaper} /> },
-                      { value: "bubble", label: t.islandStyleBubble, preview: <IslandPreview style="bubble" wallpaper={wallpaper} /> },
-                    ]}
-                    onChange={(menuBarIslandStyle) => update({ menuBarIslandStyle })}
-                  />
-                </SubRow>
-                <SubRow
-                  label={t.islandHoverExpand}
-                  hint={t.islandHoverExpandHint}
-                  open={config.menuBar && (config.menuBarMusic || config.aiUsage)}
-                >
-                  <Toggle
-                    label={t.islandHoverExpand}
-                    checked={config.menuBarIslandHoverExpand ?? false}
-                    onChange={(menuBarIslandHoverExpand) => update({ menuBarIslandHoverExpand })}
-                  />
-                </SubRow>
-                <SubRow
-                  label={t.musicVisualizer}
-                  hint={t.musicVisualizerHint}
+                  label={t.menuBarLocalMusic}
+                  hint={t.menuBarLocalMusicHint}
                   open={config.menuBar && config.menuBarMusic}
-                  preview={
-                    <MusicVisualizerPreview on={config.menuBarMusicVisualizer ?? false} />
-                  }
                 >
                   <Toggle
-                    label={t.musicVisualizer}
-                    checked={config.menuBarMusicVisualizer ?? false}
-                    onChange={(menuBarMusicVisualizer) => update({ menuBarMusicVisualizer })}
+                    label={t.menuBarLocalMusic}
+                    checked={config.menuBarLocalMusic ?? true}
+                    onChange={(menuBarLocalMusic) => update({ menuBarLocalMusic })}
                   />
+                </SubRow>
+                <SubRow
+                  label={t.menuBarMusicFolder}
+                  hint={config.menuBarMusicFolder ?? t.menuBarMusicFolderDefault}
+                  open={config.menuBar && config.menuBarMusic}
+                >
+                  <div className="push-group">
+                    {config.menuBarMusicFolder ? (
+                      <button type="button" className="push" onClick={() => update({ menuBarMusicFolder: null })}>
+                        {t.menuBarMusicFolderReset}
+                      </button>
+                    ) : null}
+                    <button type="button" className="push" onClick={chooseMusicFolder}>
+                      {t.menuBarMusicFolderChoose}
+                    </button>
+                  </div>
                 </SubRow>
                 <SubRow label={t.clockTarget} hint={config.menuBarClockTarget ?? t.clockTargetDefault} open={config.menuBar}>
                   <div className="push-group">
@@ -898,6 +1030,47 @@ export function App() {
               </Card>
               {config.menuBar ? (
                 <>
+                  <Card title={t.menuBarLook}>
+                    <Row label={t.menuBarIconSize}>
+                      <Slider
+                        label={t.menuBarIconSize}
+                        value={config.menuBarIconSize ?? 15}
+                        min={12}
+                        max={18}
+                        onChange={(menuBarIconSize) => update({ menuBarIconSize })}
+                      />
+                    </Row>
+                    <Row label={t.menuBarIconSpacing}>
+                      <Slider
+                        label={t.menuBarIconSpacing}
+                        value={config.menuBarIconSpacing ?? 16}
+                        min={4}
+                        max={32}
+                        onChange={(menuBarIconSpacing) => update({ menuBarIconSpacing })}
+                      />
+                    </Row>
+                    <Row label={t.menuBarClockFormat}>
+                      <Segmented<ClockFormat>
+                        label={t.menuBarClockFormat}
+                        value={config.menuBarClockFormat ?? "full"}
+                        options={[
+                          { value: "full", label: t.menuBarClockFull },
+                          { value: "day", label: t.menuBarClockDay },
+                          { value: "time", label: t.menuBarClockTime },
+                        ]}
+                        onChange={(menuBarClockFormat) => update({ menuBarClockFormat })}
+                      />
+                    </Row>
+                    <Row label={t.menuBarClockSize}>
+                      <Slider
+                        label={t.menuBarClockSize}
+                        value={config.menuBarClockSize ?? 13}
+                        min={11}
+                        max={16}
+                        onChange={(menuBarClockSize) => update({ menuBarClockSize })}
+                      />
+                    </Row>
+                  </Card>
                   <Card title={t.menuBarExtras}>
                     <Row label={t.menuBarCircle}>
                       <Toggle
@@ -946,6 +1119,203 @@ export function App() {
                     </SubRow>
                   </Card>
                 </>
+              ) : null}
+            </>
+          ) : section === "island" ? (
+            <>
+              <Card title={t.groupBehavior}>
+                {islandAvailable ? null : <p className="card-note row-hint">{t.islandNeeds}</p>}
+                <SubRow label={t.islandShow} hint={t.islandShowHint} open={islandAvailable}>
+                  <Toggle
+                    label={t.islandShow}
+                    checked={config.menuBarIsland ?? true}
+                    onChange={(menuBarIsland) => update({ menuBarIsland })}
+                  />
+                </SubRow>
+                <SubRow label={t.islandPosition} open={islandShown}>
+                  <Segmented<IslandPosition>
+                    label={t.islandPosition}
+                    value={islandPosition}
+                    options={[
+                      { value: "left", label: t.islandPositionLeft },
+                      { value: "center", label: t.islandPositionCenter },
+                      { value: "right", label: t.islandPositionRight },
+                    ]}
+                    onChange={(menuBarIslandPosition) => update({ menuBarIslandPosition })}
+                  />
+                </SubRow>
+                <SubRow label={t.menuBarIslandAiNotices} hint={t.menuBarIslandAiNoticesHint} open={config.menuBar}>
+                  <Toggle
+                    label={t.menuBarIslandAiNotices}
+                    checked={config.menuBarIslandAiNotices ?? false}
+                    onChange={(menuBarIslandAiNotices) => update({ menuBarIslandAiNotices })}
+                  />
+                </SubRow>
+                <SubRow label={t.menuBarUsageSeparate} hint={t.menuBarUsageSeparateHint} open={usageAvailable}>
+                  <Toggle
+                    label={t.menuBarUsageSeparate}
+                    checked={config.menuBarUsageSeparate ?? false}
+                    onChange={(menuBarUsageSeparate) => update({ menuBarUsageSeparate })}
+                  />
+                </SubRow>
+                <SubRow label={t.menuBarUsagePosition} open={usageSeparate}>
+                  <Segmented<IslandPosition>
+                    label={t.menuBarUsagePosition}
+                    value={usagePosition}
+                    options={[
+                      { value: "left", label: t.islandPositionLeft },
+                      { value: "center", label: t.islandPositionCenter },
+                      { value: "right", label: t.islandPositionRight },
+                    ]}
+                    onChange={(menuBarUsagePosition) => update({ menuBarUsagePosition })}
+                  />
+                </SubRow>
+                <SubRow
+                  label={t.islandHoverExpand}
+                  hint={t.islandHoverExpandHint}
+                  open={islandShown || usageSeparate}
+                >
+                  <Toggle
+                    label={t.islandHoverExpand}
+                    checked={config.menuBarIslandHoverExpand ?? false}
+                    onChange={(menuBarIslandHoverExpand) => update({ menuBarIslandHoverExpand })}
+                  />
+                </SubRow>
+                <SubRow
+                  label={t.musicVisualizer}
+                  hint={t.musicVisualizerHint}
+                  open={playerShown}
+                  preview={
+                    <MusicVisualizerPreview on={config.menuBarMusicVisualizer ?? false} />
+                  }
+                >
+                  <Toggle
+                    label={t.musicVisualizer}
+                    checked={config.menuBarMusicVisualizer ?? false}
+                    onChange={(menuBarMusicVisualizer) => update({ menuBarMusicVisualizer })}
+                  />
+                </SubRow>
+              </Card>
+              {islandShown || usageSeparate ? (
+                <Card title={t.appearance}>
+                  <SubRow
+                    label={t.islandStyle}
+                    stacked
+                    open={islandShown}
+                  >
+                    <VisualChoices<IslandStyle>
+                      label={t.islandStyle}
+                      hideLabel
+                      value={config.menuBarIslandStyle}
+                      options={[
+                        { value: "notch", label: t.islandStyleNotch, preview: <IslandPreview style="notch" wallpaper={wallpaper} /> },
+                        { value: "bubble", label: t.islandStyleBubble, preview: <IslandPreview style="bubble" wallpaper={wallpaper} /> },
+                      ]}
+                      onChange={(menuBarIslandStyle) => update({ menuBarIslandStyle })}
+                    />
+                  </SubRow>
+                  <SubRow
+                    label={t.menuBarIslandMerged}
+                    hint={t.menuBarIslandMergedHint}
+                    open={islandShown && config.menuBarIslandStyle !== "bubble"}
+                  >
+                    <Toggle
+                      label={t.menuBarIslandMerged}
+                      checked={config.menuBarIslandMerged ?? false}
+                      onChange={(menuBarIslandMerged) => update({ menuBarIslandMerged })}
+                    />
+                  </SubRow>
+                  <SubRow
+                    label={t.menuBarIslandCoverTint}
+                    hint={t.menuBarIslandCoverTintHint}
+                    open={islandShown}
+                  >
+                    <Toggle
+                      label={t.menuBarIslandCoverTint}
+                      checked={config.menuBarIslandCoverTint ?? false}
+                      onChange={(menuBarIslandCoverTint) => update({ menuBarIslandCoverTint })}
+                    />
+                  </SubRow>
+                  <SubRow label={t.menuBarPlayerStyle} stacked open={playerShown}>
+                    <VisualChoices<PlayerStyle>
+                      label={t.menuBarPlayerStyle}
+                      hideLabel
+                      value={config.menuBarPlayerStyle ?? "classic"}
+                      options={[
+                        { value: "classic", label: t.menuBarPlayerStyleClassic, preview: <PlayerStylePreview style="classic" wallpaper={wallpaper} /> },
+                        { value: "card", label: t.menuBarPlayerStyleCard, preview: <PlayerStylePreview style="card" wallpaper={wallpaper} /> },
+                      ]}
+                      onChange={(menuBarPlayerStyle) => update({ menuBarPlayerStyle })}
+                    />
+                  </SubRow>
+                  <SubRow label={t.menuBarUsageGrouping} open={usageSeparate}>
+                    <Segmented<UsageGrouping>
+                      label={t.menuBarUsageGrouping}
+                      value={usageGrouping}
+                      options={[
+                        { value: "together", label: t.menuBarUsageGroupingTogether },
+                        { value: "capsules", label: t.menuBarUsageGroupingCapsules },
+                      ]}
+                      onChange={(menuBarUsageGrouping) => update({ menuBarUsageGrouping })}
+                    />
+                  </SubRow>
+                  <SubRow label={t.menuBarUsageGauge} stacked open={usageShown}>
+                    <VisualChoices<UsageGauge>
+                      label={t.menuBarUsageGauge}
+                      hideLabel
+                      value={usageGauge}
+                      options={gaugeChoices.map((gauge) => ({
+                        value: gauge,
+                        label: gaugeName(t, gauge),
+                        preview: <UsageGaugePreview gauge={gauge} notch={usageInNotch} wallpaper={wallpaper} />,
+                      }))}
+                      onChange={(menuBarUsageGauge) => update({ menuBarUsageGauge })}
+                    />
+                  </SubRow>
+                  <SubRow label={t.menuBarUsagePercent} open={usageShown}>
+                    <Toggle
+                      label={t.menuBarUsagePercent}
+                      checked={config.menuBarUsagePercent ?? true}
+                      onChange={(menuBarUsagePercent) => update({ menuBarUsagePercent })}
+                    />
+                  </SubRow>
+                  <SubRow label={t.menuBarUsageWeekly} hint={t.menuBarUsageWeeklyHint} open={usageShown && (config.menuBarUsagePercent ?? true)}>
+                    <Toggle
+                      label={t.menuBarUsageWeekly}
+                      checked={config.menuBarUsageWeekly ?? false}
+                      onChange={(menuBarUsageWeekly) => update({ menuBarUsageWeekly })}
+                    />
+                  </SubRow>
+                  <SubRow label={t.menuBarUsageManualSpacing} open={usageShown}>
+                    <Toggle
+                      label={t.menuBarUsageManualSpacing}
+                      checked={usageManualSpacing}
+                      onChange={(menuBarUsageManualSpacing) => update({ menuBarUsageManualSpacing })}
+                    />
+                  </SubRow>
+                  <SubRow label={t.menuBarUsageSpacing} open={usageShown && usageManualSpacing}>
+                    <Slider
+                      label={t.menuBarUsageSpacing}
+                      value={config.menuBarUsageSpacing ?? 16}
+                      min={USAGE_SPACING.min}
+                      max={USAGE_SPACING.max}
+                      onChange={(menuBarUsageSpacing) => update({ menuBarUsageSpacing })}
+                    />
+                  </SubRow>
+                  <SubRow
+                    label={t.menuBarUsageInnerSpacing}
+                    hint={t.menuBarUsageInnerSpacingHint}
+                    open={usageShown && usageManualSpacing}
+                  >
+                    <Slider
+                      label={t.menuBarUsageInnerSpacing}
+                      value={config.menuBarUsageInnerSpacing ?? 6}
+                      min={USAGE_INNER_SPACING.min}
+                      max={USAGE_INNER_SPACING.max}
+                      onChange={(menuBarUsageInnerSpacing) => update({ menuBarUsageInnerSpacing })}
+                    />
+                  </SubRow>
+                </Card>
               ) : null}
             </>
           ) : section === "search" ? (
@@ -1006,6 +1376,46 @@ export function App() {
                 </Row>
               </Card>
               <Card>
+                <Row
+                  icon={<SettingIcon name="clipboard" />}
+                  label={t.diagnostics}
+                  hint={diagnosticsState === "copied" ? t.diagnosticsCopied
+                    : diagnosticsState === "error" ? t.diagnosticsError : t.diagnosticsHint}
+                >
+                  <button type="button" className="push" onClick={copyDiagnostics}>
+                    {t.diagnosticsCopy}
+                  </button>
+                </Row>
+                <Row
+                  icon={<SettingIcon name="clipboard" />}
+                  label={t.importSettings}
+                  hint={importState === "done" ? t.importSettingsDone
+                    : importState === "empty" ? t.importSettingsEmpty
+                    : importState === "invalid" ? t.importSettingsInvalid
+                    : importState === "error" ? t.importSettingsError : t.importSettingsHint}
+                >
+                  <button type="button" className="push" onClick={() => { setImportOpen(!importOpen); setImportState(""); }}>
+                    {importOpen ? t.importSettingsCancel : t.importSettingsOpen}
+                  </button>
+                </Row>
+                <SubRow label={t.importSettingsPaste} open={importOpen} stacked>
+                  <div className="import-settings">
+                    <textarea
+                      className="text-input"
+                      rows={6}
+                      dir="ltr"
+                      spellCheck={false}
+                      aria-label={t.importSettingsPaste}
+                      value={importText}
+                      onChange={(event) => setImportText(event.target.value)}
+                    />
+                    <button type="button" className="push push-primary" disabled={!importText.trim()} onClick={runImport}>
+                      {t.importSettingsApply}
+                    </button>
+                  </div>
+                </SubRow>
+              </Card>
+              <Card>
                 <Row icon={<SettingIcon name="reset" />} label={t.reset} hint={confirmingReset ? t.resetConfirmHint : t.resetHint}>
                   <button
                     type="button"
@@ -1053,7 +1463,7 @@ function updateHint(t: Texts, state: UpdateState, version: string): string {
   }
 }
 
-const SECTIONS: readonly SectionId[] = ["appearance", "dock", "windows", "menubar", "search", "system"];
+const SECTIONS: readonly SectionId[] = ["appearance", "dock", "windows", "menubar", "island", "search", "system"];
 
 const ICON_PROBLEMS: readonly IconProblem[] = ["format", "size", "square", "dimensions", "save"];
 /** What each refusal says. */
@@ -1084,6 +1494,43 @@ function themeName(t: Texts, theme: Appearance): string {
   }
 }
 
+type DisplayPositionChoice = "default" | DockPosition;
+
+function displayPositionOf(
+  overrides: Record<string, DockPosition> | undefined,
+  displayId: string,
+): DisplayPositionChoice {
+  if (!overrides) return "default";
+  const target = displayId.toLowerCase();
+  const match = Object.entries(overrides).find(([id]) => id.toLowerCase() === target);
+  return match ? match[1] : "default";
+}
+
+function withDisplayPosition(
+  overrides: Record<string, DockPosition> | undefined,
+  displayId: string,
+  choice: DisplayPositionChoice,
+): Record<string, DockPosition> {
+  const target = displayId.toLowerCase();
+  const next: Record<string, DockPosition> = {};
+  for (const [id, position] of Object.entries(overrides ?? {})) {
+    if (id.toLowerCase() !== target) next[id] = position;
+  }
+  if (choice !== "default") next[displayId] = choice;
+  return next;
+}
+
+function gaugeName(t: Texts, gauge: UsageGauge): string {
+  switch (gauge) {
+    case "classic":
+      return t.menuBarUsageGaugeClassic;
+    case "ring":
+      return t.menuBarUsageGaugeRing;
+    case "border":
+      return t.menuBarUsageGaugeBorder;
+  }
+}
+
 /** Material presets style the shell; only explicit light/dark override Windows' app theme. */
 const windowTheme = (theme: Appearance) =>
   theme === "light" || theme === "dark" ? theme : null;
@@ -1098,6 +1545,8 @@ function sectionTitle(t: Texts, section: SectionId): string {
       return t.windows;
     case "menubar":
       return t.menuBar;
+    case "island":
+      return t.island;
     case "search":
       return t.search;
     case "system":

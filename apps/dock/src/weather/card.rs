@@ -354,7 +354,7 @@ fn paint_weather(
     sky.SetSize(Vector2::new(width, height))?;
     sky.SetBrush(&tint)?;
     root.Children()?.InsertAtTop(&sky)?;
-    if key.placement.compact {
+    if key.placement.compact && height > width {
         // A side Dock remains narrow: upright degrees above an illustration,
         // rather than rotated text or an external floating weather window.
         let u = width / 48.0;
@@ -381,24 +381,28 @@ fn paint_weather(
         )?;
     } else {
         let u = height / 48.0;
-        let degrees_x = width - 104.0 * u;
-        let text_width = (degrees_x - 18.0 * u).max(1.0);
-        label(
-            gfx,
-            root,
-            gfx.text_brush_fitted(&model.title, u, 11.5, true, Ink::Light, text_width)?,
-            12.0 * u,
-            7.0 * u,
-            1.0,
-        )?;
-        label(
-            gfx,
-            root,
-            gfx.text_brush_fitted(&model.subtitle, u, 10.5, false, Ink::Light, text_width)?,
-            12.0 * u,
-            27.0 * u,
-            0.82,
-        )?;
+        let degrees_x = (width - 104.0 * u).max(10.0 * u);
+        // Compact along the bottom (#198): the same degrees and sky, without
+        // the place and the conditions before them.
+        if !key.placement.compact {
+            let text_width = (degrees_x - 18.0 * u).max(1.0);
+            label(
+                gfx,
+                root,
+                gfx.text_brush_fitted(&model.title, u, 11.5, true, Ink::Light, text_width)?,
+                12.0 * u,
+                7.0 * u,
+                1.0,
+            )?;
+            label(
+                gfx,
+                root,
+                gfx.text_brush_fitted(&model.subtitle, u, 10.5, false, Ink::Light, text_width)?,
+                12.0 * u,
+                27.0 * u,
+                0.82,
+            )?;
+        }
         let font = match model.degrees.chars().count() {
             5.. => 23.0,
             4 => 29.0,
@@ -663,9 +667,12 @@ mod tests {
             for material in Material::ALL {
                 for light in [false, true] {
                     for glass in crate::appearance::Glass::ALL {
-                        for compact in [false, true] {
-                            let width = if compact { 48.0 } else { 220.8 };
-                            let height = if compact { 105.6 } else { 48.0 };
+                        // Full, on a side Dock, and compact along the bottom (#198).
+                        for (width, height, compact) in [
+                            (220.8, 48.0, false),
+                            (48.0, 105.6, true),
+                            (115.2, 48.0, true),
+                        ] {
                             let bounds = RECT {
                                 left: -32000,
                                 top: -32000,

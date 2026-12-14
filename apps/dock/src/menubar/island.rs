@@ -101,6 +101,7 @@ pub(super) fn available_panel(
         Island::Music => music,
         Island::Usage => usage,
         Island::Volume => volume,
+        Island::Notice | Island::Network | Island::Hint(_) => true,
     })
 }
 
@@ -216,6 +217,35 @@ pub(super) fn bubble_trigger_layout(
         });
     }
     result
+}
+
+/// Moves laid out triggers, together, to be centred on `middle`, as far as
+/// the free room from `left` to `right` allows.
+pub(super) fn move_triggers(
+    mut triggers: [(Island, Option<Span>); 2],
+    left: f32,
+    right: f32,
+    middle: f32,
+) -> [(Island, Option<Span>); 2] {
+    let spans = || triggers.iter().filter_map(|(_, span)| *span);
+    let (Some(start), Some(end)) = (
+        spans().map(|span| span.left).reduce(f32::min),
+        spans().map(|span| span.right).reduce(f32::max),
+    ) else {
+        return triggers;
+    };
+    let width = end - start;
+    let by = (middle - width / 2.0)
+        .clamp(left, (right - width).max(left))
+        .round()
+        - start;
+    for (_, span) in &mut triggers {
+        if let Some(span) = span {
+            span.left += by;
+            span.right += by;
+        }
+    }
+    triggers
 }
 
 pub(super) fn panel_span(trigger: Span, screen_width: f32, desired: f32) -> Span {
@@ -772,7 +802,7 @@ pub(super) fn draw_compact_player(
     look: &Look,
 ) -> Result<Vec<ShapeVisual>> {
     let width = geometry.width;
-    let has_usage = look.active_providers.any();
+    let has_usage = look.active_providers.any() && !look.widgets.usage_separate;
     let c = &gfx.compositor;
     let px = |v| geometry.px(v);
     let ink = geometry.ink();

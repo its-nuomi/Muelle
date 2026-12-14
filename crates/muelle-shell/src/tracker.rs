@@ -35,8 +35,8 @@ use windows::{
                 IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SM_CXPADDEDBORDER,
                 SM_CXSIZEFRAME, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
                 SWP_NOSIZE, SetWindowPos, WINDOWPLACEMENT, WM_CLOSE, WPF_RESTORETOMAXIMIZED,
-                WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE,
-                WS_THICKFRAME,
+                WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_THICKFRAME,
             },
         },
     },
@@ -547,7 +547,7 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == GetCurrentProcessId() {
+        if pid == GetCurrentProcessId() || is_launcher(hwnd) {
             return false;
         }
         // The same hosts also keep a screen-sized surface on screen while
@@ -559,6 +559,69 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
         }
         fullscreen_owner_chain(hwnd, screen)
     }
+}
+
+/// Whether `screen` shows an app full screen, even when the user works on
+/// another display. The window in front counts first; otherwise the top app
+/// window on `screen` decides. Without this, clicking on one display brought
+/// the menu bar back over a game or video still full screen on the other.
+#[must_use]
+pub fn display_is_fullscreen(screen: RECT) -> bool {
+    foreground_is_fullscreen(screen)
+        || top_window_on(screen).is_some_and(|hwnd| fullscreen_owner_chain(hwnd, screen))
+}
+
+/// The highest window in z-order that shows on `screen` and could be an app
+/// the user looks at: not ours, not a shell overlay, and not a tool, click-
+/// through or always-on-top overlay window (unless that one fills the screen).
+fn top_window_on(screen: RECT) -> Option<HWND> {
+    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` points to the Vec below, alive for the whole
+        // synchronous enumeration.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: Read-only queries; EnumWindows lists top-level windows from the
+    // top of the z-order down, and the Vec outlives the call.
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+        let own = GetCurrentProcessId();
+        for hwnd in all {
+            if !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
+                || is_cloaked(hwnd)
+                || is_desktop(hwnd)
+                || is_task_switcher(hwnd)
+            {
+                continue;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
+                continue;
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+                continue;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == own || process_image(pid).is_some_and(|image| is_shell_overlay_host(&image)) {
+                continue;
+            }
+            // Picture-in-picture and other floating overlays stay above the
+            // app the display shows; look past them.
+            if ex & WS_EX_TOPMOST.0 != 0 && !fills_screen(hwnd, screen) {
+                continue;
+            }
+            return Some(hwnd);
+        }
+    }
+    None
+}
+
+fn intersects(a: RECT, b: RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
 /// Windows' own overlay hosts: input panels, Start, Search, the shell's
@@ -577,6 +640,17 @@ fn is_shell_overlay_host(image: &str) -> bool {
         .get(..11)
         .is_some_and(|root| root.eq_ignore_ascii_case(r"C:\Windows\"));
     system && HOSTS.iter().any(|host| name.eq_ignore_ascii_case(host))
+}
+
+/// Muelle's full-screen launcher, which runs in a process of its own and keeps
+/// the dock and the bar on screen.
+pub fn is_launcher(hwnd: HWND) -> bool {
+    let mut class = [0u16; 32];
+    // SAFETY: Reads into the buffer passed.
+    let length =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut class) };
+    let length = usize::try_from(length).unwrap_or(0);
+    String::from_utf16_lossy(&class[..length]) == "MuelleSearchWindow"
 }
 
 fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
@@ -1443,6 +1517,28 @@ mod tests {
         right: 1920,
         bottom: 1080,
     };
+
+    #[test]
+    fn intersects_only_windows_that_reach_into_the_display() {
+        let right_display = RECT {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        assert!(intersects(SCREEN, SCREEN));
+        // Touching the shared edge is not reaching into it.
+        assert!(!intersects(SCREEN, right_display));
+        // A maximized window overflows its display by the resize border.
+        let maximized = RECT {
+            left: -8,
+            top: -8,
+            right: 1928,
+            bottom: 1048,
+        };
+        assert!(intersects(maximized, right_display));
+        assert!(intersects(maximized, SCREEN));
+    }
 
     #[test]
     fn covers_should_accept_window_exactly_the_size_of_the_screen() {

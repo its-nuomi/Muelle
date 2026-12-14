@@ -24,7 +24,7 @@ muelle-weather = { path = "../../crates/muelle-weather" }
 png = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 serde.workspace = true
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 windows-core.workspace = true
 windows-collections = "0.3"
 windows-future = "0.3"
@@ -37,7 +37,11 @@ windows = { workspace = true, features = [
     "Globalization_DateTimeFormatting",
     "Graphics",
     "Graphics_DirectX",
+    "Media",
     "Media_Control",
+    "Media_Core",
+    "Media_Playback",
+    "Storage",
     "Storage_Streams",
     "System",
     "UI",
@@ -75,6 +79,8 @@ windows = { workspace = true, features = [
     "Win32_System_Variant",
     "Win32_UI_Shell",
     "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

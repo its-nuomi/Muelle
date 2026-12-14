@@ -35,6 +35,14 @@ pub fn sync(enabled: bool) {
     }
 }
 
+/// The dock's Launchpad icon.
+pub fn open_launchpad() {
+    if !search_link::show_launchpad() {
+        // It stopped by itself; have it ready for next time.
+        start();
+    }
+}
+
 /// The menu bar's search button: the search window, or Windows Search while
 /// ours is off or not running.
 pub fn open() {

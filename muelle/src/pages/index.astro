@@ -6,13 +6,57 @@ import AiUsage from "@/components/showcase/AiUsage.astro";
 import Customize from "@/components/showcase/Customize.astro";
 import DockAnatomy from "@/components/showcase/DockAnatomy.astro";
 import Download from "@/components/showcase/Download.astro";
+import Faq from "@/components/showcase/Faq.astro";
 import Mascot from "@/components/showcase/Mascot.astro";
 import Reversible from "@/components/showcase/Reversible.astro";
+import { buildFaqSchema, homeFaqs } from "@/data/faq";
+import { download } from "@/data/showcase";
 import { site } from "@/data/site";
 import BaseLayout from "@/layouts/BaseLayout.astro";
+
+const homeUrl = new URL("/", site.url).href;
+
+const schema = [
+  {
+    "@type": "WebPage",
+    "@id": `${homeUrl}#webpage`,
+    url: homeUrl,
+    name: "Muelle — Free macOS Dock for Windows 11 & 10 (Open Source)",
+    description: site.description,
+    isPartOf: { "@id": `${homeUrl}#website` },
+    about: { "@id": `${homeUrl}#app` },
+    inLanguage: "en",
+    speakable: {
+      "@type": "SpeakableSpecification",
+      cssSelector: ["h1", "[data-hero-lead]", ".faq-answer p"],
+    },
+  },
+  {
+    "@type": "HowTo",
+    "@id": `${homeUrl}#install`,
+    name: "How to install a macOS dock on Windows 11 or Windows 10 with Muelle",
+    description:
+      "Install Muelle in three quick steps without administrator rights to get a native macOS-style dock on Windows 11 and 10.",
+    totalTime: "PT1M",
+    supply: [{ "@type": "HowToSupply", name: "64-bit Windows 10 (1903+) or Windows 11 PC" }],
+    tool: [{ "@type": "HowToTool", name: "Muelle-Setup.exe (~2.4 MB)" }],
+    step: download.steps.map((step, index) => ({
+      "@type": "HowToStep",
+      position: index + 1,
+      name: step.title,
+      text: step.body,
+      url: `${homeUrl}#download`,
+    })),
+  },
+  buildFaqSchema(homeFaqs, homeUrl),
+];
 ---
 
-<BaseLayout title="Muelle — Free macOS-Style Dock for Windows" description={site.description}>
+<BaseLayout
+  title="Muelle — Free macOS Dock for Windows 11 & 10 (Open Source)"
+  description={site.description}
+  {schema}
+>
   <SiteHeader />
 
   <main id="main">
@@ -22,6 +66,7 @@ import BaseLayout from "@/layouts/BaseLayout.astro";
     <Mascot />
     <Customize />
     <Reversible />
+    <Faq />
     <Download />
   </main>
 

@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import type { Appearance, DockDensity, DockPosition, DockWidget, GenieSpeed, IslandStyle, WindowPreviews } from "./config";
+import type { Appearance, DockDensity, DockPosition, DockWidget, GenieSpeed, IslandStyle, PlayerStyle, UsageGauge, WindowPreviews } from "./config";
 export { MascotPreview } from "./MascotPreview";
 import claudeLogo from "./assets/usage/claude.svg";
 import codexLogo from "./assets/usage/codex.svg";
@@ -28,6 +28,7 @@ const PATHS = {
   language: <><circle cx="12" cy="12" r="10" /><ellipse cx="12" cy="12" rx="4" ry="10" /><path d="M2 12h20" /></>,
   updates: <><path d="M20 8a8 8 0 0 0-14-3L3 8m0-5v5h5m-4 8a8 8 0 0 0 14 3l3-3m-5 0h5v5" /></>,
   reset: <><path d="M3 10a9 9 0 1 1 1 8M3 4v6h6" /></>,
+  clipboard: <><rect x="8" y="3" width="8" height="4" rx="1" /><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" /></>,
   star: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z" />,
   external: <><path d="M14 3h7v7m0-7L10 14M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" /></>,
 } satisfies Record<string, ReactNode>;
@@ -122,10 +123,116 @@ export function IslandPreview({ style, wallpaper }: { style: IslandStyle; wallpa
   </span>;
 }
 
+/** The player's popup in each design: the classic panel stacks cover, controls
+ * and progress; the card puts them in one row, with the library, volume,
+ * shuffle and repeat under it, where the dock draws them (`panels.rs`). */
+export function PlayerStylePreview({ style, wallpaper }: { style: PlayerStyle; wallpaper: string | null }) {
+  return <span className="preview-screen preview-player">
+    {wallpaper ? <img className="preview-wallpaper" src={wallpaper} alt="" /> : null}
+    <span className="player-panel" data-style={style}>
+      <span className="player-art" />
+      <span className="player-song"><i /><i /></span>
+      <span className="player-controls">
+        <svg viewBox="0 0 12 12"><path d="M2 2h1.5v8H2zM10 2v8L4 6z" /></svg>
+        <span className="player-play"><svg viewBox="0 0 12 12"><path d="M3 2h2v8H3zM7 2h2v8H7z" /></svg></span>
+        <svg viewBox="0 0 12 12"><path d="M8.500 2H10v8H8.500zM2 2l6 4-6 4z" /></svg>
+      </span>
+      <span className="player-progress"><i /></span>
+      {style === "card" ? <>
+        <svg className="player-line player-library" viewBox="0 0 12 12"><path d="M2 3h8M2 6h8M2 9h5" /></svg>
+        <span className="player-volume">
+          <svg viewBox="0 0 12 12"><path d="M1.5 4.5h2l3-2.5v8l-3-2.5h-2z" /></svg>
+          <i />
+        </span>
+        <span className="player-modes">
+          <svg className="player-line" viewBox="0 0 12 12"><path d="M1 3.5h2.5l5 5H11M1 8.5h2.5l5-5H11M9.5 2 11 3.5 9.5 5M9.5 7 11 8.5 9.5 10" /></svg>
+          <svg className="player-line" viewBox="0 0 12 12"><path d="M2 6V4.5A1.5 1.5 0 0 1 3.5 3H10M8.5 1.5 10 3 8.5 4.5M10 6v1.5A1.5 1.5 0 0 1 8.5 9H2M3.5 10.5 2 9l1.5-1.5" /></svg>
+        </span>
+      </> : null}
+    </span>
+  </span>;
+}
+
+/** A quota's circle, filled as far as it is used. */
+function UsageRing({ used, color }: { used: number; color: string }) {
+  return <svg className="bar-ring" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeOpacity=".22" strokeWidth="2.6" />
+    <circle cx="10" cy="10" r="7.5" fill="none" stroke={color} strokeWidth="2.6" strokeLinecap="round"
+      strokeDasharray={`${(used / 100) * 47.1} 47.1`} transform="rotate(-90 10 10)" />
+  </svg>;
+}
+
+/** One AI's usage in the bar with each design of its percentage: in the notch,
+ * classic shows logo, percentage and circle; in capsules, logo and percentage;
+ * circle puts the circle before the percentage; border fills the rim. */
+export function UsageGaugePreview({ gauge, notch = false, wallpaper }: { gauge: UsageGauge; notch?: boolean; wallpaper: string | null }) {
+  const inNotch = notch && gauge !== "border";
+  const content = gauge === "ring"
+    ? <><UsageRing used={40} color="#d97757" /><b>40%</b></>
+    : <>
+        <img src={claudeLogo} alt="" />
+        <b>40%</b>
+        {inNotch ? <UsageRing used={40} color="#d97757" /> : null}
+      </>;
+  return <span className="preview-screen preview-gauge" data-notch={inNotch ? "" : undefined}>
+    {wallpaper ? <img className="preview-wallpaper" src={wallpaper} alt="" /> : null}
+    <MiniBar />
+    {inNotch
+      ? <span className="island-notch gauge-notch" data-gauge={gauge}>
+          <svg viewBox="0 0 140 26" preserveAspectRatio="none"><path d="M0 0h140c-7 0-9 3-9 8v8c0 6-4 10-10 10H19C13 26 9 22 9 16V8C9 3 7 0 0 0z" /></svg>
+          <span className="island-content">{content}</span>
+        </span>
+      : <span className="island-bubble gauge-capsule" data-gauge={gauge}>
+          {gauge === "border" ? <svg className="gauge-rim" viewBox="0 0 52 19">
+            <rect x="1" y="1" width="50" height="17" rx="8.5" />
+            <rect x="1" y="1" width="50" height="17" rx="8.5" pathLength="100" strokeDasharray="40 100" />
+          </svg> : null}
+          {content}
+        </span>}
+  </span>;
+}
+
 /** Only the island's equalizer: the bars the option adds, nothing else. */
 export function MusicVisualizerPreview({ on }: { on: boolean }) {
   return <span className="preview-visualizer" data-on={on ? "" : undefined}>
     <span className="viz-bars"><i /><i /><i /><i /></span>
+  </span>;
+}
+
+/** A screen with the search window, the launcher's grid, or both. */
+export function LaunchStylePreview({ style }: { style: "spotlight" | "launchpad" | "both" }) {
+  const bar = (y: number) => <rect x="34" y={y} width="52" height="8" rx="4" fill="currentColor" opacity=".55" />;
+  const grid = (top: number, rows: number) => Array.from({ length: rows * 5 }, (_, i) => (
+    <rect key={i} x={32 + (i % 5) * 12} y={top + Math.floor(i / 5) * 11} width="8" height="8" rx="2" fill="var(--accent)" />
+  ));
+  return <svg className="preview-speed" viewBox="0 0 120 48">
+    {style === "spotlight" ? <>
+      {bar(6)}
+      {[18, 26, 34].map((y) => <rect key={y} x="34" y={y} width="52" height="5" rx="2" fill="currentColor" opacity=".25" />)}
+    </> : null}
+    {style === "launchpad" ? <>{bar(3)}{grid(15, 3)}</> : null}
+    {style === "both" ? <>{bar(4)}{bar(15)}{grid(27, 2)}</> : null}
+  </svg>;
+}
+
+const TINTS = ["#0a84ff", "#bf5af2", "#ff375f", "#ff9f0a", "#30d158", "#8e8e93"];
+
+/** The colours tinted icons can take; an empty value follows Windows. */
+export function TintSwatches({ value, auto, custom, onChange }: {
+  value: string;
+  auto: string;
+  custom: string;
+  onChange: (value: string) => void;
+}) {
+  const own = value !== "" && !TINTS.includes(value);
+  return <span className="tint-swatches">
+    <button type="button" className="push" aria-pressed={value === ""} onClick={() => onChange("")}>{auto}</button>
+    {TINTS.map((tint) => (
+      <button key={tint} type="button" className="tint-swatch" aria-label={tint} aria-pressed={value === tint}
+        style={{ background: tint }} onClick={() => onChange(tint)} />
+    ))}
+    <input type="color" className="tint-swatch" aria-label={custom} title={custom} data-chosen={own}
+      value={value || "#0a84ff"} onChange={(event) => onChange(event.currentTarget.value)} />
   </span>;
 }
 
@@ -190,14 +297,9 @@ export function MusicTilePreview() {
 
 /** Two providers' limits with their own logos and rings, as the island shows them. */
 export function UsageTilePreview() {
-  const ring = (used: number, color: string) => <svg className="bar-ring" viewBox="0 0 20 20">
-    <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeOpacity=".22" strokeWidth="2.6" />
-    <circle cx="10" cy="10" r="7.5" fill="none" stroke={color} strokeWidth="2.6" strokeLinecap="round"
-      strokeDasharray={`${(used / 100) * 47.1} 47.1`} transform="rotate(-90 10 10)" />
-  </svg>;
   return <BarStrip>
-    <span className="bar-item"><img className="bar-logo" src={claudeLogo} alt="" /><b>40%</b>{ring(40, "#d97757")}</span>
-    <span className="bar-item"><img className="bar-logo" src={codexLogo} alt="" /><b>57%</b>{ring(57, "#7fb2ff")}</span>
+    <span className="bar-item"><img className="bar-logo" src={claudeLogo} alt="" /><b>40%</b><UsageRing used={40} color="#d97757" /></span>
+    <span className="bar-item"><img className="bar-logo" src={codexLogo} alt="" /><b>57%</b><UsageRing used={57} color="#7fb2ff" /></span>
   </BarStrip>;
 }
 
@@ -306,6 +408,37 @@ export function DockClockPreview({ on, weather, order, locale, wallpaper }: {
 /** A fixed dock item with its own icon, as the dock shows it. Start is drawn
  * as the dock draws it (`Gfx::start_brush`): a blue tile, top to bottom
  * lighter to deeper, with the white Windows logo. */
+/** Generic one-color art, as the Dock turns it into a white glyph. */
+const SEND_GLYPH = <svg viewBox="0 0 48 48" aria-hidden="true">
+  <path d="M7 23.5 40 9 31 40l-8.5-11.5z" fill="currentColor" />
+  <path d="m22.5 28.5 7.5-9.5" stroke="#000" strokeOpacity=".18" strokeWidth="2.5" strokeLinecap="round" />
+</svg>;
+const CHAT_GLYPH = <svg viewBox="0 0 48 48" aria-hidden="true">
+  <path d="M24 9c-10.5 0-18 6.5-18 14.5 0 4.6 2.5 8.6 6.5 11.2L11 41l7.6-3.6c1.7.4 3.5.6 5.4.6 10.5 0 18-6.5 18-14.5S34.5 9 24 9z" fill="currentColor" />
+</svg>;
+
+/** Original icons, or each on its tile as the Dock draws it: one-color art
+ * in white on a tile of its color, any other art on a white tile. */
+export function IconStylePreview({ style, tint }: { style: "original" | "light" | "dark" | "tinted"; tint: string }) {
+  const tiles = style !== "original";
+  // `tile`: the tile's top and bottom colors; `white`: drawn as a glyph.
+  const items: { art: ReactNode; plain: string; tile: [string, string]; white?: boolean }[] = [
+    { art: <img src={explorerIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"] },
+    { art: SEND_GLYPH, plain: "#1f7ff2", tile: ["#6cb8ff", "#1e74ee"], white: true },
+    { art: CHAT_GLYPH, plain: "#2fbf58", tile: ["#7ee08a", "#26b04c"], white: true },
+    { art: <img src={trashIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"] },
+  ];
+  return <span className="preview-density">
+    <span className="preview-dock preview-icon-style" data-tiles={tiles ? "" : undefined} data-style={style}
+      style={{ "--tint": tint || "var(--accent)" } as CSSProperties}>
+      <DockItemPreview item="start" />
+      {items.map(({ art, plain, tile, white }, index) => <span key={index} className="icon-style-item"
+        data-white={white ? "" : undefined}
+        style={{ "--plain": plain, "--tile-top": tile[0], "--tile-bottom": tile[1] } as CSSProperties}>{art}</span>)}
+    </span>
+  </span>;
+}
+
 export function DockItemPreview({ item }: { item: "start" | "explorer" | "downloads" | "trash" }) {
   if (item === "start") {
     return <svg className="dock-item" viewBox="0 0 48 48" aria-hidden="true">

@@ -5,6 +5,7 @@
 
 use std::{cell::RefCell, ffi::c_void, ptr};
 
+use muelle_config::FolderSort;
 use muelle_shell::{
     folder::{self, FolderItem},
     icons::IconImage,
@@ -47,6 +48,7 @@ struct Open {
     bitmaps: Vec<HBITMAP>,
     /// Tallest each list may be, in pixels (see [`room`]); 0 for no limit.
     max_height: u32,
+    sort: FolderSort,
 }
 
 impl Drop for Open {
@@ -71,9 +73,10 @@ thread_local! {
 /// Runs a modal loop that keeps dispatching messages to the dock, whose
 /// window procedure hands `WM_INITMENUPOPUP` to [`init_popup`]. The caller
 /// must not hold the app state meanwhile.
-pub fn show(
+pub fn show_sorted(
     owner: HWND,
     folder: &str,
+    sort: FolderSort,
     anchor: POINT,
     dark: bool,
     placement: Placement,
@@ -96,10 +99,11 @@ pub fn show(
             commands: Vec::new(),
             bitmaps: Vec::new(),
             max_height,
+            sort,
         });
     });
     limit_height(root);
-    fill(root, folder);
+    fill(root, folder, sort);
 
     // SAFETY: Calls on our own menu and window; as for the dock's native
     // menu, the owner must be in front for a click outside to close it.
@@ -132,25 +136,30 @@ pub fn show(
 /// Lists a folder's submenu as it opens. `false` for any other menu (the
 /// dock's native menu), which is left alone.
 pub fn init_popup(menu: HMENU) -> bool {
-    let folder = OPEN.with_borrow_mut(|open| {
+    let found = OPEN.with_borrow_mut(|open| {
         let open = open.as_mut()?;
         let index = open
             .pending
             .iter()
             .position(|(pending, _)| *pending == menu.0 as isize)?;
-        Some(open.pending.swap_remove(index).1)
+        Some((open.pending.swap_remove(index).1, open.sort))
     });
-    let Some(folder) = folder else {
+    let Some((folder, sort)) = found else {
         return false;
     };
-    fill(menu, &folder);
+    fill(menu, &folder, sort);
     true
 }
 
-fn fill(menu: HMENU, folder: &str) {
+fn fill(menu: HMENU, folder: &str, sort: FolderSort) {
     // Listing asks the shell for names and icons, which may dispatch
     // messages: the menu state is not borrowed meanwhile.
-    match folder::list(folder) {
+    let result = if sort == FolderSort::Name {
+        folder::list(folder)
+    } else {
+        folder::list_sorted(folder, sort)
+    };
+    match result {
         Err(_) => add_note(menu, text().folder_unavailable),
         Ok(items) if items.is_empty() => add_note(menu, text().folder_empty),
         Ok(items) => {

@@ -52,7 +52,7 @@ pub struct Watch {
     shared: Arc<Shared>,
 }
 impl Watch {
-    /// Created only for the opt-in visualizer. Inactive: no endpoint or wakeups.
+    /// Created only while the visualizer is enabled. Inactive: no endpoint or wakeups.
     pub fn new(window: isize, message: u32) -> Option<Self> {
         let shared = Arc::new(Shared::default());
         let worker = shared.clone();

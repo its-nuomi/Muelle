@@ -5,9 +5,13 @@ import Container from "@/components/layout/Container.astro";
 import SiteFooter from "@/components/layout/SiteFooter.astro";
 import SiteHeader from "@/components/layout/SiteHeader.astro";
 import Button from "@/components/ui/Button.astro";
+import DownloadCount from "@/components/ui/DownloadCount.astro";
 import Icon from "@/components/ui/Icon.astro";
 import { author, organization, site } from "@/data/site";
+import { getBuildDownloadCount } from "@/lib/downloads";
 import BaseLayout from "@/layouts/BaseLayout.astro";
+
+const hasDownloadSeed = (await getBuildDownloadCount()) !== null;
 import "@/styles/showcase.css";
 
 const description = `Muelle is a free, open-source macOS-style dock for Windows, made by ${author.name} in Lima, Peru, and published by ${organization.name}.`;
@@ -51,15 +55,19 @@ const schema = [
     targetProduct: { "@id": new URL("/#app", site.url).href },
   },
 ];
+const breadcrumbs = [
+  { name: "Home", href: "/" },
+  { name: "About", href: "/about" },
+];
 ---
 
-<BaseLayout title="About Muelle - an open-source dock for Windows by Cristian Olivera" {description} product={false} {schema}>
+<BaseLayout title="About Muelle — Open-Source macOS Dock for Windows" {description} product={false} {breadcrumbs} {schema}>
   <SiteHeader />
 
   <main id="main" class="about pt-24 pb-10" data-about>
     <Container>
       <header class="intro" data-r>
-        <Image src={appIcon} alt="" class="about-icon" width={112} height={112} />
+        <Image src={appIcon} alt="Muelle app icon" class="about-icon" width={112} height={112} />
         <p class="intro-eyebrow">About</p>
         <h1 class="intro-title">Made in Lima. Built in the open.</h1>
         <p class="intro-lead">
@@ -162,6 +170,10 @@ const schema = [
               </div>
             ))
           }
+          <div data-download-container hidden={!hasDownloadSeed}>
+            <dt>Downloads</dt>
+            <dd><DownloadCount variant="inline" format="full" /></dd>
+          </div>
         </dl>
       </section>
     </Container>

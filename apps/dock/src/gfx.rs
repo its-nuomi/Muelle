@@ -5,6 +5,8 @@
 mod backdrop;
 #[path = "gfx/fitness.rs"]
 pub(crate) mod fitness;
+#[path = "gfx/media.rs"]
+pub(crate) mod media;
 #[cfg(test)]
 #[path = "gfx/startup_tests.rs"]
 mod startup_tests;
@@ -24,9 +26,24 @@ pub enum WeatherGlyph {
     Unknown,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RepeatGlyph {
+    Off,
+    All,
+    One,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransportGlyph {
+    Previous,
+    Play,
+    Pause,
+    Next,
+}
+
 use anyhow::{Context, Result};
 use muelle_core::frame::DockEdge;
-use muelle_shell::icons::IconImage;
+use muelle_shell::{icons::IconImage, system::icon_font};
 use windows::{
     Foundation::Size,
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
@@ -43,8 +60,9 @@ use windows::{
             Direct2D::{
                 Common::{
                     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
-                    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-                    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+                    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
+                    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+                    D2D1_PIXEL_FORMAT,
                 },
                 D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
                 D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
@@ -63,17 +81,18 @@ use windows::{
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-                DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-                DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+                DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+                DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
+                IDWriteTextFormat, IDWriteTextLayout,
             },
             Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
         },
         System::WinRT::Composition::{ICompositionDrawingSurfaceInterop, ICompositorInterop},
     },
-    core::{Interface, w},
+    core::{BOOL, Interface, w},
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -143,6 +162,14 @@ pub struct LabelBrush {
     pub brush: CompositionSurfaceBrush,
     pub width: f32,
     pub height: f32,
+}
+
+pub struct EditableTextBrush {
+    pub brush: CompositionSurfaceBrush,
+    pub width: f32,
+    pub height: f32,
+    pub caret_x: f32,
+    pub selection: Option<(f32, f32)>,
 }
 
 #[derive(Clone)]
@@ -339,7 +366,33 @@ impl Gfx {
         height: f32,
         scale: f32,
     ) -> Result<CompositionSurfaceBrush> {
+        self.island_shape(width, height, scale, None)
+    }
+
+    /// The same silhouette as a line `line` wide along its sides and bottom,
+    /// just inside it: the edge of a grown notch that is not one solid colour.
+    pub fn island_outline(
+        &self,
+        width: f32,
+        height: f32,
+        scale: f32,
+        line: f32,
+    ) -> Result<CompositionSurfaceBrush> {
+        self.island_shape(width, height, scale, Some(line))
+    }
+
+    fn island_shape(
+        &self,
+        width: f32,
+        height: f32,
+        scale: f32,
+        line: Option<f32>,
+    ) -> Result<CompositionSurfaceBrush> {
         self.draw(width.ceil() as u32, height.ceil() as u32, |dc| {
+            // Half the line inwards, so none of it falls outside the surface.
+            let half = line.map_or(0.0, |line| line * 0.5);
+            let (width, height) = (width - 2.0 * half, height - half);
+            let at = |x: f32, y: f32| Vector2 { X: x + half, Y: y };
             let shoulder = (12.0 * scale).min(width / 5.0).min(height / 2.0);
             let corner = (22.0 * scale)
                 .min(width / 2.0 - shoulder)
@@ -349,76 +402,46 @@ impl Gfx {
                 let white = dc.CreateSolidColorBrush(&WHITE, None)?;
                 let shape = dc.GetFactory()?.CreatePathGeometry()?;
                 let sink = shape.Open()?;
-                sink.BeginFigure(Vector2 { X: 0.0, Y: 0.0 }, D2D1_FIGURE_BEGIN_FILLED);
-                sink.AddLine(Vector2 { X: width, Y: 0.0 });
+                // The outline leaves the top, at the screen's edge, open.
+                if line.is_some() {
+                    sink.BeginFigure(at(width, 0.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                } else {
+                    sink.BeginFigure(at(0.0, 0.0), D2D1_FIGURE_BEGIN_FILLED);
+                    sink.AddLine(at(width, 0.0));
+                }
                 sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: Vector2 {
-                        X: width - shoulder,
-                        Y: 0.0,
-                    },
-                    point2: Vector2 {
-                        X: width - shoulder,
-                        Y: shoulder * 0.7,
-                    },
-                    point3: Vector2 {
-                        X: width - shoulder,
-                        Y: shoulder,
-                    },
+                    point1: at(width - shoulder, 0.0),
+                    point2: at(width - shoulder, shoulder * 0.7),
+                    point3: at(width - shoulder, shoulder),
                 });
-                sink.AddLine(Vector2 {
-                    X: width - shoulder,
-                    Y: height - corner,
-                });
+                sink.AddLine(at(width - shoulder, height - corner));
                 sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: Vector2 {
-                        X: width - shoulder,
-                        Y: height - corner * 0.35,
-                    },
-                    point2: Vector2 {
-                        X: width - shoulder - corner * 0.35,
-                        Y: height,
-                    },
-                    point3: Vector2 {
-                        X: width - shoulder - corner,
-                        Y: height,
-                    },
+                    point1: at(width - shoulder, height - corner * 0.35),
+                    point2: at(width - shoulder - corner * 0.35, height),
+                    point3: at(width - shoulder - corner, height),
                 });
-                sink.AddLine(Vector2 {
-                    X: shoulder + corner,
-                    Y: height,
-                });
+                sink.AddLine(at(shoulder + corner, height));
                 sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: Vector2 {
-                        X: shoulder + corner * 0.35,
-                        Y: height,
-                    },
-                    point2: Vector2 {
-                        X: shoulder,
-                        Y: height - corner * 0.35,
-                    },
-                    point3: Vector2 {
-                        X: shoulder,
-                        Y: height - corner,
-                    },
+                    point1: at(shoulder + corner * 0.35, height),
+                    point2: at(shoulder, height - corner * 0.35),
+                    point3: at(shoulder, height - corner),
                 });
-                sink.AddLine(Vector2 {
-                    X: shoulder,
-                    Y: shoulder,
-                });
+                sink.AddLine(at(shoulder, shoulder));
                 sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: Vector2 {
-                        X: shoulder,
-                        Y: shoulder * 0.7,
-                    },
-                    point2: Vector2 {
-                        X: shoulder,
-                        Y: 0.0,
-                    },
-                    point3: Vector2 { X: 0.0, Y: 0.0 },
+                    point1: at(shoulder, shoulder * 0.7),
+                    point2: at(shoulder, 0.0),
+                    point3: at(0.0, 0.0),
                 });
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.EndFigure(if line.is_some() {
+                    D2D1_FIGURE_END_OPEN
+                } else {
+                    D2D1_FIGURE_END_CLOSED
+                });
                 sink.Close()?;
-                dc.FillGeometry(&shape, &white, None);
+                match line {
+                    Some(line) => dc.DrawGeometry(&shape, &white, line, None),
+                    None => dc.FillGeometry(&shape, &white, None),
+                }
             }
             Ok(())
         })
@@ -1108,11 +1131,81 @@ impl Gfx {
         })
     }
 
-    pub fn start_brush(&self, side: u32) -> Result<CompositionSurfaceBrush> {
+    /// Launchpad's icon: a grid of nine colours on a light tile, with the
+    /// squared corners of Windows' own tiles. `margin` as for `start_brush`.
+    pub fn launchpad_brush(&self, side: u32, margin: f32) -> Result<CompositionSurfaceBrush> {
+        let size = side as f32;
+        self.draw(side, side, |dc| {
+            // Same margin and corner ratio as the Start icon.
+            let inset = size * margin;
+            let tile = D2D_RECT_F {
+                left: inset,
+                top: inset,
+                right: size - inset,
+                bottom: size - inset,
+            };
+            let radius = (size - 2.0 * inset) * 0.225;
+            let colours = [
+                (0x4c, 0xd9, 0x64),
+                (0xff, 0xcc, 0x00),
+                (0xff, 0x95, 0x00),
+                (0x00, 0x78, 0xd4),
+                (0x8e, 0x8e, 0x93),
+                (0xff, 0x3b, 0x30),
+                (0x34, 0xc8, 0xf0),
+                (0xaf, 0x52, 0xde),
+                (0xff, 0x2d, 0x78),
+            ];
+            // SAFETY: Brushes live for the duration of the drawing calls.
+            unsafe {
+                let back = dc.CreateSolidColorBrush(&rgb(0.95, 0.95, 0.97, 1.0), None)?;
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: tile,
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &back,
+                );
+                let pane = size * 0.16;
+                let gap = size * 0.055;
+                let origin = (size - 3.0 * pane - 2.0 * gap) / 2.0;
+                for (index, (r, g, b)) in colours.into_iter().enumerate() {
+                    let colour = rgb(
+                        f32::from(r as u8) / 255.0,
+                        f32::from(g as u8) / 255.0,
+                        f32::from(b as u8) / 255.0,
+                        1.0,
+                    );
+                    let brush = dc.CreateSolidColorBrush(&colour, None)?;
+                    let left = origin + (index % 3) as f32 * (pane + gap);
+                    let top = origin + (index / 3) as f32 * (pane + gap);
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left,
+                                top,
+                                right: left + pane,
+                                bottom: top + pane,
+                            },
+                            radiusX: pane * 0.2,
+                            radiusY: pane * 0.2,
+                        },
+                        &brush,
+                    );
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// `margin`: the tile's inset as a fraction of `side`, the other tiles'
+    /// while every icon is on one (`tiles::INSET`).
+    pub fn start_brush(&self, side: u32, margin: f32) -> Result<CompositionSurfaceBrush> {
         let size = side as f32;
         self.draw(side, side, |dc| {
             // Same margin and corner ratio as a macOS app icon.
-            let inset = size * 0.08;
+            let inset = size * margin;
             let tile = D2D_RECT_F {
                 left: inset,
                 top: inset,
@@ -1196,13 +1289,21 @@ impl Gfx {
         self.text_brush_sized(text, scale, 13.0, bold, ink)
     }
 
-    /// Input language and optional IME mode in a fixed-width badge.
+    /// Compact fixed-width input source badge (macOS style): shows the IME mode
+    /// glyph directly ("中", "A", "あ", "한") when present, or the language code
+    /// ("EN", "FR") otherwise, keeping neighboring menu bar icons stationary.
     pub fn input_brush(&self, text: &str, scale: f32, ink: Ink) -> Result<LabelBrush> {
-        let text: Vec<u16> = text.replace(':', " ").encode_utf16().collect();
-        let width = (42.0 * scale).round();
+        let label = input_badge_label(text);
+        let font_size = if label.chars().count() >= 3 {
+            9.0 * scale
+        } else {
+            10.5 * scale
+        };
+        let utf16: Vec<u16> = label.encode_utf16().collect();
+        let width = (24.0 * scale).round();
         let height = (16.0 * scale).round();
-        let padding = (4.0 * scale).round();
-        let stroke = scale;
+        let padding = (2.0 * scale).round();
+        let stroke = scale.max(1.0);
         // SAFETY: DirectWrite receives an owned UTF-16 buffer that lives
         // through the call.
         let layout = unsafe {
@@ -1212,14 +1313,14 @@ impl Gfx {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                11.0 * scale,
+                font_size,
                 w!(""),
             )?;
             format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             let layout =
                 self.dwrite
-                    .CreateTextLayout(&text, &format, width - 2.0 * padding, height)?;
+                    .CreateTextLayout(&utf16, &format, width - 2.0 * padding, height)?;
             layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
             layout.SetTrimming(
@@ -1235,7 +1336,7 @@ impl Gfx {
             // SAFETY: The brush and layouts live for the drawing calls.
             unsafe {
                 let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
-                let radius = 4.0 * scale;
+                let radius = 3.5 * scale;
                 ink.SetOpacity(0.85);
                 dc.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
@@ -1292,6 +1393,122 @@ impl Gfx {
         max_width: f32,
     ) -> Result<LabelBrush> {
         self.draw_text_brush(text, scale, font_size, bold, ink, Some(max_width))
+    }
+
+    fn single_line_layout(
+        &self,
+        text: &str,
+        scale: f32,
+        font_size: f32,
+    ) -> Result<(IDWriteTextLayout, DWRITE_TEXT_METRICS, usize)> {
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: Strings and structures passed to each DirectWrite call live for its duration.
+        let (layout, metrics) = unsafe {
+            let format = self.dwrite.CreateTextFormat(
+                text_font(),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                font_size * scale,
+                w!(""),
+            )?;
+            set_text_direction(&format, text)?;
+            let layout = self
+                .dwrite
+                .CreateTextLayout(&utf16, &format, 4096.0, 256.0)?;
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics)?;
+            (layout, metrics)
+        };
+        Ok((layout, metrics, utf16.len()))
+    }
+
+    /// Renders a single-line editable text run and measures exact DirectWrite caret
+    /// and selection coordinates in physical pixels.
+    pub fn editable_text_brush(
+        &self,
+        text: &str,
+        scale: f32,
+        font_size: f32,
+        ink: Ink,
+        caret_utf16: u32,
+        selection_utf16: Option<(u32, u32)>,
+    ) -> Result<EditableTextBrush> {
+        let (layout, metrics, len) = self.single_line_layout(text, scale, font_size)?;
+        let x_of = |pos: u32| -> f32 {
+            if len == 0 {
+                return 0.0;
+            }
+            if pos as usize >= len {
+                return metrics.widthIncludingTrailingWhitespace;
+            }
+            let (mut x, mut y) = (0.0f32, 0.0f32);
+            let mut hit = DWRITE_HIT_TEST_METRICS::default();
+            // SAFETY: `layout` is live and `x`, `y`, `hit` are valid output references.
+            unsafe {
+                if layout
+                    .HitTestTextPosition(pos, false, &mut x, &mut y, &mut hit)
+                    .is_ok()
+                {
+                    x
+                } else {
+                    metrics.widthIncludingTrailingWhitespace
+                }
+            }
+        };
+        let caret_x = x_of(caret_utf16);
+        let selection = selection_utf16.map(|(start, end)| {
+            let a = x_of(start);
+            let b = x_of(end);
+            (a.min(b), a.max(b))
+        });
+        let width = metrics.widthIncludingTrailingWhitespace.ceil().max(1.0);
+        let height = metrics.height.ceil().max(1.0);
+        let brush = self.draw(width as u32, height as u32, |dc| {
+            // SAFETY: The brush and layout live for the drawing call.
+            unsafe {
+                let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
+                dc.DrawTextLayout(
+                    Vector2 { X: 0.0, Y: 0.0 },
+                    &layout,
+                    &ink,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+            Ok(())
+        })?;
+        Ok(EditableTextBrush {
+            brush,
+            width,
+            height,
+            caret_x,
+            selection,
+        })
+    }
+
+    /// Maps a horizontal pixel offset inside an editable text run to the nearest
+    /// UTF-16 caret position using DirectWrite hit testing.
+    pub fn hit_test_text_utf16(
+        &self,
+        text: &str,
+        scale: f32,
+        font_size: f32,
+        x: f32,
+    ) -> Result<u32> {
+        if text.is_empty() {
+            return Ok(0);
+        }
+        let (layout, _, _) = self.single_line_layout(text, scale, font_size)?;
+        let mut is_trailing = BOOL(0);
+        let mut is_inside = BOOL(0);
+        let mut hit = DWRITE_HIT_TEST_METRICS::default();
+        // SAFETY: `layout` is live and all output pointers are valid.
+        unsafe {
+            layout.HitTestPoint(x.max(0.0), 0.0, &mut is_trailing, &mut is_inside, &mut hit)?;
+        }
+        Ok(hit.textPosition + if is_trailing.as_bool() { hit.length } else { 0 })
     }
 
     fn draw_text_brush(
@@ -1734,16 +1951,6 @@ fn text_font() -> windows::core::PCWSTR {
     }
 }
 
-/// The system icon font. Windows 10 has Segoe MDL2 Assets instead of Segoe
-/// Fluent Icons; the symbols the menu bar uses share the same code points.
-fn icon_font() -> windows::core::PCWSTR {
-    if muelle_shell::system::is_windows_11() {
-        w!("Segoe Fluent Icons")
-    } else {
-        w!("Segoe MDL2 Assets")
-    }
-}
-
 const BATTERY_CRITICAL_PERCENT: u8 = 6;
 const BATTERY_CHARGING_COLOR: D2D1_COLOR_F = rgb(0.20, 0.78, 0.35, 1.0);
 const BATTERY_CRITICAL_COLOR: D2D1_COLOR_F = rgb(1.0, 0.27, 0.23, 1.0);
@@ -1817,6 +2024,20 @@ mod recovery_tests {
     };
 
     #[test]
+    fn input_badge_label_uses_ime_glyph_directly_when_present() {
+        assert_eq!(input_badge_label("EN"), "EN");
+        assert_eq!(input_badge_label("FR"), "FR");
+        assert_eq!(input_badge_label("FIL"), "FIL");
+        assert_eq!(input_badge_label("ZH:中"), "中");
+        assert_eq!(input_badge_label("ZH:A"), "A");
+        assert_eq!(input_badge_label("ZH:Ａ"), "Ａ");
+        assert_eq!(input_badge_label("JA:あ"), "あ");
+        assert_eq!(input_badge_label("JA:カ"), "カ");
+        assert_eq!(input_badge_label("KO:한"), "한");
+        assert_eq!(input_badge_label("ZH:"), "ZH");
+    }
+
+    #[test]
     fn input_labels_use_the_same_slot_across_ime_modes_and_dpi() -> Result<()> {
         let _queue = unsafe {
             CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -1828,6 +2049,8 @@ mod recovery_tests {
         let gfx = Gfx::new()?;
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let english = gfx.input_brush("EN", scale, Ink::Dark)?;
+            assert_eq!(english.width, (24.0 * scale).round());
+            assert_eq!(english.height, (16.0 * scale).round());
             for label in [
                 "FR", "DE", "RU", "AR", "FIL", "ZH:A", "ZH:中", "JA:あ", "JA:カ", "JA:ｶ", "JA:Ａ",
                 "KO:한",
@@ -1890,6 +2113,14 @@ mod recovery_tests {
         gfx.draw_surface(2, 2, |_| Ok(()))?;
         gfx.check_device()?;
         Ok(())
+    }
+}
+
+fn input_badge_label(text: &str) -> &str {
+    match text.split_once(':') {
+        Some((_, mode)) if !mode.is_empty() => mode,
+        Some((language, _)) => language,
+        None => text,
     }
 }
 

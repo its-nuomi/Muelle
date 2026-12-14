@@ -187,6 +187,16 @@ impl Theme {
         }
     }
 
+    /// The bar in exactly the colour of the window under it: opaque and
+    /// without coating, so the wallpaper cannot shade it unevenly.
+    pub(crate) fn tinted(self, [r, g, b]: [u8; 3]) -> Self {
+        Self {
+            tint: rgba(r, g, b, 255),
+            lens: false,
+            ..self
+        }
+    }
+
     /// Brushes that fill a surface of this theme, bottom first: what is
     /// behind it (with glass), the tint, and an optional lens coating.
     pub(crate) fn fills(&self, gfx: &Gfx) -> Result<Vec<CompositionBrush>> {
@@ -223,6 +233,38 @@ impl Theme {
         } else {
             rgba(255, 255, 255, 46)
         }
+    }
+
+    pub(crate) fn popup_fill(&self) -> Color {
+        self.panel_tint
+    }
+
+    pub(crate) fn popup_border(&self) -> Color {
+        if self.light {
+            rgba(0, 0, 0, 34)
+        } else {
+            rgba(255, 255, 255, self.rim[1].max(36))
+        }
+    }
+
+    pub(crate) fn has_backdrop(&self) -> bool {
+        self.glass.has_backdrop()
+    }
+
+    pub(crate) fn lens_coating(&self, gfx: &Gfx) -> Result<Option<CompositionBrush>> {
+        if !self.lens {
+            return Ok(None);
+        }
+        let c = &gfx.compositor;
+        let coating = c.CreateLinearGradientBrush()?;
+        let (start, end) = reflection_axis(DockEdge::Bottom);
+        coating.SetStartPoint(start)?;
+        coating.SetEndPoint(end)?;
+        let stops = coating.ColorStops()?;
+        for (at, color) in LENS_COATING {
+            stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
+        }
+        Ok(Some(coating.cast()?))
     }
 
     /// All custom popups share the owner's material and text-panel translucency.

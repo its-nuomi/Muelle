@@ -5,6 +5,7 @@ import {
   type SearchKeyword,
   type SearchMonitor,
   type SearchStatus,
+  type SearchStyle,
   type SearchTheme,
   SEARCH_LIMITS,
   clearSearchHistory,
@@ -13,7 +14,8 @@ import {
   rebuildSearchIndex,
   suspendSearchHotkey,
 } from "./config";
-import { Card, Row, Select, Slider, SubRow, Toggle } from "./controls";
+import { Card, Row, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
+import { LaunchStylePreview } from "./visuals";
 import type { Texts } from "./i18n";
 
 /** The search process applies a change a moment after it is saved. */
@@ -193,6 +195,31 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
         <Row label={t.searchEnabled} hint={t.searchEnabledHint}>
           <Toggle label={t.searchEnabled} checked={search.enabled} onChange={(enabled) => onChange({ enabled })} />
         </Row>
+        <SubRow label={t.searchStyle} hint={t.searchStyleHint} stacked open={search.enabled}>
+          <VisualChoices<SearchStyle>
+            label={t.searchStyle}
+            hideLabel
+            value={search.style}
+            options={(
+              [
+                ["spotlight", t.searchStyleSpotlight],
+                ["launchpad", t.searchStyleLaunchpad],
+                ["both", t.searchStyleBoth],
+              ] as const
+            ).map(([value, label]) => ({ value, label, preview: <LaunchStylePreview style={value} /> }))}
+            onChange={(style) => onChange({ style })}
+          />
+        </SubRow>
+        <SubRow label={t.searchBlur} hint={t.searchBlurHint} open={search.enabled && search.style !== "spotlight"}>
+          <Toggle label={t.searchBlur} checked={search.launchBlur} onChange={(launchBlur) => onChange({ launchBlur })} />
+        </SubRow>
+        <SubRow label={t.searchBackgroundDim} open={search.enabled && search.style !== "spotlight"}>
+          <Slider label={t.searchBackgroundDim} value={search.launchDim} min={0} max={80} unit="%"
+            onChange={(launchDim) => onChange({ launchDim })} />
+        </SubRow>
+        <SubRow label={t.searchWindowsKey} hint={t.searchWindowsKeyHint} open={search.enabled && search.style !== "spotlight"}>
+          <Toggle label={t.searchWindowsKey} checked={search.windowsKey} onChange={(windowsKey) => onChange({ windowsKey })} />
+        </SubRow>
         <SubRow label={t.searchShortcut} hint={shortcutHint} open={search.enabled}>
           <button
             type="button"

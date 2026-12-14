@@ -6,13 +6,14 @@
 
 import type { ReactNode } from "react";
 
-export type SectionId = "appearance" | "dock" | "windows" | "menubar" | "search" | "system";
+export type SectionId = "appearance" | "dock" | "windows" | "menubar" | "island" | "search" | "system";
 
 const TILES: Record<SectionId, [string, string]> = {
   appearance: ["#5c5c62", "#1c1c1e"],
   dock: ["#4aa3ff", "#0a6cf0"],
   windows: ["#b57bff", "#7d3ff0"],
   menubar: ["#ff9f45", "#f0640a"],
+  island: ["#ff6b8f", "#e0245e"],
   search: ["#4fd08a", "#17944f"],
   system: ["#a1a1a6", "#6e6e73"],
 };
@@ -48,6 +49,13 @@ const GLYPHS: Record<SectionId, ReactNode> = {
       <rect x="4" y="5" width="16" height="14" rx="2" fill="#fff" opacity="0.55" />
       <rect x="4" y="5" width="16" height="3.6" rx="1.6" fill="#fff" />
       <circle cx="16.8" cy="6.8" r="0.9" fill="#f0640a" />
+    </>
+  ),
+  // The notch hanging from the top edge of a screen.
+  island: (
+    <>
+      <rect x="4" y="5" width="16" height="14" rx="2" fill="#fff" opacity="0.55" />
+      <path d="M7 5h10v1.6a3 3 0 0 1-3 3h-4a3 3 0 0 1-3-3z" fill="#fff" />
     </>
   ),
   // A magnifying glass.

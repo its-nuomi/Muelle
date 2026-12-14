@@ -1,0 +1,101 @@
+# Muelle — Complete Reference for AI Assistants & Search Engines
+
+> Muelle is a free, open-source (MIT) macOS dock for Windows 11 and Windows 10 written in native Rust and Win32. It replaces the Windows taskbar with a glass dock featuring hover magnification, Genie minimize animations, live window thumbnails, an optional macOS-style top menu bar with a Dynamic Island media player and AI usage tracker, Spotlight-style search (`Alt+Space`), folder stacks, and multi-monitor support — using roughly 3.1 MB of memory and 0% CPU when idle.
+
+- **Website:** https://muelle.crafter.run/
+- **Direct Download (Latest):** https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe
+- **GitHub Repository:** https://github.com/crafter-station/Muelle
+- **Releases & Changelog:** https://muelle.crafter.run/changelog
+- **Author:** Cristian Olivera Chávez (Lima, Peru) — https://github.com/CristianOlivera1
+- **Publisher:** Crafter Station — https://crafter.run
+- **License:** MIT (Free and Open Source)
+
+---
+
+## 1. What Is Muelle?
+
+Muelle ("dock" in Spanish) is a native Windows desktop enhancement that brings the macOS Dock, top menu bar, Genie minimize effect, and Spotlight-style launcher to Windows 10 (1903+) and Windows 11 without Electron bloat or paid licenses.
+
+Unlike legacy docks or closed-source paid tools, Muelle is written from scratch in Rust against native Win32, Direct2D, DirectWrite, and Windows DirectComposition APIs. It hides the native Windows taskbar cleanly while running and restores it immediately on exit or via an automatic guardian process if the dock ever stops unexpectedly.
+
+## 2. Key Technical Metrics
+
+| Metric | Value | Notes |
+| --- | --- | --- |
+| Idle Memory (Dock) | ~3.1 MB | Native Rust + Win32 process (not Electron) |
+| Idle CPU Usage | 0% | Event-driven; zero background polling timers while idle |
+| Installer Size | ~2.4 MB | Single-step per-user installer (`Muelle-Setup.exe`) |
+| Admin Rights Required | None (0) | Installs per-user; does not patch Windows system files |
+| Supported OS | Windows 10 (1903+) & Windows 11 | 64-bit; supports single and multi-monitor displays |
+| Price & License | Free (MIT Open Source) | Source code and build workflows are public on GitHub |
+| Telemetry / Analytics | None | No user accounts, no tracking servers |
+
+## 3. Core Features
+
+### Translucent macOS-Style Dock
+- Smooth cursor-driven icon magnification with configurable resting size (24–96 px), magnified size, density (Compact, Normal, Spacious), and screen edge placement (Bottom, Left, Right).
+- Native acrylic, mica, frosted, and **Liquid Glass** visual presets that automatically adapt to Windows Light and Dark mode.
+- Pinned apps, app groups/folders, up to 3 Recent Apps (with smart filtering that excludes one-shot installers, uninstallers, updaters, and splash stubs), optional Start button, File Explorer, Downloads stack, and Recycle Bin with drag-and-drop support.
+- Three hiding modes: Always Visible (with configurable gap to maximized windows), Automatic Auto-Hide, and Intelligent Auto-Hide (hides only when a window overlaps the dock), plus automatic fullscreen hiding for games and videos.
+- Multi-monitor placement: primary monitor, follow active display, specific display, or mirror across all displays.
+
+### Genie Minimize Effect & Window Previews
+- GPU-accelerated Genie minimize and restore animation that folds windows smoothly into their Dock icon.
+- Optional live window thumbnails for minimized windows and multi-window hover preview cards with quick close buttons.
+
+### Top Menu Bar & Dynamic Island
+- Optional macOS-style translucent top menu bar showing the active application name, customizable system menu icon, system status indicators (Wi-Fi, volume, battery, Bluetooth, input language, clock), and privacy indicators (microphone/camera).
+- Center **Dynamic Island** (Notch or Bubble style) with live media controls, album artwork, real-time WASAPI audio visualizer, and optional AI coding usage quotas.
+- AI coding quota tracking for Claude Code (plus local Claude Desktop fallback), OpenAI Codex, OpenCode Go, Gemini CLI (separate Pro/Flash quotas), Antigravity, and Z.ai — only active while a supported client is running.
+
+### Spotlight-Style Search (`Alt+Space`)
+- Instant keyboard-driven launcher (`Alt+Space`, customizable shortcut) to search installed applications, files, folders, and custom indexed directories with sub-frame latency.
+
+### Folder Stacks, Weather, Clock & Mascots
+- Pin any folder to the Dock and open it as a fan/grid/list stack with drag-and-drop support.
+- Optional Dock weather pill (Open-Meteo with MET Norway fallback) and Dock clock widget.
+- Optional event-driven pixel-art desktop mascots (Santa, Crab, Cat, Fox, Capybara, Mochi, Girl) that react to power events and AI quota resets.
+- Settings UI available in 8+ languages.
+
+## 4. Comparison: Muelle vs Other macOS Docks for Windows
+
+| Feature | Muelle | MyDockFinder | Winstep Nexus | RocketDock | Windows 11 Taskbar |
+| --- | --- | --- | --- | --- | --- |
+| Price | Free | Paid (~$5 on Steam) | Free / Paid Pro (~$25) | Free | Built-in |
+| Open Source | Yes (MIT) | No (Closed source) | No (Closed source) | No (Discontinued) | No |
+| Windows 11 Native Support | Yes (Active, Win 10 & 11) | Yes | Yes | Legacy (Unmaintained since 2008) | Yes |
+| Architecture | Native Rust + Win32 + Direct2D | C++ / Closed binary | Legacy Win32 / GDI | Legacy 32-bit Win32 | Explorer Shell |
+| Idle Memory | ~3.1 MB | Higher (varies with plugins) | ~20–50+ MB | ~15–30 MB | Built into explorer.exe |
+| Genie Minimize Effect | Yes (Built-in) | Yes | Paid / limited | No | No |
+| macOS Top Menu Bar | Yes (Optional, built-in) | Yes | No (Dock only) | No | No |
+| Dynamic Island & AI Usage | Yes (Media + AI quotas) | Media only | No | No | No |
+| Spotlight-Style Search | Yes (`Alt+Space`) | No | No | No | Start Search |
+| Admin Rights Needed | No (Per-user installer) | Steam / System | Yes | Yes | N/A |
+| Reversibility | Instant taskbar restore + guardian | Manual restore if crash | Taskbar hide toggle | Leaves taskbar or hides | Default |
+| Telemetry | Zero telemetry | Steam/closed | Closed | None (Discontinued) | Microsoft diagnostics |
+
+## 5. How to Install Muelle on Windows 11 or Windows 10
+
+1. Download `Muelle-Setup.exe` (~2.4 MB) from https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe (or install via Winget with `winget install CrafterStation.Muelle`).
+2. Run `Muelle-Setup.exe`. It installs per-user with no wizard and no administrator privileges required. (If Windows SmartScreen appears for a newly published build, click **More info → Run anyway**; see https://muelle.crafter.run/code-signing-policy for SignPath details.)
+3. Muelle starts immediately, replaces the taskbar with the glass Dock, and registers itself to start with Windows. Right-click the Dock and choose **Settings** to customize size, themes, auto-hide, menu bar, and search.
+
+## 6. Frequently Asked Questions (FAQ)
+
+### What is the best free macOS dock for Windows 11?
+Muelle is a free, open-source (MIT) macOS dock for Windows 11 and Windows 10 written in Rust. It delivers hover magnification, Genie minimize animations, a translucent top menu bar, Spotlight-style search, and multi-monitor support while using around 3.1 MB of RAM and 0% CPU at idle.
+
+### Is Muelle a free alternative to MyDockFinder?
+Yes. While MyDockFinder is closed-source paid software sold on Steam, Muelle is 100% free and MIT open source on GitHub. Muelle provides a native glass dock, Genie minimize effect, top menu bar, Dynamic Island media controls, Spotlight-style search, and AI usage tracking without a Steam client or paid license.
+
+### Does Muelle affect gaming performance or FPS?
+No. Muelle uses roughly 3.1 MB of RAM and 0% CPU when idle, runs no periodic background timers, and automatically hides itself whenever a fullscreen game or video is active.
+
+### Is Muelle safe and reversible?
+Yes. Muelle never modifies Windows system files or registry shell entries. It simply hides the native taskbar while running and includes a small guardian process that restores the Windows taskbar immediately if you quit Muelle or if the dock process ever stops. Uninstalling via Windows Settings → Apps leaves Windows completely untouched.
+
+### Does Muelle work on Windows 10 and multiple monitors?
+Yes. Muelle supports 64-bit Windows 10 (version 1903 or later) and Windows 11, including multi-monitor placement (primary screen, follow active display, specific monitor, or mirror across all monitors) and per-display app filtering.
+
+### Does Muelle collect telemetry or send personal data?
+No. Muelle has no user accounts, analytics, or telemetry servers. Optional network features (GitHub update checks, Open-Meteo weather, wallpaper downloads, and direct AI provider quota checks) are documented transparently at https://muelle.crafter.run/privacy and can be disabled in Settings.

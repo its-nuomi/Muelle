@@ -3,10 +3,11 @@
 
 use super::{Gfx, Island, MediaControl, MenuBar};
 use anyhow::Result;
+use muelle_search::input::{Edit, edit_key};
 use windows::Win32::{
     Foundation::HWND,
     UI::{
-        Input::KeyboardAndMouse::{GetKeyState, SetFocus},
+        Input::KeyboardAndMouse::{GetKeyState, SetFocus, VIRTUAL_KEY},
         WindowsAndMessaging::{
             GetForegroundWindow, GetShellWindow, IsIconic, IsWindow, IsWindowVisible,
             SetForegroundWindow,
@@ -74,7 +75,12 @@ impl MenuBar {
     }
 
     pub(super) fn focus_music(&mut self) {
-        if self.music_shown() && self.keyboard.is_none() {
+        if self.music_shown()
+            && !self
+                .keyboard
+                .as_ref()
+                .is_some_and(MusicKeyboard::owns_focus)
+        {
             self.keyboard = MusicKeyboard::acquire(self.hwnd);
         }
     }
@@ -106,7 +112,75 @@ impl MenuBar {
             return Ok(());
         }
         if key == 0x1b {
+            if self.library_open && !self.library_search.is_empty() {
+                self.library_search.clear();
+                self.library_scroll = 0.0;
+                self.library_selected = None;
+                return self.refresh(gfx);
+            }
+            if self.library_open {
+                self.library_open = false;
+                self.library_search_focused = false;
+                self.library_selected = None;
+                self.library_scroll = 0.0;
+                return self.refresh(gfx);
+            }
             return self.dismiss_island(gfx);
+        }
+        if self.library_open {
+            if key == 0x26 || key == 0x28 {
+                let query = self.library_search.text();
+                let count = self.look.as_ref().map_or(0, |look| {
+                    crate::media::filter_songs(&look.library.songs, &query).len()
+                });
+                if count > 0 {
+                    let next = match (key, self.library_selected) {
+                        (0x28, None) => 0,
+                        (0x28, Some(i)) => (i + 1).min(count - 1),
+                        (0x26, None) => count - 1,
+                        (0x26, Some(i)) => i.saturating_sub(1),
+                        _ => 0,
+                    };
+                    self.library_selected = Some(next);
+                    self.ensure_library_row_visible(next);
+                    return self.refresh(gfx);
+                }
+                return Ok(());
+            }
+            if key == 0x0d {
+                let query = self.library_search.text();
+                let target_id = self.look.as_ref().and_then(|look| {
+                    let filtered = crate::media::filter_songs(&look.library.songs, &query);
+                    let index = self
+                        .library_selected
+                        .filter(|&idx| idx < filtered.len())
+                        .unwrap_or(0);
+                    filtered.get(index).map(|song| song.id)
+                });
+                if let Some(id) = target_id
+                    && let Some(media) = &self.media
+                {
+                    media.play_local(id);
+                }
+                return Ok(());
+            }
+            if key == 0x20 && self.library_search_focused {
+                // Handled by WM_CHAR so space can be typed into the search query.
+                return Ok(());
+            }
+            match edit_key(&mut self.library_search, VIRTUAL_KEY(key), self.hwnd) {
+                Edit::Changed => {
+                    self.library_scroll = 0.0;
+                    self.library_selected = None;
+                    self.library_search_focused = true;
+                    return self.refresh(gfx);
+                }
+                Edit::Moved => {
+                    self.library_search_focused = true;
+                    return self.refresh(gfx);
+                }
+                Edit::Ignored => {}
+            }
         }
         // GetKeyState reads this window's keyboard queue, only on key input.
         let modified = [0x10, 0x11, 0x12, 0x5b, 0x5c]
@@ -121,6 +195,34 @@ impl MenuBar {
             && let Some(media) = &self.media
         {
             media.send(track, MediaControl::PlayPause);
+        }
+        Ok(())
+    }
+
+    pub fn music_char(&mut self, gfx: &Gfx, unit: u16) -> Result<()> {
+        if !self.music_shown()
+            || !self.library_open
+            || !self
+                .keyboard
+                .as_ref()
+                .is_some_and(MusicKeyboard::owns_focus)
+        {
+            return Ok(());
+        }
+        let Some(text) = self.library_typing.unit(unit) else {
+            return Ok(());
+        };
+        if text == " " && !self.library_search_focused {
+            return Ok(());
+        }
+        if self.library_search.text().chars().count() < 64
+            || self.library_search.selected_text().is_some()
+        {
+            self.library_search_focused = true;
+            self.library_search.insert(&text);
+            self.library_scroll = 0.0;
+            self.library_selected = None;
+            self.refresh(gfx)?;
         }
         Ok(())
     }

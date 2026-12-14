@@ -315,7 +315,7 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
         WINDOWS_SETTINGS => return open("ms-settings:"),
         MUELLE_SETTINGS => {
             return Some(Outside::OpenSettings {
-                weather: false,
+                page: crate::shell_work::SettingsPage::Any,
                 point: anchor,
             });
         }
@@ -398,6 +398,7 @@ impl App {
         }
         self.close_preview();
         self.close_group_view();
+        self.close_folder_stack();
         if let Some(bar) = &mut self.menubar {
             bar.dismiss_panels(&self.gfx)?;
             bar.bar_at(button).set_system_menu(&self.gfx, true)?;

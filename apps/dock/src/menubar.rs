@@ -22,10 +22,15 @@ mod events;
 mod island;
 mod keyboard;
 mod lifecycle;
+mod merged;
 mod music_visualizer;
+mod network_panel;
+mod notice;
 mod paint;
 mod panels;
 mod render;
+mod status_menu;
+mod usage_capsules;
 mod visibility;
 mod window;
 
@@ -35,7 +40,10 @@ mod island_tests;
 mod mascot_tests;
 
 use anyhow::Result;
-use muelle_config::{IslandStyle, Language, MenuBarIcon};
+use muelle_config::{
+    ClockFormat, IslandPosition, IslandStyle, Language, MenuBarIcon, PlayerStyle, UsageGauge,
+    UsageGrouping,
+};
 use muelle_shell::{
     accessories::{Kind as AccessoryKind, Snapshot as AccessorySnapshot},
     appbar::AppBar,
@@ -77,17 +85,23 @@ use crate::{
 
 use controls::media_time;
 use island::IslandGeometry;
+use network_panel::{network_panel_height, wifi_list_height};
 use paint::{rgba, usage_row_height};
+pub use status_menu::StatusMenu;
 
 // Logical pixels.
 const HEIGHT: f32 = 28.0;
 const SIDE_MARGIN: f32 = 14.0;
 const ITEM_GAP: f32 = 16.0;
+/// Left margin and spacing for the system-menu icon before the app's name,
+/// tuned to match macOS's Apple menu spacing (issue #177).
+const ICON_MARGIN: f32 = 24.0;
+const ICON_PRESSED_INSET: f32 = 9.0;
 /// The hollow circle before the app's name: its size, the thickness of its
 /// line and the room after it.
 const CIRCLE: f32 = 12.0;
 const CIRCLE_LINE: f32 = 1.5;
-const CIRCLE_GAP: f32 = 10.0;
+const CIRCLE_GAP: f32 = 17.0;
 /// The other looks' sizes: Windows' squares, with the room between them, and
 /// the user's picture.
 const SQUARES: f32 = 13.0;
@@ -110,6 +124,8 @@ const AUDIO_CHANGED: u32 = WM_APP + 32;
 const AUDIO_TICK: u32 = WM_APP + 33;
 const BLUETOOTH_CHANGED: u32 = WM_APP + 34;
 const MUSIC_LEVELS_CHANGED: u32 = WM_APP + 54;
+/// Posted by `muelle_shell::wifi` when what it knows of Wi-Fi changed.
+const WIFI_CHANGED: u32 = WM_APP + 55;
 const MUSIC_FOCUS_LOST: u32 = WM_APP + 35;
 const VOLUME_TIMER: usize = 4;
 const PROGRESS_TIMER: usize = 5;
@@ -137,10 +153,17 @@ const TRACK_GAP: Duration = Duration::from_secs(4);
 const ISLAND_HOVER_TIMER: usize = 9;
 const ISLAND_HOVER_DELAY_MS: u32 = 150;
 const PANEL_CLOSE_TIMER: usize = 10;
-/// Settle the visible input indicator after layout shortcuts and catch
-/// IME mode changes between shell notifications.
+/// Keyboard layout switches via Alt+Shift / Win+Space do not reliably fire
+/// `HSHELL_LANGUAGE` on Windows 11, and IME mode toggles ("KO:한" to "KO:A")
+/// fire no layout event at all. While the bar is visible and shows a language
+/// indicator, re-check on this timer and redraw only on change.
 const INPUT_TIMER: usize = 11;
-const INPUT_EVERY_MS: u32 = 500;
+/// Rereads the Claude Code notices while one shows.
+const NOTICE_TIMER: usize = 12;
+const INPUT_EVERY_MS: u32 = 250;
+/// Redraws the clock each second while Windows shows seconds in the taskbar
+/// clock; the minute tick still does the rest.
+const SECONDS_TIMER: usize = 13;
 const PANEL_CLOSE_MS: u32 = 140;
 const PANEL_CLOSE_FALLBACK_MS: u32 = PANEL_CLOSE_MS + 140;
 const PANEL_CLOSE_DONE: u32 = WM_APP + 36;
@@ -163,6 +186,20 @@ const BUBBLE_MUSIC_WIDTH: f32 = 164.0;
 const BUBBLE_PROVIDER_WIDTH: f32 = 62.0;
 const BUBBLE_USAGE_PADDING: f32 = 16.0;
 const PANEL_GAP: f32 = 5.0;
+/// The window's height at 100 % scale, whether a popup is open or not.
+const WINDOW_HEIGHT: f32 = 620.0;
+/// The card's first row: artwork, track, progress and transport.
+const PLAYER_CARD_ROW: f32 = 84.0;
+/// The whole card: that row, then the library, volume, shuffle and repeat.
+const PLAYER_CARD_HEIGHT: f32 = 124.0;
+const PLAYER_CARD_WIDTH: f32 = 430.0;
+/// What the music library adds under either player while it is open.
+const LIBRARY_HEIGHT: f32 = 248.0;
+const NOTICE_WIDTH: f32 = 380.0;
+const NOTICE_HEIGHT: f32 = 46.0;
+const HINT_HEIGHT: f32 = 34.0;
+/// Row the card adds to switch between players, when there are several.
+const PLAYER_SOURCE_HEIGHT: f32 = 28.0;
 const PANEL_RADIUS: f32 = 18.0;
 const PANEL_SHADOW_MARGIN: f32 = 20.0;
 const WM_POWERBROADCAST: u32 = 0x0218;
@@ -249,6 +286,31 @@ pub struct MenuBarWidgets {
     pub circle_menu: bool,
     /// What it looks like (`Config::menu_bar_icon`).
     pub icon: MenuBarIcon,
+    /// Takes the colour of the maximized window (`Config::menu_bar_window_tint`).
+    pub window_tint: bool,
+    /// Whether the island shows (`Config::menu_bar_island`).
+    pub island: bool,
+    pub island_position: IslandPosition,
+    /// AI usage apart from the island (`Config::menu_bar_usage_separate`).
+    pub usage_separate: bool,
+    pub usage_position: IslandPosition,
+    pub usage_grouping: UsageGrouping,
+    pub usage_gauge: UsageGauge,
+    /// `(between AIs, inside one)` set by hand; `None` lays them out alone.
+    pub usage_spacing: Option<(u8, u8)>,
+    pub usage_weekly: bool,
+    pub usage_percent: bool,
+    pub player_style: PlayerStyle,
+    /// Size and spacing of the items on the right, in logical pixels.
+    pub icon_size: u8,
+    pub icon_spacing: u8,
+    pub clock_format: ClockFormat,
+    pub clock_size: u8,
+    /// Claude Code notices under the island.
+    pub claude_notices: bool,
+    pub island_merged: bool,
+    /// The grown notch in the cover's colour.
+    pub island_cover_tint: bool,
 }
 
 impl Default for MenuBarWidgets {
@@ -262,6 +324,24 @@ impl Default for MenuBarWidgets {
             circle: true,
             circle_menu: true,
             icon: MenuBarIcon::Ring,
+            window_tint: false,
+            island: true,
+            island_position: IslandPosition::Auto,
+            usage_separate: false,
+            usage_position: IslandPosition::Auto,
+            usage_grouping: UsageGrouping::Together,
+            usage_gauge: UsageGauge::Classic,
+            usage_spacing: None,
+            usage_weekly: false,
+            usage_percent: true,
+            player_style: PlayerStyle::Classic,
+            icon_size: 15,
+            icon_spacing: 16,
+            clock_format: ClockFormat::Full,
+            clock_size: 13,
+            claude_notices: false,
+            island_merged: false,
+            island_cover_tint: false,
         }
     }
 }
@@ -275,6 +355,7 @@ struct Status {
     buttons: TaskbarButtons,
     privacy: Privacy,
     battery_percentage: bool,
+    clock_seconds: bool,
 }
 
 /// What the bar was last drawn for.
@@ -294,6 +375,8 @@ struct Look {
     /// See `appearance::Look::glass`.
     glass: Glass,
     app_name: String,
+    /// The colour of the maximized window under the bar, while tinting.
+    tint: Option<[u8; 3]>,
     /// The app in front is on another display: its name shows dimmed here,
     /// as macOS does on the menu bars of the other displays.
     dim_app: bool,
@@ -307,12 +390,20 @@ struct Look {
     usage_enabled: bool,
     active_providers: ActiveProviders,
     panel: Option<Island>,
+    notice: Option<crate::claude::Notice>,
     usage_refreshing: bool,
     track: Option<Track>,
+    library: media::LibrarySnapshot,
+    library_open: bool,
+    library_search: muelle_search::textfield::TextField,
+    library_search_focused: bool,
+    library_selected: Option<usize>,
     /// The button whose panel is open: it shows pressed.
     held: Option<Action>,
     /// The file of the user's picture, while one is loaded.
     picture: Option<String>,
+    /// Wi-Fi, while the network menu shows its list of networks.
+    wifi: Option<muelle_shell::wifi::Snapshot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,16 +466,36 @@ impl Look {
             glass: self.glass,
         })
     }
+    fn player_height(&self) -> f32 {
+        match self.widgets.player_style {
+            PlayerStyle::Card => {
+                let several = self.track.as_ref().is_some_and(|t| t.players.len() > 1);
+                PLAYER_CARD_HEIGHT + if several { PLAYER_SOURCE_HEIGHT } else { 0.0 }
+            }
+            PlayerStyle::Classic => 180.0,
+        }
+    }
+
+    fn usage_content_height(&self) -> f32 {
+        74.0 + Provider::ALL
+            .into_iter()
+            .filter(|provider| self.active_providers.has(*provider))
+            .map(|provider| usage_row_height(self.usage.get(provider)))
+            .sum::<f32>()
+    }
+
     fn panel_content_height(&self) -> f32 {
         match self.panel {
-            Some(Island::Music | Island::Volume) => 180.0,
-            Some(Island::Usage) => {
-                74.0 + Provider::ALL
-                    .into_iter()
-                    .filter(|provider| self.active_providers.has(*provider))
-                    .map(|provider| usage_row_height(self.usage.get(provider)))
-                    .sum::<f32>()
-            }
+            Some(Island::Music) if self.library_open => self.player_height() + LIBRARY_HEIGHT,
+            Some(Island::Music) => self.player_height(),
+            Some(Island::Volume) => 180.0,
+            Some(Island::Network) => match &self.wifi {
+                Some(wifi) => wifi_list_height(wifi),
+                None => network_panel_height(self.status.network),
+            },
+            Some(Island::Notice) => NOTICE_HEIGHT,
+            Some(Island::Hint(_)) => HINT_HEIGHT,
+            Some(Island::Usage) => self.usage_content_height(),
             None => 0.0,
         }
     }
@@ -410,6 +521,28 @@ enum Island {
     /// The volume slider under the speaker icon (issue #55): not opened
     /// from the island, so it has no trigger there.
     Volume,
+    /// A Claude Code notice, which stays until it is answered or expires.
+    Notice,
+    /// The network menu under the network icon, as macOS shows its Wi-Fi
+    /// menu: also opened from its icon only.
+    Network,
+    /// A small label under an icon while the pointer rests on it.
+    Hint(Hint),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hint {
+    /// The full date, under a clock that shows only the time.
+    Date,
+    Battery,
+    Volume,
+}
+
+impl Island {
+    /// Whether it hangs under an icon of the bar rather than the island.
+    fn hangs_from_icon(self) -> bool {
+        matches!(self, Island::Volume | Island::Network | Island::Hint(_))
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -455,11 +588,16 @@ impl SeekGesture {
     }
 }
 
+/// A volume slider in window pixels, from `start` (0 %) to `end` (100 %):
+/// upwards for the speaker's capsule, rightwards for the player card's.
+/// `across` is its centre on the other axis: a slider that moved sideways is
+/// another slider, and a redraw ends a drag on the old one.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct VolumeTrack {
-    center_x: f32,
-    top: f32,
-    bottom: f32,
+    start: f32,
+    end: f32,
+    across: f32,
+    horizontal: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -472,6 +610,61 @@ enum IslandAction {
     Mute,
     Refresh,
     ScrollUsage(i8),
+    ToggleLibrary,
+    FocusSearch,
+    ClearSearch,
+    RefreshLibrary,
+    Notice(notice::NoticeButton),
+    /// The network menu's list of Wi-Fi networks, in place of the menu.
+    NetworkList,
+    /// Windows' network settings, from the network menu.
+    NetworkSettings,
+    /// Back from the Wi-Fi list to the network menu.
+    NetworkBack,
+    /// Turns Wi-Fi on or off.
+    WifiPower,
+    /// Joins the network at this place in the list.
+    WifiConnect(usize),
+    WifiDisconnect,
+    WifiRefresh,
+    /// Windows' Wi-Fi settings.
+    WifiSettings,
+    /// Windows' location settings, which let desktop apps list networks.
+    LocationSettings,
+}
+
+/// Identifies a cached cover brush (either real embedded/SMTC artwork or one
+/// of the 12 deterministic gradient covers at a given pixel size).
+#[derive(Clone)]
+enum CoverKey {
+    Artwork(Arc<muelle_shell::icons::IconImage>),
+    Gradient { palette: usize, side: u32 },
+}
+
+impl CoverKey {
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Artwork(a), Self::Artwork(b)) => Arc::ptr_eq(a, b),
+            (
+                Self::Gradient {
+                    palette: p1,
+                    side: s1,
+                },
+                Self::Gradient {
+                    palette: p2,
+                    side: s2,
+                },
+            ) => p1 == p2 && s1 == s2,
+            _ => false,
+        }
+    }
+}
+
+/// Viewport hit geometry for the scrolled local song list.
+struct LibraryListHit {
+    bounds: (f32, f32, f32, f32),
+    row_stride: f32,
+    song_ids: Vec<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -491,6 +684,41 @@ struct UsageViewport {
     down: SpriteVisual,
 }
 
+/// Virtualized song list viewport + macOS-style pill scrollbar.
+/// Wheel and thumb drag move `content` and `thumb` on the GPU via `SetOffset`;
+/// only crossing the sliding window boundary rebuilds the small row window.
+struct LibraryViewport {
+    content: ContainerVisual,
+    thumb: ShapeVisual,
+    maximum: f32,
+    scale: f32,
+    bounds: (f32, f32, f32, f32),
+    track_bounds: (f32, f32, f32, f32),
+    thumb_x: f32,
+    track_top: f32,
+    track_height: f32,
+    thumb_height: f32,
+    window_track_top: f32,
+    viewport_logical: f32,
+    row_logical: f32,
+    window_start: usize,
+    window_end: usize,
+    total_rows: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LibraryDrag {
+    grab_offset: f32,
+}
+
+#[derive(Clone, Copy)]
+struct LibrarySearchHit {
+    bounds: (f32, f32, f32, f32),
+    text_left: f32,
+    scroll_x: f32,
+    scale: f32,
+}
+
 impl IslandHit {
     fn at(&self, x: f32, y: f32) -> bool {
         let (left, top, right, bottom) = self.bounds;
@@ -507,9 +735,11 @@ struct ExitAnimation {
 /// track labels and the rest of the menu bar keep their existing visual tree.
 struct VolumeControls {
     fill: CompositionRoundedRectangleGeometry,
-    value: SpriteVisual,
+    /// The capsule's percentage; the player card shows none.
+    value: Option<SpriteVisual>,
     geometry: IslandGeometry,
-    height: f32,
+    length: f32,
+    horizontal: bool,
     position_percent: Option<u8>,
     label_percent: u8,
 }
@@ -578,19 +808,27 @@ impl VolumeControls {
             return Ok(());
         }
         let px = |v| self.geometry.px(v);
-        let filled = self.height * f32::from(percent) / 100.0;
-        self.fill.SetSize(Vector2::new(px(4.0), filled))?;
-        self.fill
-            .SetOffset(Vector2::new(0.0, self.height - filled))?;
-        self.fill
-            .SetCornerRadius(Vector2::new(px(2.0), px(2.0).min(filled / 2.0)))?;
+        let filled = self.length * f32::from(percent) / 100.0;
+        if self.horizontal {
+            self.fill.SetSize(Vector2::new(filled, px(4.0)))?;
+            self.fill
+                .SetCornerRadius(Vector2::new(px(2.0).min(filled / 2.0), px(2.0)))?;
+        } else {
+            self.fill.SetSize(Vector2::new(px(4.0), filled))?;
+            self.fill
+                .SetOffset(Vector2::new(0.0, self.length - filled))?;
+            self.fill
+                .SetCornerRadius(Vector2::new(px(2.0), px(2.0).min(filled / 2.0)))?;
+        }
         self.position_percent = Some(percent);
         Ok(())
     }
 
     fn paint(&mut self, gfx: &Gfx, percent: u8) -> Result<()> {
         self.move_to(percent)?;
-        if self.label_percent != percent {
+        if let Some(value) = &self.value
+            && self.label_percent != percent
+        {
             let label = gfx.text_brush_sized(
                 &format!("{percent}%"),
                 self.geometry.scale,
@@ -598,11 +836,9 @@ impl VolumeControls {
                 false,
                 self.geometry.ink(),
             )?;
-            self.value
-                .SetBrush(&label.brush.cast::<CompositionBrush>()?)?;
-            self.value
-                .SetSize(Vector2::new(label.width, label.height))?;
-            self.value.SetOffset(Vector3::new(
+            value.SetBrush(&label.brush.cast::<CompositionBrush>()?)?;
+            value.SetSize(Vector2::new(label.width, label.height))?;
+            value.SetOffset(Vector3::new(
                 (self.geometry.width - label.width) / 2.0,
                 self.geometry.px(12.0),
                 0.0,
@@ -623,7 +859,9 @@ pub struct MenuBar {
     bluetooth: Option<bluetooth::Monitor>,
     /// In the bar row, where the pointer keeps the volume slider open: the
     /// speaker and the width of the slider under it. Empty while closed.
-    volume_row_span: Span,
+    /// The icon a panel was opened from and that panel, side by side: the
+    /// pointer may rest anywhere along them.
+    icon_row_span: Span,
     /// The button whose menu hangs from the bar, which stays on screen
     /// for it.
     held: Option<Action>,
@@ -631,6 +869,10 @@ pub struct MenuBar {
     picture: Option<(String, muelle_shell::icons::IconImage)>,
     /// The middle of the icon, in window pixels, while it shows.
     icon_center: Option<(f32, f32)>,
+    /// The network's name, read when its menu opens.
+    network_name: Option<String>,
+    /// The network menu shows its list of Wi-Fi networks.
+    network_list: bool,
     accessories: Option<accessories::Monitor>,
     accessories_enabled: bool,
     accessory_retry_at: Instant,
@@ -701,15 +943,37 @@ pub struct MenuBar {
     music_bars: Vec<ShapeVisual>,
     music_meter: Option<muelle_shell::audio_meter::Watch>,
     media_enabled: bool,
-    cover: Option<(
-        Option<Arc<muelle_shell::icons::IconImage>>,
-        CompositionSurfaceBrush,
-    )>,
+    local_music_enabled: bool,
+    local_music_folder: Option<String>,
+    library_open: bool,
+    library_search: muelle_search::textfield::TextField,
+    library_typing: muelle_search::input::Typing,
+    library_search_focused: bool,
+    library_search_hit: Option<LibrarySearchHit>,
+    library_search_drag: bool,
+    suppress_search_release: bool,
+    last_search_click: Option<(Instant, f32)>,
+    library_selected: Option<usize>,
+    library_scroll: f32,
+    library_viewport: Option<LibraryViewport>,
+    library_drag: Option<LibraryDrag>,
+    suppress_library_release: bool,
+    library_list_hit: Option<LibraryListHit>,
+    /// Lazy cache of up to 12 gradient mini-covers for library rows at one pixel size.
+    library_covers: (u32, [Option<CompositionSurfaceBrush>; 12]),
+    cover: Option<(CoverKey, CompositionSurfaceBrush)>,
+    popup_cover: Option<(CoverKey, CompositionSurfaceBrush)>,
     volume_drag: Option<VolumeTrack>,
     seek_gesture: Option<SeekGesture>,
     suppress_seek_release: bool,
     pending_volume: Option<u8>,
     volume_target: Option<u8>,
+    /// What the wheel has not yet turned into a whole percent, and the last
+    /// level it set.
+    wheel_remainder: f32,
+    wheel_level: Option<(Instant, u8)>,
+    /// The last movement of a touchpad over the volume.
+    touchpad_at: Option<Instant>,
     volume_controls: Option<VolumeControls>,
     progress_controls: Option<ProgressControls>,
     progress_timer: bool,
@@ -724,8 +988,25 @@ pub struct MenuBar {
     panel_visual: Option<ContainerVisual>,
     panel_exit: Option<ExitAnimation>,
     panel_epoch: usize,
+    /// The maximized window the bar takes its colour from, and that colour.
+    window_source: isize,
+    window_color: Option<[u8; 3]>,
     visual_height: i32,
     triggers_span: Span,
+    /// The AI capsules apart from the island; empty without them.
+    usage_span: Span,
+    /// How the grown notch opens and closes; `None` for other popups.
+    merged_clip: Option<merged::MergedClip>,
+    previous_reveal: Option<merged::Reveal>,
+    /// When the grown notch last started opening, and from what.
+    opening: Option<(Instant, merged::Reveal)>,
+    notice: Option<crate::claude::Notice>,
+    /// The notice is on its way out.
+    notice_closing: bool,
+    /// The island's own extent, where the grown notch closes to.
+    closed_island: Span,
+    /// The window size its region was last cut to.
+    region: (i32, i32),
     panel_span: Span,
     /// The widest free stretch of the bar, where the mascot can walk (see
     /// `walkway`), in window pixels; empty when there is too little.
@@ -754,6 +1035,8 @@ pub struct MenuBar {
     /// The display of the window in front, when known: the app name is
     /// dimmed on the bars of the other displays.
     active_display: Option<RECT>,
+    /// Tracks whether `INPUT_TIMER` is currently armed on this window.
+    input_timer_active: bool,
 }
 
 /// What a copy of the bar on another display needs of its own.
@@ -763,6 +1046,15 @@ struct Mirror {
     /// What it last drew, from the primary bar's look: redrawn as is when
     /// it shows again, without reading anything.
     source: Option<Look>,
+}
+
+/// A part of the island that its context menu can hide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandSection {
+    /// The music player.
+    Player,
+    /// AI usage, in the island or in its own capsules.
+    Usage,
 }
 
 /// What reaches a copy of the bar on another display (see `mirror_proc`).

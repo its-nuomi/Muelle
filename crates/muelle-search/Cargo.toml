@@ -12,9 +12,12 @@ muelle-config.workspace = true
 muelle-shell.workspace = true
 windows-numerics.workspace = true
 windows = { workspace = true, features = [
+    "ApplicationModel",
     "Foundation",
+    "Foundation_Collections",
     "Graphics",
     "Graphics_DirectX",
+    "Management_Deployment",
     "System",
     "UI",
     "UI_Composition",
@@ -31,11 +34,14 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Security_Authentication_Identity",
     "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_Search",
     "Win32_System_Threading",
     "Win32_System_Time",

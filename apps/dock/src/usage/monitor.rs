@@ -6,6 +6,7 @@ use std::{
     env,
     io::Read,
     os::windows::{io::AsRawHandle, process::CommandExt},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -41,6 +42,49 @@ const CLIENTS_FRESH: Duration = Duration::from_secs(3);
 /// inside this. A worker that outlives it is killed, so a hung child can never
 /// keep `running` set and stop every later refresh.
 const WORKER_DEADLINE_MS: u32 = 60_000;
+/// Where the last readings wait for the next start: percentages and reset
+/// times only. Tests never touch the user's copy.
+fn cache_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Muelle\\usage.json"))
+}
+
+/// A reading whose main window has already reset says nothing any more.
+fn outdated(usage: &ProviderUsage) -> bool {
+    usage
+        .windows
+        .first()
+        .and_then(|window| window.resets_at)
+        .is_some_and(|resets| SystemTime::from(resets) <= SystemTime::now())
+}
+
+pub(super) fn load_cache(path: &Path) -> Snapshot {
+    let mut snapshot: Snapshot = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    for usage in &mut snapshot.providers {
+        if outdated(usage) {
+            *usage = ProviderUsage::default();
+        }
+    }
+    snapshot
+}
+
+pub(super) fn save_cache(path: &Path, snapshot: &Snapshot) {
+    let mut kept = snapshot.clone();
+    for usage in &mut kept.providers {
+        // A Desktop observation is tied to the running app: never stored.
+        if usage.windows.is_empty() || usage.local_account.is_some() {
+            *usage = ProviderUsage::default();
+        }
+    }
+    if let Ok(text) = serde_json::to_vec(&kept) {
+        let _ = std::fs::write(path, text);
+    }
+}
 
 pub struct Monitor {
     pub(super) current: Arc<Mutex<Snapshot>>,
@@ -58,7 +102,9 @@ pub struct Monitor {
 impl Monitor {
     pub fn new(hwnd: isize, changed_message: u32) -> Self {
         Self {
-            current: Arc::new(Mutex::new(Snapshot::default())),
+            current: Arc::new(Mutex::new(
+                cache_path().map_or_else(Snapshot::default, |path| load_cache(&path)),
+            )),
             running: Arc::new(AtomicBool::new(false)),
             alive: Arc::new(AtomicBool::new(true)),
             last_started: None,
@@ -198,6 +244,9 @@ impl Monitor {
                 for (previous, fetched) in stored.providers.iter_mut().zip(fetched.providers) {
                     merge(previous, fetched);
                 }
+                if let Some(path) = cache_path() {
+                    save_cache(&path, &stored);
+                }
             }
             running.store(false, Ordering::Release);
             if alive.load(Ordering::Acquire) {
@@ -266,9 +315,11 @@ impl Drop for Monitor {
 }
 
 pub(super) fn merge(previous: &mut ProviderUsage, fetched: ProviderUsage) {
+    // A logout (`SignIn`) does clear it.
     if fetched.state == State::Unavailable
         && previous.local_account.is_none()
         && !previous.windows.is_empty()
+        && !outdated(previous)
     {
         previous.state = State::Unavailable;
     } else {
@@ -295,5 +346,51 @@ pub(super) fn fetch_all() -> Snapshot {
                 Provider::Zai => fetch_zai(&client),
             }
         }),
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::usage::Window;
+
+    fn reading(resets_in: i64) -> ProviderUsage {
+        ProviderUsage {
+            state: State::Ready,
+            windows: vec![Window {
+                label: None,
+                minutes: 300,
+                used_percent: 42,
+                resets_at: Some(chrono::Utc::now() + chrono::Duration::minutes(resets_in)),
+            }],
+            fetched_at: Some(SystemTime::now()),
+            local_account: None,
+        }
+    }
+
+    #[test]
+    fn the_last_reading_survives_a_restart_until_it_resets() {
+        let path = env::temp_dir().join(format!("muelle-usage-{}.json", std::process::id()));
+        let mut snapshot = Snapshot::default();
+        snapshot.providers[0] = reading(60);
+        snapshot.providers[1] = reading(-1);
+        save_cache(&path, &snapshot);
+        let loaded = load_cache(&path);
+        assert_eq!(loaded.providers[0].compact_text(), "42%");
+        assert_eq!(loaded.providers[1].compact_text(), "—");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_rejected_query_keeps_the_percentage() {
+        let mut previous = reading(60);
+        merge(
+            &mut previous,
+            ProviderUsage {
+                state: State::Unavailable,
+                ..ProviderUsage::default()
+            },
+        );
+        assert_eq!(previous.compact_text(), "42%");
     }
 }

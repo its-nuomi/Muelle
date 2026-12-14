@@ -3,14 +3,16 @@
 use std::collections::HashMap;
 
 use muelle_config::{Glass, Material};
+use muelle_shell::system::icon_font;
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1DeviceContext,
+    ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
@@ -26,15 +28,24 @@ use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{Interface, PCWSTR, Result, w};
 use windows_numerics::Vector2;
+
+mod launch;
+
+use launch::LIFT_ROOM;
 
 use crate::dictionary::{Definition, part_name};
 use crate::icons::Icon;
+use crate::launchpad::{Hidden, ICON, Slot};
 use crate::search::{Kind, Row};
+use crate::state::Launch;
+use crate::state::{DROP_MS, HOLD_MS, Held};
 use crate::strings::Strings;
 use crate::surface::Surface;
 use crate::textfield::TextField;
+use muelle_shell::icons::IconImage;
+use muelle_shell::tiles;
 
 /// All sizes are in device independent pixels.
 const BAR_HEIGHT: f32 = 56.0;
@@ -77,6 +88,14 @@ pub struct Look {
     /// Radius of the window's corners.
     pub corners: f32,
     pub accent: (u8, u8, u8),
+    /// The launcher's icon tiles; `None` for the apps' own icons.
+    pub tiles: Option<tiles::Style>,
+    /// Whether the wallpaper behind the launcher is blurred.
+    pub blur: bool,
+    /// Whether the wallpaper is behind the launcher, in place of the windows.
+    pub mirrored: bool,
+    /// How much a wallpaper behind it is dimmed, from 0 to 1.
+    pub dim: f32,
 }
 
 impl Look {
@@ -156,6 +175,8 @@ pub fn fixed_height(rows: usize, headers: usize, look: &Look) -> f32 {
 }
 
 pub struct View<'a> {
+    /// The apps hidden from the launcher.
+    pub hidden: &'a Hidden,
     pub strings: &'static Strings,
     /// The category chips, empty when there are none to show.
     pub chips: &'a [(Kind, &'static str)],
@@ -169,6 +190,8 @@ pub struct View<'a> {
     pub caret_visible: bool,
     pub indexing: bool,
     pub look: Look,
+    /// Set when the window is the full-screen launcher.
+    pub launch: Option<&'a Launch>,
     /// Height of the full definition row, and how far it is scrolled.
     pub panel_height: f32,
     pub panel_scroll: f32,
@@ -292,6 +315,10 @@ struct Formats {
     /// The detail beside the name in compact rows.
     aside: IDWriteTextFormat,
     glyph: IDWriteTextFormat,
+    /// Names under the launcher's icons.
+    label: IDWriteTextFormat,
+    /// The launcher's section titles.
+    section: IDWriteTextFormat,
     search_glyph: IDWriteTextFormat,
     word: IDWriteTextFormat,
     part: IDWriteTextFormat,
@@ -321,6 +348,11 @@ pub struct Renderer {
     blocks: Vec<Block>,
     /// Cached chip rectangles keyed by their static label slices.
     chip_cache: (Vec<&'static str>, Vec<D2D_RECT_F>),
+    /// The launcher's page on screen, and whether turning it is animated.
+    page: Option<usize>,
+    slides: bool,
+    /// The held icon on screen, to animate each change once.
+    lift: Option<(Slot, Held)>,
 }
 
 impl Renderer {
@@ -343,8 +375,10 @@ impl Renderer {
                 name: text(w!("Segoe UI"), 14.5, DWRITE_FONT_WEIGHT_NORMAL)?,
                 detail: text(w!("Segoe UI"), 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
                 aside: text(w!("Segoe UI"), 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
-                glyph: text(w!("Segoe Fluent Icons"), 20.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-                search_glyph: text(w!("Segoe Fluent Icons"), 22.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+                glyph: text(icon_font(), 20.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+                label: text(w!("Segoe UI"), 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+                section: text(w!("Segoe UI"), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                search_glyph: text(icon_font(), 22.0, DWRITE_FONT_WEIGHT_NORMAL)?,
                 word: make_paragraph(&dwrite, 20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
                 part: make_paragraph(&dwrite, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
                 similar: make_paragraph(&dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL, false)?,
@@ -366,6 +400,9 @@ impl Renderer {
             formats
                 .search_glyph
                 .SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            formats
+                .label
+                .SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             Ok(Self {
                 _queue: queue,
                 dwrite,
@@ -375,6 +412,9 @@ impl Renderer {
                 icons: HashMap::new(),
                 blocks: Vec::new(),
                 chip_cache: (Vec::new(), Vec::new()),
+                page: None,
+                slides: false,
+                lift: None,
             })
         }
     }
@@ -529,6 +569,30 @@ impl Renderer {
     pub fn release(&mut self) {
         self.bitmaps.clear();
         self.surface = None;
+        self.page = None;
+    }
+
+    /// Forgets the page last shown, so that opening the launcher does not
+    /// slide from it.
+    pub fn reset_pages(&mut self, slides: bool) {
+        self.page = None;
+        self.lift = None;
+        self.slides = slides;
+    }
+
+    /// Animates what has been painted in or out. Without a picture there is
+    /// nothing to move, and a failure only loses the animation.
+    pub fn animate(&self, entering: bool) {
+        if let Some(surface) = &self.surface {
+            let _ = surface.animate(entering);
+        }
+    }
+
+    /// Ends any animation, with the picture shown or unseen.
+    pub fn settle(&self, shown: bool) {
+        if let Some(surface) = &self.surface {
+            let _ = surface.settle(shown);
+        }
     }
 
     pub fn paint(&mut self, window: HWND, scale: f32, view: &View) {
@@ -553,34 +617,119 @@ impl Renderer {
             Some(surface) => surface,
             None => self.surface.insert(Surface::new(window)?),
         };
+        let paints = Paints {
+            dwrite: &self.dwrite,
+            formats: &self.formats,
+            icons: &self.icons,
+            blocks: &self.blocks,
+            look: view.look,
+        };
         let bitmaps = &mut self.bitmaps;
-        surface.draw(
-            size,
-            scale,
-            view.look.corners,
-            view.look.glass.has_backdrop(),
-            |context| {
-                // SAFETY: A brush of the context being drawn on.
-                let brush = unsafe { context.CreateSolidColorBrush(&color(0, 0, 0, 1.0), None)? };
-                let mut target = Target {
-                    surface: context.clone(),
-                    brush,
-                    bitmaps: std::mem::take(bitmaps),
-                };
-                let painter = Painter {
-                    target: &mut target,
-                    dwrite: &self.dwrite,
-                    formats: &self.formats,
-                    icons: &self.icons,
-                    blocks: &self.blocks,
-                    palette: Palette::new(&view.look),
-                    look: view.look,
-                };
-                let drawn = painter.draw(view, &chip_areas);
-                *bitmaps = target.bitmaps;
-                drawn
-            },
-        )
+        let corners = if view.launch.is_some() {
+            0.0
+        } else {
+            view.look.corners
+        };
+        // A wallpaper shows sharp by leaving the blur out.
+        let blurred = view.look.glass.has_backdrop()
+            && (view.launch.is_none() || !view.look.mirrored || view.look.blur);
+        surface.draw(size, scale, corners, blurred, |context| {
+            paints.on(context, bitmaps, |painter| painter.draw(view, &chip_areas))
+        })?;
+        // The launcher's grid is a layer of its own, unless a search covers it.
+        let Some(launch) = view.launch.filter(|_| view.field.is_empty()) else {
+            self.page = None;
+            self.lift = None;
+            surface.hide_lift()?;
+            return surface.hide_pages();
+        };
+        let turned = self.page.filter(|&page| self.slides && page != launch.page);
+        if turned.is_some() {
+            surface.turn_page();
+        }
+        surface.draw_page(size, scale, |context| {
+            paints.on(context, bitmaps, |painter| painter.draw_page(view, launch))
+        })?;
+        if let Some(from) = turned {
+            // A column's width between one page's grid and the next.
+            let screen = launch.screen();
+            let grid = screen.headings.last().map_or(launch.width, |h| h.1.width);
+            let towards = if launch.page > from { 1.0 } else { -1.0 };
+            surface.slide(towards, (grid + 172.0) * scale)?;
+        }
+        self.page = Some(launch.page);
+        let held = launch.hold.and_then(|(slot, held)| {
+            let entry = launch.entry(slot)?;
+            let area = launch.screen().area(slot)?;
+            Some((slot, held, entry, area))
+        });
+        let Some((slot, held, entry, area)) = held else {
+            self.lift = None;
+            return surface.hide_lift();
+        };
+        // The icon's place in its cell, with room for its shadow.
+        let side = ICON + 2.0 * LIFT_ROOM;
+        let at = (
+            (area.left + (area.width - side) / 2.0) * scale,
+            (area.top + 10.0 - LIFT_ROOM) * scale,
+        );
+        // On whole pixels, with the rest of the way drawn, so the icon does
+        // not shift when it goes back onto the page.
+        let whole = (at.0.floor(), at.1.floor());
+        let rest = ((at.0 - whole.0) / scale, (at.1 - whole.1) / scale);
+        // Another icon starts from rest.
+        if self.lift.is_some_and(|(before, _)| before != slot) {
+            surface.hide_lift()?;
+        }
+        surface.draw_lift(whole, (side * scale).ceil() as i32 + 1, scale, |context| {
+            paints.on(context, bitmaps, |painter| painter.draw_held(entry, rest))
+        })?;
+        if self.lift != Some((slot, held)) && self.slides {
+            match held {
+                Held::Pressed => surface.press(HOLD_MS)?,
+                Held::Open => surface.pop()?,
+                Held::Dropping => surface.drop_back(DROP_MS)?,
+            }
+        }
+        self.lift = Some((slot, held));
+        Ok(())
+    }
+}
+
+/// What every layer of a frame is painted from.
+struct Paints<'a> {
+    dwrite: &'a IDWriteFactory,
+    formats: &'a Formats,
+    icons: &'a HashMap<String, Icon>,
+    blocks: &'a [Block],
+    look: Look,
+}
+
+impl Paints<'_> {
+    fn on(
+        &self,
+        context: &ID2D1RenderTarget,
+        bitmaps: &mut HashMap<String, ID2D1Bitmap>,
+        paint: impl FnOnce(&mut Painter) -> Result<()>,
+    ) -> Result<()> {
+        // SAFETY: A brush of the context being drawn on.
+        let brush = unsafe { context.CreateSolidColorBrush(&color(0, 0, 0, 1.0), None)? };
+        let mut target = Target {
+            surface: context.clone(),
+            brush,
+            bitmaps: std::mem::take(bitmaps),
+        };
+        let drawn = paint(&mut Painter {
+            target: &mut target,
+            dwrite: self.dwrite,
+            formats: self.formats,
+            icons: self.icons,
+            blocks: self.blocks,
+            palette: Palette::new(&self.look),
+            look: self.look,
+        });
+        *bitmaps = target.bitmaps;
+        drawn
     }
 }
 
@@ -779,11 +928,19 @@ impl Painter<'_> {
         }
     }
 
-    fn draw(mut self, view: &View, chip_areas: &[D2D_RECT_F]) -> Result<()> {
+    fn draw(&mut self, view: &View, chip_areas: &[D2D_RECT_F]) -> Result<()> {
+        if let Some(launch) = view.launch {
+            return self.draw_launchpad(view, launch, chip_areas);
+        }
         unsafe {
             self.target.surface.Clear(Some(&self.palette.background));
         }
         self.draw_rim();
+        self.draw_contents(view, chip_areas)
+    }
+
+    /// The search field and its results.
+    fn draw_contents(&mut self, view: &View, chip_areas: &[D2D_RECT_F]) -> Result<()> {
         self.draw_search_bar(view)?;
 
         if view.rows.is_empty() {
@@ -1013,11 +1170,37 @@ impl Painter<'_> {
         }
     }
 
-    /// Draws the shell icon for `key` if it has been loaded.
-    fn draw_icon(&mut self, key: &str, area: D2D_RECT_F) -> Result<bool> {
-        if !self.target.bitmaps.contains_key(key) {
+    /// The icon for `key` on this surface, if it has been loaded.
+    fn bitmap(&mut self, key: &str) -> Result<Option<ID2D1Bitmap>> {
+        self.kept(key, None)
+    }
+
+    /// The same on its tile, `side` pixels square, as the dock draws it.
+    fn kept(
+        &mut self,
+        key: &str,
+        tile: Option<(tiles::Style, u32)>,
+    ) -> Result<Option<ID2D1Bitmap>> {
+        let cache = match tile {
+            None => key.to_string(),
+            Some((style, side)) => format!("{style:?}|{side}|{key}"),
+        };
+        if !self.target.bitmaps.contains_key(&cache) {
             let Some(icon) = self.icons.get(key) else {
-                return Ok(false);
+                return Ok(None);
+            };
+            let composed = tile.and_then(|(style, side)| {
+                let image = IconImage {
+                    width: icon.width,
+                    height: icon.height,
+                    bgra: icon.pixels.clone(),
+                };
+                let glyph = tiles::Glyph::measure(&image)?;
+                Some(tiles::compose(&image, &glyph, side, None, style))
+            });
+            let (width, height, pixels) = match &composed {
+                Some(image) => (image.width, image.height, &image.bgra),
+                None => (icon.width, icon.height, &icon.pixels),
             };
             let properties = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -1027,30 +1210,47 @@ impl Painter<'_> {
                 dpiX: 96.0,
                 dpiY: 96.0,
             };
-            let size = D2D_SIZE_U {
-                width: icon.width,
-                height: icon.height,
-            };
+            let size = D2D_SIZE_U { width, height };
             let bitmap = unsafe {
                 self.target.surface.CreateBitmap(
                     size,
-                    Some(icon.pixels.as_ptr() as *const _),
-                    icon.width * 4,
+                    Some(pixels.as_ptr() as *const _),
+                    width * 4,
                     &properties,
                 )?
             };
-            self.target.bitmaps.insert(key.to_string(), bitmap);
+            self.target.bitmaps.insert(cache.clone(), bitmap);
         }
-        let bitmap = &self.target.bitmaps[key];
+        Ok(self.target.bitmaps.get(&cache).cloned())
+    }
+
+    /// Draws part or all of a bitmap, scaled smoothly.
+    fn draw_bitmap(
+        &self,
+        bitmap: &ID2D1Bitmap,
+        area: D2D_RECT_F,
+        source: Option<D2D_RECT_F>,
+    ) -> Result<()> {
+        let context: ID2D1DeviceContext = self.target.surface.cast()?;
         unsafe {
-            self.target.surface.DrawBitmap(
+            context.DrawBitmap(
                 bitmap,
                 Some(&area),
                 1.0,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                source.as_ref().map(|s| s as *const D2D_RECT_F),
                 None,
             );
         }
+        Ok(())
+    }
+
+    /// Draws the icon for `key` if it has been loaded.
+    fn draw_icon(&mut self, key: &str, area: D2D_RECT_F) -> Result<bool> {
+        let Some(bitmap) = self.bitmap(key)? else {
+            return Ok(false);
+        };
+        self.draw_bitmap(&bitmap, area, None)?;
         Ok(true)
     }
 }
@@ -1058,6 +1258,21 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The icons are glyphs of a system font: one that is not installed
+    /// draws boxes (#192, Segoe Fluent Icons on Windows 10).
+    #[test]
+    fn the_icon_font_is_installed() -> Result<()> {
+        use windows::Win32::Graphics::DirectWrite::IDWriteFontCollection;
+        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let mut fonts: Option<IDWriteFontCollection> = None;
+        unsafe { dwrite.GetSystemFontCollection(&mut fonts, false)? };
+        let fonts = fonts.ok_or_else(windows::core::Error::from_thread)?;
+        let (mut index, mut found) = (0, windows::core::BOOL::default());
+        unsafe { fonts.FindFamilyName(icon_font(), &mut index, &mut found)? };
+        assert!(found.as_bool(), "{}", unsafe { icon_font().to_string() }?);
+        Ok(())
+    }
 
     fn sample_look(glass: Glass) -> Look {
         Look {
@@ -1070,6 +1285,10 @@ mod tests {
             opacity: 1.0,
             corners: 16.0,
             accent: (10, 132, 255),
+            tiles: None,
+            blur: true,
+            mirrored: false,
+            dim: 0.3,
         }
     }
 

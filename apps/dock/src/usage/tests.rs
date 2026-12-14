@@ -73,13 +73,15 @@ fn opencode_only_shows_measured_go_quotas_for_a_running_client() {
     active.0[Provider::OpenCode as usize] = true;
     active.0[Provider::Claude as usize] = true;
     assert!(!snapshot.visible_providers(active).has(Provider::OpenCode));
-    assert!(snapshot.visible_providers(active).has(Provider::Claude));
+    assert!(!snapshot.visible_providers(active).has(Provider::Claude));
     snapshot.providers[Provider::OpenCode as usize] = ready(parse_opencode(&json!({"usage": {
         "rolling": {"percent": 15}, "weekly": {"percent": 35}, "monthly": {"percent": 50}
     }})));
     assert!(snapshot.visible_providers(active).has(Provider::OpenCode));
     assert_eq!(Provider::OpenCode.name(), "OpenCode Go");
     assert_eq!(snapshot.get(Provider::OpenCode).compact_text(), "15%");
+    assert_eq!(snapshot.get(Provider::OpenCode).bar_text(false), "15%");
+    assert_eq!(snapshot.get(Provider::OpenCode).bar_text(true), "15% · 35%");
     assert_eq!(snapshot.get(Provider::OpenCode).windows.len(), 3);
     active.0[Provider::OpenCode as usize] = false;
     assert!(!snapshot.visible_providers(active).has(Provider::OpenCode));

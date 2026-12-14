@@ -65,12 +65,25 @@ pub struct Config {
     pub smart_hide: bool,
     /// Icon side at rest, in logical pixels.
     pub icon_size: u32,
+    /// Every Dock icon on the same rounded tile, tinted from the icon
+    /// itself (issue #195). Off by default: the apps' own icons.
+    pub icon_tiles: bool,
+    /// What those tiles are made of.
+    pub icon_tile_style: IconTileStyle,
+    /// The color of tinted tiles as `#rrggbb`; empty takes Windows' accent.
+    pub icon_tint: String,
+    /// Tiles the user chose from an app's menu, by Dock id: `"#rrggbb"`, or
+    /// `"none"` for the app's own icon. See `Config::icon_plate`.
+    pub icon_tile_colors: std::collections::BTreeMap<String, String>,
     pub magnification: bool,
     /// Side of the icon under the cursor, in logical pixels.
     pub magnified_size: u32,
     /// The screen edge the dock sits on. Bottom by default, as on macOS;
     /// never the top, which belongs to the menu bar.
     pub dock_position: DockPosition,
+    /// Optional per-display edge overrides when `dock_all_displays` is enabled,
+    /// keyed by the same display identity as `dock_monitor` (issue #194).
+    pub dock_position_by_display: std::collections::BTreeMap<String, DockPosition>,
     /// Fixed display interface identity; None preserves automatic edge switching.
     pub dock_monitor: Option<String>,
     /// Show simultaneous Docks on every connected display at the same time.
@@ -128,7 +141,15 @@ pub struct Config {
     /// `ai_usage` off there is no island at all (issue #28).
     pub menu_bar_music: bool,
     /// Animated audio equalizer bars next to the track title in the menu bar island.
+    /// On by default; can be disabled in settings.
     pub menu_bar_music_visualizer: bool,
+    /// Always show the music island in the menu bar backed by the PC's local
+    /// music library (playback + searchable list), even when no external media
+    /// session is active.
+    pub menu_bar_local_music: bool,
+    /// Optional override folder for the local music library. `None` scans the
+    /// user's Windows Music library (`FOLDERID_Music`).
+    pub menu_bar_music_folder: Option<String>,
     /// Visual style and placement of the music and AI usage island in the menu bar.
     pub menu_bar_island_style: IslandStyle,
     /// Expand the music or AI usage island automatically on pointer hover.
@@ -162,10 +183,53 @@ pub struct Config {
     /// With the bar on every display, the bars of the displays other than
     /// the one of the focused window dim, as on macOS. Off by default.
     pub menu_bar_dim_inactive: bool,
+    /// An always visible bar takes the colour of the maximized window under
+    /// it, keeping the blur. Off by default.
+    pub menu_bar_window_tint: bool,
+    /// The island with music and AI usage in the menu bar. On by default.
+    pub menu_bar_island: bool,
+    /// Where the island sits along the bar.
+    pub menu_bar_island_position: IslandPosition,
+    /// AI usage in capsules of its own, apart from the island. Off by default.
+    pub menu_bar_usage_separate: bool,
+    pub menu_bar_usage_position: IslandPosition,
+    pub menu_bar_usage_grouping: UsageGrouping,
+    pub menu_bar_usage_gauge: UsageGauge,
+    /// Whether the two spaces below replace the automatic AI usage layout.
+    pub menu_bar_usage_manual_spacing: bool,
+    /// Space between one AI and the next, in logical pixels.
+    pub menu_bar_usage_spacing: u8,
+    /// Space between a plan's percentage and its ring or logo.
+    pub menu_bar_usage_inner_spacing: u8,
+    /// The weekly limit beside each AI's current one in the menu bar.
+    pub menu_bar_usage_weekly: bool,
+    /// Percentages beside each AI in the menu bar; without them, only logos.
+    pub menu_bar_usage_percent: bool,
+    pub menu_bar_player_style: PlayerStyle,
+    /// Size of the icons and percentages on the right of the menu bar: the
+    /// icon font size in logical pixels.
+    pub menu_bar_icon_size: u8,
+    /// Space between those items, in logical pixels.
+    pub menu_bar_icon_spacing: u8,
+    pub menu_bar_clock_format: ClockFormat,
+    /// Font size of the clock, in logical pixels.
+    pub menu_bar_clock_size: u8,
+    /// The notch grows into its popup, as one piece.
+    pub menu_bar_island_merged: bool,
+    /// The grown notch takes the colour of what is playing, as a solid shape,
+    /// instead of the theme's material.
+    pub menu_bar_island_cover_tint: bool,
+    /// Claude Code notices (finished, permission request) in the menu bar;
+    /// installs hooks in Claude Code's settings.
+    pub menu_bar_island_ai_notices: bool,
     /// Opt-in peripheral monitoring. Off means no accessory reader or queries.
     pub accessory_battery: bool,
     /// Weather card; enabled by default.
     pub weather: bool,
+    /// A shorter weather card along the bottom: the degrees and the sky,
+    /// without the place and the conditions (issue #198). A side Dock always
+    /// draws it compact.
+    pub weather_compact: bool,
     /// The time and date in the Dock, beside the weather (issue #159). Off
     /// by default: the menu bar already shows them.
     pub dock_clock: bool,
@@ -220,6 +284,9 @@ pub struct Config {
     /// menu, with a submenu for each folder inside, like a Windows 10 taskbar
     /// toolbar. Only one: the user arranges the folder as they like.
     pub shortcuts_folder: Option<String>,
+    /// Folders pinned to the dock's right section that open as macOS-style stacks (issue #176).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned_folders: Vec<PinnedFolder>,
     /// The search window, opened by its shortcut or the menu bar's button.
     pub search: SearchConfig,
     // Retired switches, whose saved values are ignored: the attention
@@ -236,6 +303,85 @@ pub struct Config {
 pub struct DockGroup {
     pub id: String,
     pub apps: Vec<String>,
+}
+
+/// What the icons' tiles are made of, on the Dock and in the launcher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IconTileStyle {
+    Dark,
+    /// Glass of one color.
+    Tinted,
+    /// Also what an unknown value from a newer version reads as (serde needs
+    /// this fallback last).
+    #[default]
+    #[serde(other)]
+    Light,
+}
+
+/// At most this many apps keep a tile chosen by hand (issue #195).
+pub const MAX_ICON_TILE_COLORS: usize = 512;
+
+/// A tile chosen for one Dock item (issue #195).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconPlate {
+    /// The tile in this sRGB color.
+    Color([u8; 3]),
+    /// The item's own icon, without a tile.
+    None,
+}
+
+impl IconPlate {
+    /// Reads `"#rrggbb"` or `"none"`, as `icon_tile_colors` stores them.
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("none") {
+            return Some(Self::None);
+        }
+        let hex = value.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+        let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+        Some(Self::Color([channel(0)?, channel(2)?, channel(4)?]))
+    }
+
+    /// How `icon_tile_colors` stores it.
+    pub fn stored(self) -> String {
+        match self {
+            Self::Color([red, green, blue]) => format!("#{red:02x}{green:02x}{blue:02x}"),
+            Self::None => "none".to_owned(),
+        }
+    }
+}
+
+/// How a pinned dock folder displays its contents when clicked (issue #176).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderView {
+    Fan,
+    List,
+    #[default]
+    #[serde(other)]
+    Grid,
+}
+
+/// How a pinned dock folder orders its items (issue #176).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderSort {
+    DateAdded,
+    DateModified,
+    Kind,
+    #[default]
+    #[serde(other)]
+    Name,
+}
+
+/// A real Windows folder pinned to the dock's right section (issue #176).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedFolder {
+    pub path: String,
+    pub view: FolderView,
+    pub sort: FolderSort,
 }
 
 /// Speed of the genie. Three steps, not a slider: a duration in milliseconds
@@ -377,6 +523,65 @@ impl GenieSpeed {
             Self::Faster => 0.25,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerStyle {
+    /// A compact card: round artwork, progress and controls in one row.
+    Card,
+    #[default]
+    #[serde(other)]
+    Classic,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageGrouping {
+    /// One capsule for each AI.
+    Capsules,
+    /// One capsule for all of them.
+    #[default]
+    #[serde(other)]
+    Together,
+}
+
+/// What the menu bar clock shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClockFormat {
+    /// Weekday, date and time.
+    #[default]
+    Full,
+    /// Weekday, day of the month and time.
+    Day,
+    Time,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageGauge {
+    /// The percentage with its ring, without the logo.
+    Ring,
+    /// An outline around each AI's capsule that fills with its usage.
+    Border,
+    /// Logo and percentage, with a ring where there is room.
+    #[default]
+    #[serde(other)]
+    Classic,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IslandPosition {
+    Left,
+    Center,
+    Right,
+    /// Where the style has always put it: the notch in the middle, the
+    /// bubble by the status icons.
+    #[default]
+    #[serde(other)]
+    Auto,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -608,6 +813,14 @@ impl Config {
         }
     }
 
+    /// The tile the user chose for the Dock item `id`, if any.
+    pub fn icon_plate(&self, id: &str) -> Option<IconPlate> {
+        self.icon_tile_colors
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(id))
+            .and_then(|(_, value)| IconPlate::parse(value))
+    }
+
     /// Either policy needs a reveal strip and leaves maximized windows the full work area.
     pub fn hides_automatically(&self) -> bool {
         self.auto_hide || self.smart_hide
@@ -626,17 +839,72 @@ impl Config {
         self.dock_monitor = self.dock_monitor.filter(|id| {
             !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
         });
+        let mut seen_displays = std::collections::HashSet::new();
+        self.dock_position_by_display = self
+            .dock_position_by_display
+            .into_iter()
+            .filter_map(|(id, pos)| {
+                let trimmed = id.trim();
+                if trimmed.is_empty()
+                    || trimmed.len() > 512
+                    || trimmed.chars().any(char::is_control)
+                {
+                    return None;
+                }
+                if !seen_displays.insert(trimmed.to_lowercase()) {
+                    return None;
+                }
+                Some((trimmed.to_owned(), pos))
+            })
+            .collect();
         self.magnified_size = self
             .magnified_size
             .clamp(self.icon_size, MAX_MAGNIFIED_SIZE);
+        self.icon_tile_colors = self
+            .icon_tile_colors
+            .into_iter()
+            .filter(|(id, value)| {
+                !id.trim().is_empty()
+                    && id.len() <= 1024
+                    && !id.chars().any(char::is_control)
+                    && IconPlate::parse(value).is_some()
+            })
+            .map(|(id, value)| (id, value.to_ascii_lowercase()))
+            .take(MAX_ICON_TILE_COLORS)
+            .collect();
         self.shortcuts_folder = self
             .shortcuts_folder
             .map(|folder| folder.trim().to_owned())
             .filter(|folder| !folder.is_empty());
+        let mut seen_folders = std::collections::HashSet::new();
+        self.pinned_folders = self
+            .pinned_folders
+            .into_iter()
+            .filter_map(|mut folder| {
+                let trimmed = folder.path.trim().trim_end_matches(['\\', '/']);
+                let normalized = if trimmed.len() == 2 && trimmed.ends_with(':') {
+                    format!("{trimmed}\\")
+                } else {
+                    trimmed.to_owned()
+                };
+                if normalized.is_empty() || normalized.chars().any(char::is_control) {
+                    return None;
+                }
+                if !seen_folders.insert(normalized.to_lowercase()) {
+                    return None;
+                }
+                folder.path = normalized;
+                Some(folder)
+            })
+            .collect();
         self.menu_bar_clock_target = self
             .menu_bar_clock_target
             .map(|target| target.trim().to_owned())
             .filter(|target| !target.is_empty());
+        self.menu_bar_music_folder = self
+            .menu_bar_music_folder
+            .map(|folder| folder.trim().to_owned())
+            .filter(|folder| !folder.is_empty());
         self.menu_bar_icon_file = self
             .menu_bar_icon_file
             .map(|file| file.trim().to_owned())
@@ -651,6 +919,22 @@ impl Config {
                 })
         });
         self
+    }
+
+    /// The effective dock edge for `display_id`: uses its override when
+    /// `dock_all_displays` is enabled, otherwise falls back to `dock_position`.
+    #[must_use]
+    pub fn dock_position_for(&self, display_id: Option<&str>) -> DockPosition {
+        if !self.dock_all_displays {
+            return self.dock_position;
+        }
+        let Some(target) = display_id.map(str::trim).filter(|id| !id.is_empty()) else {
+            return self.dock_position;
+        };
+        self.dock_position_by_display
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(target))
+            .map_or(self.dock_position, |(_, pos)| *pos)
     }
 
     /// Scale of the icon under the cursor (1.0 = no magnification).
@@ -675,6 +959,10 @@ impl Default for Config {
             auto_hide: false,
             smart_hide: true,
             icon_size: 48,
+            icon_tiles: false,
+            icon_tile_style: IconTileStyle::Light,
+            icon_tint: String::new(),
+            icon_tile_colors: std::collections::BTreeMap::new(),
             dock_monitor: None,
             dock_all_displays: false,
             dock_apps: DockApps::All,
@@ -682,6 +970,7 @@ impl Default for Config {
             dock_window_gap: 8,
             magnification: true,
             dock_position: DockPosition::Bottom,
+            dock_position_by_display: std::collections::BTreeMap::new(),
             dock_density: DockDensity::Normal,
             dock_auto_hide_speed: DockAutoHideSpeed::Fast,
             show_start: true,
@@ -702,13 +991,35 @@ impl Default for Config {
             menu_bar_smart_hide: false,
             ai_usage: true,
             menu_bar_music: true,
-            menu_bar_music_visualizer: false,
+            menu_bar_music_visualizer: true,
+            menu_bar_local_music: true,
+            menu_bar_music_folder: None,
             menu_bar_island_style: IslandStyle::Notch,
             menu_bar_island_hover_expand: false,
             menu_bar_notifications: false,
             menu_bar_system_monitor: false,
             menu_bar_all_displays: true,
             menu_bar_dim_inactive: false,
+            menu_bar_window_tint: false,
+            menu_bar_island: true,
+            menu_bar_island_position: IslandPosition::Auto,
+            menu_bar_usage_separate: false,
+            menu_bar_usage_position: IslandPosition::Auto,
+            menu_bar_usage_grouping: UsageGrouping::Together,
+            menu_bar_usage_gauge: UsageGauge::Classic,
+            menu_bar_usage_manual_spacing: false,
+            menu_bar_usage_spacing: 16,
+            menu_bar_usage_inner_spacing: 6,
+            menu_bar_usage_weekly: false,
+            menu_bar_usage_percent: true,
+            menu_bar_player_style: PlayerStyle::Classic,
+            menu_bar_icon_size: 15,
+            menu_bar_icon_spacing: 16,
+            menu_bar_clock_format: ClockFormat::Full,
+            menu_bar_clock_size: 13,
+            menu_bar_island_merged: false,
+            menu_bar_island_cover_tint: false,
+            menu_bar_island_ai_notices: false,
             menu_bar_clock_target: None,
             menu_bar_circle: true,
             menu_bar_circle_menu: true,
@@ -716,6 +1027,7 @@ impl Default for Config {
             menu_bar_icon_file: None,
             accessory_battery: false,
             weather: true,
+            weather_compact: false,
             dock_clock: false,
             dock_widget_order: DockWidget::ALL.to_vec(),
             weather_temperature_unit: WeatherTemperatureUnit::Celsius,
@@ -737,6 +1049,7 @@ impl Default for Config {
             appearance: Appearance::Auto,
             menu_bar_appearance: None,
             shortcuts_folder: None,
+            pinned_folders: Vec::new(),
             search: SearchConfig::default(),
         }
     }
@@ -827,7 +1140,12 @@ pub fn update_preferences(
                 if fields.contains_key(&key)
                     && !matches!(
                         key.as_str(),
-                        "version" | "pinned" | "groups" | "recent" | "taskbarPins"
+                        "version"
+                            | "pinned"
+                            | "groups"
+                            | "pinnedFolders"
+                            | "recent"
+                            | "taskbarPins"
                     )
                 {
                     fields.insert(key, value);
@@ -1117,7 +1435,7 @@ mod tests {
             "notificationDuration": 5, "notificationDnd": true,
             "notificationBadges": false, "autoHide": false,
             "notificationBounce": false, "showPreviewCloseButton": false,
-            "menuBarIconAnimation": false
+            "menuBarIconAnimation": false, "menuBarIslandShadow": false
         }))?;
         assert!(!old.smart_hide && !old.hides_automatically());
         let saved = serde_json::to_value(&old)?;
@@ -1126,6 +1444,7 @@ mod tests {
         assert!(saved.get("notificationBounce").is_none());
         assert!(saved.get("showPreviewCloseButton").is_none());
         assert!(saved.get("menuBarIconAnimation").is_none());
+        assert!(saved.get("menuBarIslandShadow").is_none());
         assert_eq!(saved.get("smartHide"), Some(&serde_json::json!(false)));
         Ok(())
     }
@@ -1662,6 +1981,28 @@ mod tests {
     }
 
     #[test]
+    fn the_music_visualizer_is_on_by_default_and_preserves_saved_choice()
+    -> Result<(), serde_json::Error> {
+        assert!(Config::default().menu_bar_music_visualizer);
+        let older: Config = serde_json::from_str("{}")?;
+        assert!(older.menu_bar_music_visualizer);
+        let chosen: Config = serde_json::from_str(r#"{"menuBarMusicVisualizer":false}"#)?;
+        assert!(!chosen.menu_bar_music_visualizer);
+        Ok(())
+    }
+
+    #[test]
+    fn the_local_music_player_is_always_shown_by_default_and_preserves_saved_choice()
+    -> Result<(), serde_json::Error> {
+        assert!(Config::default().menu_bar_local_music);
+        let older: Config = serde_json::from_str("{}")?;
+        assert!(older.menu_bar_local_music);
+        let chosen: Config = serde_json::from_str(r#"{"menuBarLocalMusic":false}"#)?;
+        assert!(!chosen.menu_bar_local_music);
+        Ok(())
+    }
+
+    #[test]
     fn the_clock_opens_notifications_and_the_bell_is_off_unless_chosen()
     -> Result<(), serde_json::Error> {
         let older: Config = serde_json::from_str(r#"{"iconSize":56}"#)?;
@@ -1731,6 +2072,29 @@ mod tests {
         .sanitized();
         assert!(empty.dock_monitor.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn icon_tiles_are_off_and_keep_only_valid_choices() {
+        let config: Config = serde_json::from_str(
+            r##"{"iconTiles":true,"iconTileColors":{"a.exe":"#3478F6","b.exe":"none","c.exe":"blue","":"#000000","d.exe":"#12345"}}"##,
+        )
+        .unwrap_or_default();
+        assert!(!Config::default().icon_tiles);
+        let config = config.sanitized();
+        assert!(config.icon_tiles);
+        assert_eq!(config.icon_tile_colors.len(), 2);
+        assert_eq!(
+            config.icon_plate("A.EXE"),
+            Some(IconPlate::Color([0x34, 0x78, 0xf6]))
+        );
+        assert_eq!(config.icon_plate("b.exe"), Some(IconPlate::None));
+        assert_eq!(config.icon_plate("c.exe"), None);
+        assert_eq!(IconPlate::Color([0x34, 0x78, 0xf6]).stored(), "#3478f6");
+        assert_eq!(
+            IconPlate::parse(&IconPlate::None.stored()),
+            Some(IconPlate::None)
+        );
     }
 
     #[test]
@@ -1835,6 +2199,8 @@ mod tests {
         use DockWidget::{Clock, Weather};
         let read = |json: &str| serde_json::from_str::<Config>(json).unwrap_or_default();
         assert!(!Config::default().dock_clock);
+        assert!(!read("{}").weather_compact);
+        assert!(read(r#"{"weatherCompact":true}"#).weather_compact);
         assert_eq!(read("{}").dock_widgets(), [Weather]);
         assert_eq!(
             read(r#"{"dockClock":true}"#).dock_widgets(),
@@ -1932,6 +2298,145 @@ mod dock_apps_tests {
             serde_json::from_str::<Config>(r#"{"dockApps":"future-mode"}"#)?.dock_apps,
             DockApps::All
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_folders_sanitize_dedup_and_survive_settings_patch() -> Result<(), ConfigError> {
+        let dir = std::env::temp_dir().join(format!(
+            "muelle-pinned-folders-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let path = dir.join("config.json");
+        let config = Config {
+            pinned_folders: vec![
+                PinnedFolder {
+                    path: r"  C:\Users\Demo\Projects\  ".into(),
+                    view: FolderView::Grid,
+                    sort: FolderSort::DateModified,
+                },
+                PinnedFolder {
+                    path: r"c:\users\demo\projects".into(),
+                    view: FolderView::Fan,
+                    sort: FolderSort::Name,
+                },
+                PinnedFolder {
+                    path: "   ".into(),
+                    view: FolderView::List,
+                    sort: FolderSort::Kind,
+                },
+                PinnedFolder {
+                    path: r"D:\".into(),
+                    view: FolderView::List,
+                    sort: FolderSort::DateAdded,
+                },
+            ],
+            ..Config::default()
+        };
+        save(&path, &config)?;
+        let Some(loaded) = load(&path)? else {
+            return Err(ConfigError::Io {
+                path,
+                source: io::Error::new(io::ErrorKind::NotFound, "missing saved config"),
+            });
+        };
+        assert_eq!(loaded.pinned_folders.len(), 2);
+        assert_eq!(loaded.pinned_folders[0].path, r"C:\Users\Demo\Projects");
+        assert_eq!(loaded.pinned_folders[0].view, FolderView::Grid);
+        assert_eq!(loaded.pinned_folders[0].sort, FolderSort::DateModified);
+        assert_eq!(loaded.pinned_folders[1].path, r"D:\");
+        assert_eq!(loaded.pinned_folders[1].view, FolderView::List);
+        assert_eq!(loaded.pinned_folders[1].sort, FolderSort::DateAdded);
+
+        let patch = serde_json::Map::from_iter([
+            ("pinnedFolders".into(), serde_json::Value::Array(Vec::new())),
+            ("autoHide".into(), serde_json::Value::Bool(true)),
+        ]);
+        let saved = update_preferences(&path, patch)?;
+        assert_eq!(saved.pinned_folders, loaded.pinned_folders);
+        assert!(saved.auto_hide);
+
+        let future: Config = serde_json::from_str(
+            r#"{"pinnedFolders":[{"path":"C:\\Work","view":"future","sort":"future"}]}"#,
+        )
+        .map_err(|source| ConfigError::Parse {
+            path: path.clone(),
+            source,
+        })?;
+        assert_eq!(future.pinned_folders[0].view, FolderView::Grid);
+        assert_eq!(future.pinned_folders[0].sort, FolderSort::Name);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn dock_position_by_display_resolves_sanitizes_and_updates_via_settings()
+    -> Result<(), ConfigError> {
+        let dir = std::env::temp_dir().join(format!(
+            "muelle-display-pos-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let path = dir.join("config.json");
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("DISPLAY-A".into(), DockPosition::Left);
+        overrides.insert("display-b".into(), DockPosition::Right);
+        overrides.insert(" \n ".into(), DockPosition::Left);
+        let config = Config {
+            dock_position: DockPosition::Bottom,
+            dock_all_displays: true,
+            dock_position_by_display: overrides,
+            ..Config::default()
+        };
+        save(&path, &config)?;
+        let Some(loaded) = load(&path)? else {
+            return Err(ConfigError::Io {
+                path,
+                source: io::Error::new(io::ErrorKind::NotFound, "missing saved config"),
+            });
+        };
+        assert_eq!(loaded.dock_position_by_display.len(), 2);
+        assert_eq!(
+            loaded.dock_position_for(Some("display-a")),
+            DockPosition::Left
+        );
+        assert_eq!(
+            loaded.dock_position_for(Some("DISPLAY-B")),
+            DockPosition::Right
+        );
+        assert_eq!(
+            loaded.dock_position_for(Some("display-c")),
+            DockPosition::Bottom
+        );
+
+        let single = Config {
+            dock_all_displays: false,
+            ..loaded.clone()
+        };
+        assert_eq!(
+            single.dock_position_for(Some("display-a")),
+            DockPosition::Bottom
+        );
+
+        let patch = serde_json::Map::from_iter([(
+            "dockPositionByDisplay".into(),
+            serde_json::json!({ "DISPLAY-A": "right" }),
+        )]);
+        let updated = update_preferences(&path, patch)?;
+        assert_eq!(
+            updated.dock_position_for(Some("display-a")),
+            DockPosition::Right
+        );
+        assert_eq!(
+            updated.dock_position_for(Some("display-b")),
+            DockPosition::Bottom
+        );
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }

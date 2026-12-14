@@ -2,7 +2,7 @@ export const site = {
   name: "Muelle",
   tagline: "The macOS Dock, made for Windows.",
   description:
-    "Free, open-source macOS-style dock for Windows 10 and 11. Genie animations, window previews, AI usage and optional accessory battery indicators.",
+    "Free, open-source macOS dock for Windows 11 and 10 in Rust. 3.1 MB idle RAM, 0% CPU, Genie effect, top menu bar, Spotlight search and AI usage.",
   url: "https://muelle.crafter.run",
   ogImage: "/og-image.png",
   ogImageWidth: 1200,
@@ -16,6 +16,20 @@ export const site = {
   // App/previews version; public download links resolve GitHub's published release.
   version: import.meta.env.PUBLIC_APP_VERSION,
   license: "MIT",
+  keywords: [
+    "macOS dock for Windows",
+    "Mac dock for Windows 11",
+    "Windows 11 dock",
+    "Windows 10 dock",
+    "free macOS dock Windows",
+    "open source Windows dock",
+    "MyDockFinder free alternative",
+    "Winstep Nexus alternative",
+    "RocketDock alternative Windows 11",
+    "Genie minimize effect Windows",
+    "macOS menu bar for Windows",
+    "Rust Windows desktop enhancement",
+  ],
 } as const;
 
 export const author = {

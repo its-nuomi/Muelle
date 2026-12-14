@@ -84,10 +84,10 @@ use windows::{
         },
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, RegisterClassW,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WNDCLASSW,
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, RegisterClassW, SW_HIDE,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+            WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{HSTRING, Interface, h, w},
@@ -108,8 +108,11 @@ const KEYFRAMES: u32 = 30;
 const OVERLAP_ROWS: f32 = 1.0;
 /// Frames a minimize waits to learn its dock slot before giving up.
 const FRAMES_TO_AIM: u32 = 2;
-/// Frames the strips and the stand-in overlap before the stand-in goes.
-const HANDOVER_FRAMES: u32 = 2;
+/// Frames and minimum duration stationary strips overlap the stand-in before
+/// dropping the DWM thumbnail and launching the genie (so WARP composition
+/// commits land even on high-refresh-rate displays).
+const HANDOVER_FRAMES: u32 = 3;
+const HANDOVER_MIN: Duration = Duration::from_millis(45);
 /// The dock's own thumbnail fades in over the last part of the animation.
 const LANDING_START: f32 = 0.8;
 /// How long the last frame of a restore stays up, so the real window has
@@ -324,13 +327,19 @@ enum Phase {
         shot: Receiver<Option<Captured>>,
         started: Instant,
     },
+    /// Stationary `t = 0` strips sit over the stand-in until the compositor has
+    /// committed the surface and visuals; only then does the stand-in go and
+    /// the genie launch.
+    Handover {
+        thumbnail: isize,
+        drive: CompositionPropertySet,
+        frames: u32,
+        ready_at: Instant,
+    },
     Flying {
         start: Instant,
         /// Kept alive: the strips' animations read it.
         _drive: CompositionPropertySet,
-        /// The stand-in of a minimize and the frames it has overlapped the
-        /// strips, until they are certainly on screen.
-        stand_in: Option<(isize, u32)>,
     },
     /// A restore has reached full size and waits for the real window.
     Settling { until: Instant },
@@ -859,7 +868,10 @@ impl Flight {
             .apply(&root)
             .and_then(|()| clip_at_slot(gfx, &root, &genie, turn))
             .and_then(|()| cut(gfx, &root, image, height))
-            .and_then(|pieces| bind(gfx, &genie, &pieces, size, true))
+            .and_then(|pieces| {
+                let _ = gfx.flush_released_drawings();
+                bind(gfx, &genie, &pieces, size, true)
+            })
             .and_then(|drive| launch(gfx, &genie, &drive, true, seconds).map(|()| drive));
         let Ok(drive) = drive else {
             // SAFETY: Our own window, destroyed once.
@@ -885,7 +897,6 @@ impl Flight {
             phase: Phase::Flying {
                 start: Instant::now(),
                 _drive: drive,
-                stand_in: None,
             },
             restoring: true,
             restore_pending: true,
@@ -927,33 +938,52 @@ impl Flight {
                     Ok(None) | Err(TryRecvError::Disconnected) => return false,
                 };
                 let thumbnail = *thumbnail;
-                let Ok(drive) = self.take_off(gfx, image) else {
+                let Ok(drive) = self.prepare_take_off(gfx, image) else {
                     return false;
                 };
-                // The clock starts now, so copying the screen does not eat
+                self.phase = Phase::Handover {
+                    thumbnail,
+                    drive,
+                    frames: 0,
+                    ready_at: Instant::now() + HANDOVER_MIN,
+                };
+                true
+            }
+            Phase::Handover {
+                thumbnail,
+                drive,
+                frames,
+                ready_at,
+            } => {
+                *frames += 1;
+                if !handover_complete(*frames, now, *ready_at) {
+                    return true;
+                }
+                let thumbnail = *thumbnail;
+                // The stationary strips are committed on screen by now: drop
+                // the stand-in and start the genie curves.
+                // SAFETY: `thumbnail` came from DwmRegisterThumbnail and is released once;
+                // `stand` is our own live window.
+                unsafe {
+                    let _ = DwmUnregisterThumbnail(thumbnail);
+                    if let Some(stand) = self.stand {
+                        let _ = ShowWindow(stand, SW_HIDE);
+                    }
+                }
+                let Ok(()) = launch(gfx, &self.genie, drive, false, self.seconds) else {
+                    return false;
+                };
+                let drive = drive.clone();
+                // The clock starts now, so copying and handover do not eat
                 // the animation.
                 self.phase = Phase::Flying {
                     start: Instant::now(),
                     _drive: drive,
-                    stand_in: Some((thumbnail, 0)),
                 };
                 true
             }
             // The compositor is flying the strips; only the end is ours.
-            Phase::Flying {
-                start, stand_in, ..
-            } => {
-                if let Some((thumbnail, frames)) = stand_in {
-                    *frames += 1;
-                    if *frames > HANDOVER_FRAMES {
-                        // The strips are on screen by now: the stand-in can go.
-                        // SAFETY: `thumbnail` came from DwmRegisterThumbnail and is released once.
-                        unsafe {
-                            let _ = DwmUnregisterThumbnail(*thumbnail);
-                        }
-                        *stand_in = None;
-                    }
-                }
+            Phase::Flying { start, .. } => {
                 let t = now.saturating_duration_since(*start).as_secs_f32() / self.seconds;
                 if t < 1.0 {
                     return true;
@@ -1021,6 +1051,11 @@ impl Flight {
     pub fn aspect(&self) -> f32 {
         let window = self.source;
         (window.right - window.left) as f32 / (window.bottom - window.top).max(1) as f32
+    }
+
+    #[must_use]
+    pub fn is_settling(&self) -> bool {
+        matches!(self.phase, Phase::Settling { .. })
     }
 
     /// `true`, once, when the real window has to be restored: the restore
@@ -1094,24 +1129,33 @@ impl Flight {
             })?;
             visual.SetBrush(&brush)?;
             self.root.Children()?.InsertAtTop(&visual)?;
+            let _ = gfx.flush_released_drawings();
             Ok(())
         })();
         // Without it the reduced copy stays, as before.
         let _ = shown;
     }
 
-    /// Cuts the copy of the window (`image`) into strips, ties them to the
-    /// genie and starts it.
-    fn take_off(&mut self, gfx: &Gfx, captured: Captured) -> Result<CompositionPropertySet> {
+    /// Cuts the copy of the window (`image`) into stationary `t = 0` strips
+    /// over the stand-in and binds the genie curves, ready for [`launch`].
+    fn prepare_take_off(
+        &mut self,
+        gfx: &Gfx,
+        captured: Captured,
+    ) -> Result<CompositionPropertySet> {
         let Captured { image, restore } = captured;
         let window = self.source;
         let pieces = cut(gfx, &self.root, &image, image.height)?;
         let size = (image.width as f32, image.height as f32);
         let drive = bind(gfx, &self.genie, &pieces, size, false)?;
-        launch(gfx, &self.genie, &drive, false, self.seconds)?;
+        let _ = gfx.flush_released_drawings();
         self.captured = Some((restore, window));
         Ok(drive)
     }
+}
+
+fn handover_complete(frames: u32, now: Instant, ready_at: Instant) -> bool {
+    frames >= HANDOVER_FRAMES && now >= ready_at
 }
 
 fn activation_is_current(
@@ -1130,11 +1174,8 @@ impl Drop for Flight {
         // SAFETY: The handles were created in `start` or `restore` and are
         // released once.
         unsafe {
-            if let Phase::Standing { thumbnail, .. }
-            | Phase::Flying {
-                stand_in: Some((thumbnail, _)),
-                ..
-            } = &self.phase
+            if let Phase::Standing { thumbnail, .. } | Phase::Handover { thumbnail, .. } =
+                &self.phase
             {
                 let thumbnail = *thumbnail;
                 let _ = DwmUnregisterThumbnail(thumbnail);
@@ -1301,6 +1342,15 @@ mod tests {
         assert!(CapturePermit::acquire().is_none());
         drop(first);
         assert!(CapturePermit::acquire().is_some());
+    }
+
+    #[test]
+    fn handover_waits_for_both_frame_count_and_minimum_duration() {
+        let now = Instant::now();
+        let ready_at = now + HANDOVER_MIN;
+        assert!(!handover_complete(HANDOVER_FRAMES - 1, ready_at, ready_at));
+        assert!(!handover_complete(HANDOVER_FRAMES, now, ready_at));
+        assert!(handover_complete(HANDOVER_FRAMES, ready_at, ready_at));
     }
 }
 

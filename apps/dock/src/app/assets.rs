@@ -1,14 +1,15 @@
 //! DPI/theme-aware icon and label cache; bounded shell asset delivery.
 
 use anyhow::Result;
+use muelle_config::IconPlate;
 use muelle_core::frame::DockEdge;
 use muelle_shell::{icons::IconImage, recycle_bin, tracker};
 
 use crate::{assets::fallback_name, strings::text};
 
 use super::{
-    App, Asset, GROUP_LABEL_CHARS, Role, START_ID, WINDOW_TITLE_CHARS, preferences::explorer_id,
-    shorten, window_of,
+    App, Asset, GROUP_LABEL_CHARS, LAUNCHPAD_ID, Role, START_ID, WINDOW_TITLE_CHARS,
+    preferences::explorer_id, shorten, window_of,
 };
 
 impl App {
@@ -21,11 +22,37 @@ impl App {
         edge: DockEdge,
     ) {
         let light = look.light;
+        let tiles = self.icon_tiles();
+        // Names kept while their icons are drawn again on other tiles.
+        let mut kept = std::collections::HashMap::new();
         if self.assets_for != Some((scale, look, wanted, edge)) {
             self.assets.clear();
             self.remove_label = None;
             self.placeholder = None;
             self.assets_for = Some((scale, look, wanted, edge));
+            self.tiles_for = tiles;
+        } else if self.tiles_for != tiles {
+            // Only the icons whose tile changed: one color chosen redraws one
+            // icon, and no name.
+            let changed = retiled(self.tiles_for.as_ref(), tiles.as_ref());
+            self.tiles_for = tiles;
+            let ids: Vec<String> = self
+                .assets
+                .iter()
+                .filter(|(id, asset)| {
+                    asset.drawn_for.is_empty()
+                        && window_of(id).is_none()
+                        && changed
+                            .as_ref()
+                            .is_none_or(|ids| ids.contains(&id.to_lowercase()))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                if let Some(asset) = self.assets.remove(&id) {
+                    kept.insert(id, (asset.label, asset.label_text));
+                }
+            }
         }
         if self.remove_label.is_none() {
             self.remove_label = self.gfx.label_brush(text().remove, scale, light, edge).ok();
@@ -81,14 +108,10 @@ impl App {
                             .map_or_else(|| fallback_name(member), |visual| visual.name.clone())
                     })
                     .collect();
+                let label_text = shorten(&names.join(", "), GROUP_LABEL_CHARS);
                 let label = self
                     .gfx
-                    .label_brush(
-                        &shorten(&names.join(", "), GROUP_LABEL_CHARS),
-                        scale,
-                        light,
-                        edge,
-                    )
+                    .label_brush(&label_text, scale, light, edge)
                     .inspect_err(|error| eprintln!("muelle: etiqueta del grupo `{id}`: {error:#}"))
                     .ok();
                 self.assets.insert(
@@ -96,6 +119,7 @@ impl App {
                     Asset {
                         icon,
                         label,
+                        label_text,
                         drawn_for: entry.members.clone(),
                     },
                 );
@@ -110,7 +134,7 @@ impl App {
             } else {
                 ""
             };
-            let visual = if id == START_ID || window_of(id).is_some() {
+            let visual = if id == START_ID || id == LAUNCHPAD_ID || window_of(id).is_some() {
                 None
             } else {
                 self.icons.get(id, variant)
@@ -126,19 +150,54 @@ impl App {
                     Asset {
                         icon: None,
                         label,
+                        label_text: title,
+                        drawn_for: Vec::new(),
+                    },
+                );
+                continue;
+            }
+            if id == LAUNCHPAD_ID {
+                // On the same tile as the apps while they are on one.
+                let tiled = self.config.icon_tiles.then(|| {
+                    crate::tiles::launchpad(wanted, crate::tiles::Style::of(&self.config))
+                });
+                let icon = match tiled.flatten() {
+                    Some(image) => self.gfx.icon_brush(&image, wanted).ok(),
+                    None => self.gfx.launchpad_brush(wanted, 0.08).ok(),
+                };
+                let label = self.gfx.label_brush("Launchpad", scale, light, edge).ok();
+                self.assets.insert(
+                    id.clone(),
+                    Asset {
+                        icon,
+                        label,
+                        label_text: "Launchpad".to_owned(),
                         drawn_for: Vec::new(),
                     },
                 );
                 continue;
             }
             if id == START_ID {
-                let icon = self.gfx.start_brush(wanted).ok();
-                let label = self.gfx.label_brush(text().start, scale, light, edge).ok();
+                // While every icon is on a tile, Start's tile is the same size.
+                let inset = if self.config.icon_tiles {
+                    crate::tiles::INSET
+                } else {
+                    0.08
+                };
+                let icon = self.gfx.start_brush(wanted, inset).ok();
+                let (label, label_text) = kept.remove(id).unwrap_or_else(|| {
+                    let label_text = text().start.to_owned();
+                    (
+                        self.gfx.label_brush(&label_text, scale, light, edge).ok(),
+                        label_text,
+                    )
+                });
                 self.assets.insert(
                     id.clone(),
                     Asset {
                         icon,
                         label,
+                        label_text,
                         drawn_for: Vec::new(),
                     },
                 );
@@ -149,23 +208,28 @@ impl App {
                 .and_then(|visual| {
                     let image = visual.unbadged.as_ref().unwrap_or(&visual.icon);
                     let side = wanted.min(image.width);
+                    let tiled = tiled_icon(&self.config, id, image, side);
                     self.gfx
-                        .icon_brush(image, side)
+                        .icon_brush(tiled.as_ref().unwrap_or(image), side)
                         .inspect_err(|error| eprintln!("muelle: icono de `{id}`: {error:#}"))
                         .ok()
                 })
                 .or_else(|| self.placeholder.clone());
-            let name = visual.map_or_else(|| fallback_name(id), |visual| visual.name.clone());
-            let label = self
-                .gfx
-                .label_brush(&name, scale, light, edge)
-                .inspect_err(|error| eprintln!("muelle: etiqueta de `{id}`: {error:#}"))
-                .ok();
+            let (label, name) = kept.remove(id).unwrap_or_else(|| {
+                let name = visual.map_or_else(|| fallback_name(id), |visual| visual.name.clone());
+                let label = self
+                    .gfx
+                    .label_brush(&name, scale, light, edge)
+                    .inspect_err(|error| eprintln!("muelle: etiqueta de `{id}`: {error:#}"))
+                    .ok();
+                (label, name)
+            });
             self.assets.insert(
                 id.clone(),
                 Asset {
                     icon,
                     label,
+                    label_text: name,
                     drawn_for: Vec::new(),
                 },
             );
@@ -183,6 +247,16 @@ impl App {
                 })
                 || windows.iter().any(|window| window.app_id == id)
         });
+    }
+
+    /// The per-app tiles, when every icon is on a tile (#195).
+    pub(super) fn icon_tiles(&self) -> Option<super::IconTiles> {
+        self.config.icon_tiles.then(|| {
+            (
+                crate::tiles::Style::of(&self.config),
+                self.config.icon_tile_colors.clone(),
+            )
+        })
     }
 
     pub(super) fn assets_ready(&mut self) -> Result<()> {
@@ -204,6 +278,9 @@ impl App {
         for id in &groups {
             self.assets.remove(id);
         }
+        if self.prune_duplicate_recent(std::time::Instant::now()) {
+            super::preferences::save_settings(&self.roster, &self.config);
+        }
         // Mirror scenes also retained the previous placeholder/brush. Their
         // entries can stay identical while an icon finishes loading.
         for mirror in &mut self.dock_mirrors {
@@ -212,5 +289,81 @@ impl App {
         self.stage = None;
         self.refresh()?;
         self.update_menu_bar_app()
+    }
+}
+
+/// The Dock items (lowercase) whose tile differs between `before` and
+/// `after`; `None` for every item, when tiles were turned on or off.
+fn retiled(
+    before: Option<&super::IconTiles>,
+    after: Option<&super::IconTiles>,
+) -> Option<std::collections::BTreeSet<String>> {
+    let (before, after) = (before?, after?);
+    // Another style changes every tile.
+    if before.0 != after.0 {
+        return None;
+    }
+    let lower = |tiles: &super::IconTiles| -> std::collections::BTreeMap<String, String> {
+        tiles
+            .1
+            .iter()
+            .map(|(id, tile)| (id.to_lowercase(), tile.clone()))
+            .collect()
+    };
+    let (before, after) = (lower(before), lower(after));
+    Some(
+        before
+            .keys()
+            .chain(after.keys())
+            .filter(|id| before.get(*id) != after.get(*id))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// `image` on its tile, `side` pixels square: the color chosen for `id`, or
+/// one taken from the icon. `None` keeps the icon as it is: tiles off, or
+/// this item asked to keep its own (#195).
+fn tiled_icon(
+    config: &muelle_config::Config,
+    id: &str,
+    image: &IconImage,
+    side: u32,
+) -> Option<IconImage> {
+    if !config.icon_tiles {
+        return None;
+    }
+    let chosen = match config.icon_plate(id) {
+        Some(IconPlate::None) => return None,
+        Some(IconPlate::Color(color)) => Some(color),
+        None => None,
+    };
+    let glyph = crate::tiles::Glyph::measure(image)?;
+    let style = crate::tiles::Style::of(config);
+    Some(crate::tiles::compose(image, &glyph, side, chosen, style))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retiled;
+
+    #[test]
+    fn a_color_chosen_redraws_that_icon_alone() {
+        let tiles = |pairs: &[(&str, &str)]| -> super::super::IconTiles {
+            let colors = pairs
+                .iter()
+                .map(|(id, tile)| ((*id).to_owned(), (*tile).to_owned()))
+                .collect();
+            (crate::tiles::Style::Light, colors)
+        };
+        let before = tiles(&[("A.exe", "#ff0000"), ("b.exe", "none")]);
+        let after = tiles(&[("a.exe", "#ff0000"), ("c.exe", "#00ff00")]);
+        let changed = retiled(Some(&before), Some(&after));
+        assert_eq!(
+            changed.map(|ids| ids.into_iter().collect::<Vec<_>>()),
+            Some(vec!["b.exe".to_owned(), "c.exe".to_owned()])
+        );
+        assert_eq!(retiled(None, Some(&after)), None);
+        assert_eq!(retiled(Some(&before), None), None);
     }
 }

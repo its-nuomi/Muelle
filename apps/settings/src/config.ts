@@ -13,6 +13,14 @@ export type Language =
   | "ru"
   | "ko";
 export type IslandStyle = "notch" | "bubble";
+export type PlayerStyle = "classic" | "card";
+export type IslandPosition = "left" | "center" | "right";
+/** One capsule for every AI, or one each. */
+export type UsageGrouping = "together" | "capsules";
+/** What the menu bar clock shows. */
+export type ClockFormat = "full" | "day" | "time";
+/** How a quota's percentage is drawn. */
+export type UsageGauge = "classic" | "ring" | "border";
 export type GenieSpeed = "normal" | "fast" | "faster";
 /** Which apps open their window previews while hovered. */
 export type WindowPreviews = "always" | "multiple" | "never";
@@ -32,6 +40,10 @@ export type DockDensity = "compact" | "normal" | "spacious";
 export type DockAutoHideSpeed = "smooth" | "normal" | "fast";
 /** View of the existing two settings; saved atomically as a mutually exclusive pair. */
 export type DockHidingMode = "visible" | "automatic" | "intelligent";
+/** What icon tiles are made of. */
+export type IconTileStyle = "light" | "dark" | "tinted";
+/** Icons as they are, or on tiles (`iconTiles`), on the Dock and Launchpad. */
+export type IconStyle = "original" | IconTileStyle;
 /** `auto` follows Windows' light or dark mode. */
 export type Appearance =
   | "auto"
@@ -54,6 +66,7 @@ export interface WeatherCity { label: string; latitudeE2: number; longitudeE2: n
 
 export type SearchMonitor = "mouse" | "active" | "primary";
 export type SearchEngine = "google" | "bing" | "duckduckgo" | "brave" | "ecosia" | "startpage" | "custom";
+export type SearchStyle = "spotlight" | "launchpad" | "both";
 export type SearchTheme = "dock" | "windows" | "light" | "dark";
 export interface SearchKeyword {
   word: string;
@@ -66,6 +79,10 @@ export interface SearchConfig {
   hotkey: string;
   monitor: SearchMonitor;
   keepQuery: boolean;
+  style: SearchStyle;
+  windowsKey: boolean;
+  launchBlur: boolean;
+  launchDim: number;
   theme: SearchTheme;
   glass: boolean;
   opacity: number;
@@ -124,6 +141,8 @@ export interface Config {
   magnification: boolean;
   magnifiedSize: number;
   dockPosition: DockPosition;
+  /** Optional per-display dock edge overrides when `dockAllDisplays` is on. */
+  dockPositionByDisplay?: Record<string, DockPosition>;
   dockMonitor: string | null;
   /** Show simultaneous Docks on every connected display at the same time. */
   dockAllDisplays?: boolean;
@@ -132,6 +151,14 @@ export interface Config {
   /** Space between the dock and maximized windows; 0 lets them touch. */
   dockWindowGap?: number;
   dockDensity: DockDensity;
+  /** Every app, folder and the Trash on the same rounded tile (#195). */
+  iconTiles?: boolean;
+  iconTileStyle?: IconTileStyle;
+  /** `#rrggbb` for tinted tiles; empty follows Windows' accent. */
+  iconTint?: string;
+  /** Tiles chosen by hand from an icon's menu: `#rrggbb`, or `none` to keep
+   * that icon as it is. Keyed by the Dock item's id. */
+  iconTileColors?: Record<string, string>;
   dockAutoHideSpeed: DockAutoHideSpeed;
   showStart: boolean;
   showTrash: boolean;
@@ -149,8 +176,12 @@ export interface Config {
   menuBarSmartHide?: boolean;
   aiUsage: boolean;
   menuBarMusic: boolean;
-  /** Recent default-output levels beside the track title; opt-in, without PCM capture. */
+  /** Recent default-output levels beside the track title; enabled by default, without PCM capture. */
   menuBarMusicVisualizer?: boolean;
+  /** Always keep the music island visible backed by the PC's local music library. */
+  menuBarLocalMusic?: boolean;
+  /** Optional custom folder for local music; null uses the Windows Music folder. */
+  menuBarMusicFolder?: string | null;
   menuBarIslandStyle: IslandStyle;
   /** Expand the music or AI usage island automatically on pointer hover. */
   menuBarIslandHoverExpand?: boolean;
@@ -160,6 +191,8 @@ export interface Config {
   menuBarClockTarget: string | null;
   accessoryBattery: boolean;
   weather?: boolean;
+  /** A shorter weather card: the degrees and the sky only (issue #198). */
+  weatherCompact?: boolean;
   /** The time and date in the Dock, beside the weather (issue #159). */
   dockClock?: boolean;
   /** The cards' order, as dragged in the Dock. */
@@ -174,6 +207,41 @@ export interface Config {
   menuBarAllDisplays?: boolean;
   /** As on macOS, the bar of a display not in use dims. */
   menuBarDimInactive?: boolean;
+  /** An always visible bar takes the maximized window's colour. */
+  menuBarWindowTint?: boolean;
+  /** Whether the island shows in the menu bar. */
+  menuBarIsland?: boolean;
+  /** Where the island sits; "auto" keeps each style's own place. */
+  menuBarIslandPosition?: IslandPosition | "auto";
+  /** The AI usage leaves the island for capsules of its own. */
+  menuBarUsageSeparate?: boolean;
+  /** Where the separate AI usage sits; "auto" is the right. */
+  menuBarUsagePosition?: IslandPosition | "auto";
+  menuBarUsageGrouping?: UsageGrouping;
+  /** "border" needs a capsule per AI; elsewhere it reads as "classic". */
+  menuBarUsageGauge?: UsageGauge;
+  /** The weekly AI limit beside the current one in the bar. */
+  menuBarUsageWeekly?: boolean;
+  /** Percentages beside each AI in the bar; off, only the logos. */
+  menuBarUsagePercent?: boolean;
+  /** Size of the items on the right of the menu bar (icon font size). */
+  menuBarIconSize?: number;
+  menuBarIconSpacing?: number;
+  menuBarClockFormat?: ClockFormat;
+  menuBarClockSize?: number;
+  /** The two AI spacings below apply; off, the bar keeps its own. */
+  menuBarUsageManualSpacing?: boolean;
+  /** Pixels between one AI and the next. */
+  menuBarUsageSpacing?: number;
+  /** Pixels between the circle (or the logo) and the percentage. */
+  menuBarUsageInnerSpacing?: number;
+  /** The player's popup; "classic" unless chosen. */
+  menuBarPlayerStyle?: PlayerStyle;
+  /** The notch grows as one piece with its panel; off by default. */
+  menuBarIslandMerged?: boolean;
+  menuBarIslandCoverTint?: boolean;
+  /** Claude Code notices in the bar; off by default, installs its hooks. */
+  menuBarIslandAiNotices?: boolean;
   showIndicators: boolean;
   showRecents: boolean;
   /** A divider between pinned apps and running apps that are not pinned. */
@@ -201,6 +269,8 @@ export interface Config {
 export const ICON_SIZE = { min: 24, max: 96 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
 export const DOCK_WINDOW_GAP = { min: 0, max: 32 } as const;
+export const USAGE_SPACING = { min: 0, max: 48 } as const;
+export const USAGE_INNER_SPACING = { min: 0, max: 24 } as const;
 export const MAX_MAGNIFIED_SIZE = 160;
 
 export const loadConfig = () => invoke<Config>("get_config");
@@ -265,6 +335,10 @@ export const openReleaseNotes = (url: string) =>
   invoke<void>("open_release_notes", { url });
 /** Fixed project URL, opened only when the user asks. */
 export const openRepository = () => invoke<void>("open_repository");
+/** Version, Windows build, displays and settings without location or user name. */
+export const diagnostics = () => invoke<string>("diagnostics");
+/** Applies a pasted report or config.json; pinned and recent apps stay. */
+export const importSettings = (text: string) => invoke<Config>("import_settings", { text });
 export const locateWeather = (language: string) =>
   invoke<LocatedWeather>("locate_weather", { language });
 export const searchWeatherCities = (query: string, language: string) =>

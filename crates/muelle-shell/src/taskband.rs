@@ -139,11 +139,15 @@ fn explorer_band(tray: HWND) -> Option<HWND> {
 }
 
 /// Points the taskbar's property at `window`: from now on, apps that create
-/// an `ITaskbarList` send their calls there. `false` without a taskbar.
+/// an `ITaskbarList` send their calls there. `false` without a taskbar or while
+/// Explorer has not yet created its own task band (`MSTaskSwWClass`).
 pub fn claim(window: HWND) -> bool {
     let Some(tray) = tray() else {
         return false;
     };
+    if explorer_band(tray).is_none() {
+        return false;
+    }
     // SAFETY: A property on Explorer's window, holding a window handle.
     unsafe { SetPropW(tray, PROPERTY, Some(HANDLE(window.0))) }.is_ok()
 }

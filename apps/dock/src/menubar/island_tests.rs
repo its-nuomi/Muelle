@@ -149,6 +149,7 @@ fn each_bar_keeps_its_own_popup_clicks() {
         bar_top: 0,
         bar_bottom: 35,
         triggers: (700, 1200),
+        usage: (0, 0),
         panel: (650, 1250),
         panel_bottom: 400,
         speaker: (0, 0),
@@ -157,6 +158,7 @@ fn each_bar_keeps_its_own_popup_clicks() {
         bar_top: 0,
         bar_bottom: 28,
         triggers: (2650, 3050),
+        usage: (0, 0),
         panel: (2600, 3100),
         panel_bottom: 330,
         speaker: (3600, 3620),
@@ -907,13 +909,13 @@ fn native_popup_overflow_and_layout_changes_keep_input_in_sync() -> Result<()> {
         })
         .context("slider")?;
     bar.volume_drag = Some(span); // Never capture the user's mouse in a test.
-    bar.queue_volume(span, span.top);
+    bar.queue_volume(span, 0.0, span.end);
     look.scale = 1.5;
     bar.apply_look(&gfx, look.clone())?;
     assert!(
         bar.volume_drag.is_none() && bar.pending_volume.is_none() && bar.volume_target.is_none()
     );
-    assert!(bar.release_volume(Some(span.bottom))?); // Late up must not activate another button.
+    assert!(bar.release_volume(Some((0.0, span.start)))?); // Late up must not activate another button.
     let span = bar
         .island_hits
         .iter()
@@ -923,7 +925,7 @@ fn native_popup_overflow_and_layout_changes_keep_input_in_sync() -> Result<()> {
         })
         .context("new slider")?;
     bar.volume_drag = Some(span);
-    bar.queue_volume(span, span.bottom);
+    bar.queue_volume(span, 0.0, span.start);
     // Move the capsule by changing its anchor style, without changing the
     // monitor/DPI. A provider count can now leave the capsule in place.
     look.widgets.island_style = IslandStyle::Notch;
@@ -944,9 +946,10 @@ fn native_popup_overflow_and_layout_changes_keep_input_in_sync() -> Result<()> {
 #[test]
 fn vertical_volume_coordinates_increase_upwards_and_clamp_at_both_ends() {
     let span = VolumeTrack {
-        center_x: 200.0,
-        top: 100.0,
-        bottom: 300.0,
+        start: 300.0,
+        end: 100.0,
+        across: 200.0,
+        horizontal: false,
     };
     for (y, expected) in [
         (-100.0, 100),
@@ -958,9 +961,29 @@ fn vertical_volume_coordinates_increase_upwards_and_clamp_at_both_ends() {
         (f32::NAN, 0),
         (f32::INFINITY, 0),
     ] {
-        assert_eq!(volume_percent(span, y), expected);
+        assert_eq!(volume_percent(span, 0.0, y), expected);
     }
-    assert_eq!(volume_percent(VolumeTrack::default(), 1.0), 0);
+    assert_eq!(volume_percent(VolumeTrack::default(), 1.0, 1.0), 0);
+}
+
+#[test]
+fn horizontal_volume_reads_x_left_to_right_and_ignores_y() {
+    let span = VolumeTrack {
+        start: 100.0,
+        end: 300.0,
+        across: 40.0,
+        horizontal: true,
+    };
+    for (x, expected) in [
+        (0.0, 0),
+        (100.0, 0),
+        (150.0, 25),
+        (300.0, 100),
+        (900.0, 100),
+        (f32::NAN, 0),
+    ] {
+        assert_eq!(volume_percent(span, x, -500.0), expected);
+    }
 }
 
 #[test]
@@ -1129,6 +1152,30 @@ fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> R
                 }
                 assert!(bar.cover.is_some());
                 assert!(bar.progress_controls.is_some());
+                let transport: Vec<_> = bar
+                    .island_hits
+                    .iter()
+                    .filter_map(|hit| match hit.action {
+                        IslandAction::Media(control) => Some((control, hit.bounds)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    transport
+                        .iter()
+                        .map(|(control, _)| *control)
+                        .collect::<Vec<_>>(),
+                    [
+                        MediaControl::Shuffle,
+                        MediaControl::Previous,
+                        MediaControl::PlayPause,
+                        MediaControl::Next,
+                        MediaControl::Repeat,
+                    ]
+                );
+                for pair in transport.windows(2) {
+                    assert!(pair[0].1.2 < pair[1].1.0);
+                }
                 let capsule = bar
                     .volume_controls
                     .as_ref()
@@ -1196,12 +1243,10 @@ fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> R
     });
     look.track.as_mut().context("track")?.artwork = Some(image.clone());
     bar.build(&gfx, &look)?;
-    assert!(
-        bar.cover
-            .as_ref()
-            .and_then(|(source, _)| source.as_ref())
-            .is_some_and(|source| Arc::ptr_eq(source, &image))
-    );
+    assert!(bar.cover.as_ref().is_some_and(|(source, _)| match source {
+        CoverKey::Artwork(source) => Arc::ptr_eq(source, &image),
+        CoverKey::Gradient { .. } => false,
+    }));
     // Compare the old full redraw path with retained updates without ever
     // writing the real audio endpoint. Tree identity is the regression
     // assertion; timings are informational, not a flaky speed threshold.
@@ -1262,12 +1307,13 @@ fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> R
         started.elapsed()
     );
     let span = VolumeTrack {
-        center_x: 200.0,
-        top: 100.0,
-        bottom: 300.0,
+        start: 300.0,
+        end: 100.0,
+        across: 200.0,
+        horizontal: false,
     };
     bar.volume_drag = Some(span); // No SetCapture in a test.
-    bar.queue_volume(span, 260.0);
+    bar.queue_volume(span, 0.0, 260.0);
     bar.pointer_moved(&gfx, 999.0, 140.0)?;
     let player = bar.surface.Children()?.First()?.Current()?;
     bar.refresh_backdrops(&gfx)?;
@@ -1289,15 +1335,14 @@ fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> R
         Some(80)
     );
     let controls = bar.volume_controls.as_ref().context("vertical fill")?;
-    assert!((controls.fill.Size()?.Y - controls.height * 0.8).abs() < 0.01);
+    assert!((controls.fill.Size()?.Y - controls.length * 0.8).abs() < 0.01);
     assert!(
-        (controls.fill.Offset()?.Y + controls.fill.Size()?.Y - controls.height).abs() < 0.01,
+        (controls.fill.Offset()?.Y + controls.fill.Size()?.Y - controls.length).abs() < 0.01,
         "fill stays attached to the bottom"
     );
-    let label = controls.value.Size()?;
-    assert!(
-        (controls.value.Offset()?.X + label.X / 2.0 - controls.geometry.width / 2.0).abs() < 0.01
-    );
+    let value = controls.value.as_ref().context("capsule percentage")?;
+    let label = value.Size()?;
+    assert!((value.Offset()?.X + label.X / 2.0 - controls.geometry.width / 2.0).abs() < 0.01);
     // An endpoint acknowledgement must not drag the fill backwards while
     // a newer pointer target is still waiting for its coalesced write.
     bar.apply_volume_reading(
@@ -1316,11 +1361,11 @@ fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> R
         Some(80)
     );
     assert_eq!(bar.surface.Children()?.First()?.Current()?, root);
-    assert!(bar.release_volume(Some(300.0))?);
+    assert!(bar.release_volume(Some((0.0, 300.0)))?);
     assert!(bar.pending_volume.is_none() && bar.volume_drag.is_none());
     assert!(!bar.release_volume(None)?);
-    assert!(bar.release_volume(Some(200.0))?); // Late up after capture loss/timer.
-    assert!(!bar.release_volume(Some(200.0))?);
+    assert!(bar.release_volume(Some((0.0, 200.0)))?); // Late up after capture loss/timer.
+    assert!(!bar.release_volume(Some((0.0, 200.0)))?);
     bar.status.volume = None;
     look.status = bar.status;
     // Wallpaper/DWM changes renew only the host sample. Cached content and
@@ -1426,7 +1471,7 @@ fn opencode_only_measured_go_appears_in_both_island_styles() -> Result<()> {
                 assert!(providers.iter().all(|entry| entry.0 == Provider::OpenCode));
                 assert_eq!(
                     current.panel_content_height(),
-                    74.0 + ISLAND_ROW_HEIGHT + 26.0
+                    74.0 + ISLAND_ROW_HEIGHT + 14.0 + 40.0
                 );
                 assert!(bar.panel_span.width() > 0.0);
                 assert!(
@@ -2290,8 +2335,166 @@ fn native_the_icon_builds_in_every_look_and_opens_its_menu() -> Result<()> {
             .iter()
             .find(|(_, _, action)| *action == Action::SystemMenu)
             .context("the icon opens its menu")?;
-        assert!(*right >= icon_side(icon));
+        assert!(*right >= ICON_MARGIN + icon_side(icon));
         assert!(bar.system_menu_origin().is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn menu_bar_icon_spacing_clears_pressed_pill_before_app_name() {
+    const {
+        assert!(ICON_MARGIN > SIDE_MARGIN);
+        assert!(ICON_MARGIN > ICON_PRESSED_INSET);
+        assert!(CIRCLE_GAP > ICON_PRESSED_INSET);
+    }
+    for icon in [
+        MenuBarIcon::Ring,
+        MenuBarIcon::Windows,
+        MenuBarIcon::Macos,
+        MenuBarIcon::Custom,
+    ] {
+        let icon_left = ICON_MARGIN;
+        let icon_right = icon_left + icon_side(icon);
+        let pill_left = icon_left - ICON_PRESSED_INSET;
+        let pill_right = icon_right + ICON_PRESSED_INSET;
+        let app_name_left = icon_right + CIRCLE_GAP;
+        assert!(pill_left > 0.0, "pressed pill must stay inside the bar");
+        assert!(
+            app_name_left > pill_right,
+            "app name must sit clear of the icon's pressed highlight"
+        );
+    }
+}
+
+#[test]
+#[ignore = "Native compositor coverage; hidden test window, no audio writes"]
+fn native_card_player_has_every_control_and_opens_the_library_under_itself() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.audio = None; // This fixture can never change the user's audio.
+    bar.status.volume = Some(Volume {
+        level: 2,
+        muted: false,
+        percent: 40,
+    });
+    let mut look = bar.look.clone().context("initial look")?;
+    look.status = bar.status;
+    look.panel = Some(Island::Music);
+    look.track = Some(Track::test_fixture());
+    look.widgets.player_style = PlayerStyle::Card;
+    for style in [IslandStyle::Notch, IslandStyle::Bubble] {
+        look.widgets.island_style = style;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            look.scale = scale;
+            for library_open in [false, true] {
+                look.library_open = library_open;
+                bar.build(&gfx, &look)?;
+                let px = |value: f32| value * scale;
+                // Under the bar, with or without the gap of a separate popup.
+                let panel_top = px(HEIGHT);
+                let card_bottom = px(HEIGHT + PANEL_GAP + PLAYER_CARD_HEIGHT);
+                let hit = |wanted: fn(&IslandAction) -> bool| {
+                    bar.island_hits
+                        .iter()
+                        .filter(|hit| wanted(&hit.action))
+                        .map(|hit| hit.bounds)
+                        .collect::<Vec<_>>()
+                };
+                let media: Vec<_> = bar
+                    .island_hits
+                    .iter()
+                    .filter_map(|hit| match hit.action {
+                        IslandAction::Media(control) => Some(control),
+                        _ => None,
+                    })
+                    .collect();
+                for control in [
+                    MediaControl::Previous,
+                    MediaControl::PlayPause,
+                    MediaControl::Next,
+                    MediaControl::Shuffle,
+                    MediaControl::Repeat,
+                ] {
+                    assert!(media.contains(&control), "{control:?} at {scale}");
+                }
+                let library = hit(|action| matches!(action, IslandAction::ToggleLibrary));
+                let mute = hit(|action| matches!(action, IslandAction::Mute));
+                let volume = hit(|action| matches!(action, IslandAction::Volume(_)));
+                assert_eq!((library.len(), mute.len(), volume.len()), (1, 1, 1));
+                // Every control of the card stays on the card, and none overlap.
+                let mut controls: Vec<_> = bar
+                    .island_hits
+                    .iter()
+                    .filter(|hit| {
+                        matches!(
+                            hit.action,
+                            IslandAction::Media(_)
+                                | IslandAction::ToggleLibrary
+                                | IslandAction::Mute
+                                | IslandAction::Volume(_)
+                        )
+                    })
+                    .map(|hit| hit.bounds)
+                    .collect();
+                for &(left, top, right, bottom) in &controls {
+                    assert!(left >= bar.panel_span.left && right <= bar.panel_span.right);
+                    assert!(top >= panel_top - 0.5 && bottom <= card_bottom + 0.5);
+                }
+                controls.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (index, a) in controls.iter().enumerate() {
+                    for b in &controls[index + 1..] {
+                        let apart = a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1;
+                        assert!(apart, "{a:?} overlaps {b:?} at {scale}");
+                    }
+                }
+                // A right click on the player's part of the bar offers its
+                // menu; one on the open card does not.
+                let (left, top, right, bottom) = bar
+                    .island_hits
+                    .iter()
+                    .find(|hit| matches!(hit.action, IslandAction::Toggle(Island::Music)))
+                    .context("the player's part of the island")?
+                    .bounds;
+                let (section, anchor) = bar
+                    .island_section_at((left + right) / 2.0, (top + bottom) / 2.0)
+                    .context("the player's menu")?;
+                assert_eq!(section, IslandSection::Player);
+                assert!(anchor.y > bar.bounds.top);
+                let (left, top, right, bottom) = library[0];
+                assert!(
+                    bar.island_section_at((left + right) / 2.0, (top + bottom) / 2.0)
+                        .is_none()
+                );
+                let slider = bar.volume_controls.as_ref().context("card volume")?;
+                assert!(slider.horizontal && slider.value.is_none());
+                assert_eq!(slider.position_percent, Some(40));
+                // The drawer opens under the card; the card stays a card.
+                assert_eq!(
+                    look.panel_height(),
+                    PLAYER_CARD_HEIGHT + if library_open { LIBRARY_HEIGHT } else { 0.0 }
+                );
+                let search = hit(|action| matches!(action, IslandAction::FocusSearch));
+                assert_eq!(search.len(), usize::from(library_open));
+                for (_, top, _, bottom) in search {
+                    assert!(top >= px(HEIGHT + PLAYER_CARD_HEIGHT));
+                    assert!(bottom <= px(HEIGHT + PANEL_GAP + look.panel_height()) + 0.5);
+                }
+            }
+        }
     }
     Ok(())
 }

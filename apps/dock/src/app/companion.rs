@@ -98,7 +98,8 @@ impl App {
             && self.drag.is_none()
             && !self.drag_over
             && self.preview.is_none()
-            && self.group_view.is_none();
+            && self.group_view.is_none()
+            && self.folder_stack.is_none();
         let walkway = self.menubar.as_ref().and_then(|bar| {
             bar.walkway()
                 .map(|(rect, scale)| (rect, scale, bar.window()))

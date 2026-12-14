@@ -1,7 +1,7 @@
 {
-  "name": "Muelle",
+  "name": "Muelle — macOS Dock for Windows",
   "short_name": "Muelle",
-  "description": "A macOS-style dock for Windows 11.",
+  "description": "Free, open-source macOS dock for Windows 11 and 10, built in Rust.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

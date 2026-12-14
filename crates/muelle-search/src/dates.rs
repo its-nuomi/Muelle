@@ -41,11 +41,22 @@ pub fn describe_modified(
     strings: &Strings,
     days: &DayContext,
 ) -> Option<String> {
+    let date = when_modified(modified, strings, days)?;
     let path = Path::new(path);
     let folder = path.parent()?;
     let folder = folder
         .file_name()
         .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
+    Some(format!("{date}  \u{00B7}  {folder}"))
+}
+
+/// When the file changed, such as `Today, 9:32`. `None` if it cannot be read.
+pub fn when(path: &str, strings: &Strings) -> Option<String> {
+    let changed = std::fs::metadata(path).ok()?.modified().ok()?;
+    when_modified(changed, strings, &DayContext::now())
+}
+
+fn when_modified(modified: SystemTime, strings: &Strings, days: &DayContext) -> Option<String> {
     let when = local(modified)?;
     let key = (when.wYear, when.wMonth, when.wDay);
     let date = if days.today == Some(key) {
@@ -55,7 +66,7 @@ pub fn describe_modified(
     } else {
         short_date(&when)?
     };
-    Some(format!("{date}  \u{00B7}  {folder}"))
+    Some(date)
 }
 
 fn local(time: SystemTime) -> Option<SYSTEMTIME> {

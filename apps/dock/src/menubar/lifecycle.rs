@@ -149,6 +149,8 @@ impl MenuBar {
             dimmed: false,
             appbar: AppBar::register(hwnd, APPBAR_CALLBACK),
             app_name: String::new(),
+            window_source: 0,
+            window_color: None,
             look: None,
             zones: Vec::new(),
             visible: true,
@@ -168,6 +170,7 @@ impl MenuBar {
                 buttons: TaskbarButtons::default(),
                 privacy: Privacy::default(),
                 battery_percentage: false,
+                clock_seconds: false,
             },
             widgets,
             clock_target: None,
@@ -182,14 +185,35 @@ impl MenuBar {
                 .then(|| media::Watch::start(hwnd, MEDIA_CHANGED))
                 .flatten(),
             media_enabled,
+            local_music_enabled: false,
+            local_music_folder: None,
+            library_open: false,
+            library_search: muelle_search::textfield::TextField::default(),
+            library_typing: muelle_search::input::Typing::default(),
+            library_search_focused: false,
+            library_search_hit: None,
+            library_search_drag: false,
+            suppress_search_release: false,
+            last_search_click: None,
+            library_selected: None,
+            library_scroll: 0.0,
+            library_viewport: None,
+            library_drag: None,
+            suppress_library_release: false,
+            library_list_hit: None,
+            library_covers: (0, std::array::from_fn(|_| None)),
             music_bars: Vec::new(),
             music_meter: None,
             cover: None,
+            popup_cover: None,
             volume_drag: None,
             seek_gesture: None,
             suppress_seek_release: false,
             pending_volume: None,
             volume_target: None,
+            wheel_remainder: 0.0,
+            wheel_level: None,
+            touchpad_at: None,
             volume_controls: None,
             progress_controls: None,
             progress_timer: false,
@@ -203,6 +227,14 @@ impl MenuBar {
             panel_epoch: 0,
             visual_height: 0,
             triggers_span: Span::default(),
+            usage_span: Span::default(),
+            merged_clip: None,
+            previous_reveal: None,
+            opening: None,
+            notice: None,
+            notice_closing: false,
+            closed_island: Span::default(),
+            region: (0, 0),
             panel_span: Span::default(),
             walk_span: Span::default(),
             island_hits: Vec::new(),
@@ -211,10 +243,12 @@ impl MenuBar {
             bluetooth: primary
                 .then(|| bluetooth::Monitor::new(hwnd.0 as isize, BLUETOOTH_CHANGED).ok())
                 .flatten(),
-            volume_row_span: Span::default(),
+            icon_row_span: Span::default(),
             held: None,
             picture: None,
             icon_center: None,
+            network_name: None,
+            network_list: false,
             _network: primary
                 .then(|| NetworkWatch::new(hwnd.0 as isize, STATUS_CHANGED))
                 .flatten(),
@@ -250,6 +284,7 @@ impl MenuBar {
             mirror,
             mirrors: Vec::new(),
             active_display: None,
+            input_timer_active: false,
         };
         // A copy draws once the primary bar gives it something to draw.
         if primary {
@@ -284,6 +319,35 @@ impl MenuBar {
             return Ok(());
         }
         name.clone_into(&mut self.app_name);
+        self.refresh(gfx)
+    }
+
+    /// The window the bar's colour was last read from; 0 for none.
+    pub fn window_source(&self) -> isize {
+        self.window_source
+    }
+
+    /// The row of screen pixels just below the bar, where a maximized window
+    /// starts. `None` while a popup of the bar covers it.
+    pub fn tint_row(&self, screen: RECT, scale: f32) -> Option<i32> {
+        self.panel
+            .is_none()
+            .then(|| screen.top + Self::strip_height(scale) + 2)
+    }
+
+    /// Takes `color`, read from the window `source`; `None` returns the bar
+    /// to its theme.
+    pub fn set_window_color(
+        &mut self,
+        gfx: &Gfx,
+        source: isize,
+        color: Option<[u8; 3]>,
+    ) -> Result<()> {
+        self.window_source = source;
+        if self.window_color == color {
+            return Ok(());
+        }
+        self.window_color = color;
         self.refresh(gfx)
     }
 
@@ -374,6 +438,27 @@ impl MenuBar {
     /// Where the bar is on screen, shown or not.
     pub fn bounds(&self) -> RECT {
         self.bounds
+    }
+
+    /// Window handle of the bar covering `screen`, if currently visible.
+    #[must_use]
+    pub fn window_on(&self, screen: RECT) -> Option<HWND> {
+        let cx = (self.bounds.left + self.bounds.right) / 2;
+        let cy = (self.bounds.top + self.bounds.bottom) / 2;
+        if self.visible
+            && self.bounds.right > self.bounds.left
+            && self.bounds.bottom > self.bounds.top
+            && cx >= screen.left
+            && cx < screen.right
+            && cy >= screen.top
+            && cy < screen.bottom
+        {
+            return Some(self.hwnd);
+        }
+        self.mirrors.iter().find_map(|bar| {
+            (bar.visible && bar.mirror.as_ref().is_some_and(|m| m.display == screen))
+                .then_some(bar.hwnd)
+        })
     }
 
     /// The other displays that show a copy of the bar: copies for displays
@@ -482,11 +567,19 @@ impl MenuBar {
         let mut look = primary.clone();
         look.screen = monitor.screen;
         look.scale = monitor.scale;
+        // The window under the primary bar says nothing about this display.
+        look.tint = None;
+        look.light = crate::appearance::menu_bar().light;
         // Its own popup, if open there, and its own pressed button.
         look.panel = self.panel;
         look.held = self.held;
         look.picture = self.picture.as_ref().map(|(file, _)| file.clone());
         look.dim_app = active.is_some_and(|active| active != display);
+        // Only the primary bar shows the notices.
+        look.notice = None;
+        if look.panel == Some(Island::Notice) {
+            look.panel = None;
+        }
         mirror.source = Some(look.clone());
         // Whether there is a volume to slide, as on the primary bar.
         self.status = look.status;
@@ -601,7 +694,12 @@ impl MenuBar {
                 && point.x < self.bounds.right
                 && point.y >= self.bounds.top
                 && point.y < self.bounds.bottom;
-            if on_bar || self.panel.is_some() || self.volume_drag.is_some() {
+            if on_bar
+                || self.panel.is_some()
+                || self.volume_drag.is_some()
+                || self.library_drag.is_some()
+                || self.library_search_drag
+            {
                 // In use: it goes once the pointer leaves, as usual.
                 return self.place();
             }
@@ -646,7 +744,66 @@ impl MenuBar {
         self.media = enabled
             .then(|| media::Watch::start(self.hwnd, MEDIA_CHANGED))
             .flatten();
+        if let Some(media) = &self.media
+            && (self.local_music_enabled || self.local_music_folder.is_some())
+        {
+            media.set_local_music(self.local_music_enabled, self.local_music_folder.clone());
+        }
+        if !enabled {
+            self.library_open = false;
+            self.library_search.clear();
+            self.library_search_focused = false;
+        }
         self.refresh(gfx)
+    }
+
+    pub fn set_local_music(
+        &mut self,
+        gfx: &Gfx,
+        enabled: bool,
+        folder: Option<&str>,
+    ) -> Result<()> {
+        let folder = folder.map(str::to_owned);
+        if self.local_music_enabled == enabled && self.local_music_folder == folder {
+            return Ok(());
+        }
+        self.local_music_enabled = enabled;
+        self.local_music_folder = folder.clone();
+        if let Some(media) = &self.media {
+            media.set_local_music(enabled, folder);
+        }
+        self.refresh(gfx)
+    }
+
+    /// Pauses local audio cleanly before system sleep or session lock.
+    pub fn pause_local_music(&self) {
+        if let Some(media) = &self.media {
+            media.pause_local();
+        }
+    }
+
+    /// Flushes the current local track & playback position without pausing (`WM_QUERYENDSESSION`).
+    pub fn save_local_music(&self) {
+        if let Some(media) = &self.media {
+            media.save_local();
+        }
+    }
+
+    /// Releases the native `MediaPlayer` and saves final position on shutdown/logoff.
+    pub fn stop_local_music(&self) {
+        if let Some(media) = &self.media {
+            media.stop_local();
+        }
+    }
+
+    /// Re-scans an empty local library after waking from sleep (e.g. remounted drive).
+    pub fn resume_local_music(&self) {
+        if self.local_music_enabled
+            && let Some(media) = &self.media
+            && media.library().songs.is_empty()
+        {
+            media.refresh_library();
+        }
     }
 
     pub fn set_accessories_enabled(&mut self, gfx: &Gfx, enabled: bool) -> Result<()> {
@@ -703,7 +860,18 @@ impl MenuBar {
 
     /// The volume slider under the speaker icon (issue #55).
     pub(super) fn open_volume_panel(&mut self, gfx: &Gfx) -> Result<()> {
-        self.panel = Some(Island::Volume);
+        self.open_icon_panel(gfx, Island::Volume)
+    }
+
+    /// The network menu under the network icon.
+    pub(super) fn open_network_panel(&mut self, gfx: &Gfx) -> Result<()> {
+        self.network_name = muelle_shell::status::network_name();
+        self.network_list = false;
+        self.open_icon_panel(gfx, Island::Network)
+    }
+
+    pub(super) fn open_icon_panel(&mut self, gfx: &Gfx, island: Island) -> Result<()> {
+        self.panel = Some(island);
         let mut track = TRACKMOUSEEVENT {
             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
             dwFlags: TME_LEAVE,

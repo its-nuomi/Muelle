@@ -1,6 +1,6 @@
 // @ts-check
 import { defineConfig, fontProviders } from "astro/config";
-import sitemap from "@astrojs/sitemap";
+import sitemap, { ChangeFreqEnum } from "@astrojs/sitemap";
 import tailwindcss from "@tailwindcss/vite";
 import { readFileSync } from "node:fs";
 
@@ -12,10 +12,36 @@ const appVersion = manifest
 if (!appVersion) throw new Error("Missing stable workspace.package.version in Cargo.toml");
 
 export default defineConfig({
-  // Feeds the canonical URLs and the sitemap. Keep in sync with `site.url`.
+  // Feeds the canonical URLs and the sitemap. Keep in sync with `site.url` and Vercel (`trailingSlash: false`).
   site: "https://muelle.crafter.run",
+  trailingSlash: "never",
   // The 404 page must stay out: a sitemap lists canonical, indexable URLs only.
-  integrations: [sitemap({ filter: (page) => !page.endsWith("/404") })],
+  integrations: [
+    sitemap({
+      filter: (page) => !page.endsWith("/404"),
+      serialize(item) {
+        const path = new URL(item.url).pathname.replace(/\/$/, "") || "/";
+        item.lastmod = new Date().toISOString();
+        if (path === "/") {
+          item.changefreq = ChangeFreqEnum.WEEKLY;
+          item.priority = 1.0;
+        } else if (path === "/compare" || path === "/features") {
+          item.changefreq = ChangeFreqEnum.WEEKLY;
+          item.priority = 0.9;
+        } else if (path === "/changelog") {
+          item.changefreq = ChangeFreqEnum.DAILY;
+          item.priority = 0.8;
+        } else if (path === "/about") {
+          item.changefreq = ChangeFreqEnum.MONTHLY;
+          item.priority = 0.7;
+        } else {
+          item.changefreq = ChangeFreqEnum.MONTHLY;
+          item.priority = 0.5;
+        }
+        return item;
+      },
+    }),
+  ],
   vite: {
     plugins: [tailwindcss()],
     define: { "import.meta.env.PUBLIC_APP_VERSION": JSON.stringify(appVersion) },

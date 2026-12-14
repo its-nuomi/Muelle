@@ -71,6 +71,7 @@ impl App {
         };
         self.close_preview();
         self.close_group_view();
+        self.close_folder_stack();
         self.suspend_companion();
         self.on_mouse_leave()?;
         self.hovering = false;

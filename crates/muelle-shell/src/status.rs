@@ -89,6 +89,18 @@ pub fn network() -> Network {
     }
 }
 
+/// The name of the network the computer reaches the internet through: the
+/// Wi-Fi network's name, or the one Windows gives a wired network
+/// ("Network 2"), as its network list shows them.
+#[must_use]
+pub fn network_name() -> Option<String> {
+    NetworkInformation::GetInternetConnectionProfile()
+        .and_then(|profile| profile.ProfileName())
+        .ok()
+        .map(|name| name.to_string())
+        .filter(|name| !name.trim().is_empty())
+}
+
 /// Posts `message` to `window` whenever the network changes.
 pub struct NetworkWatch {
     token: i64,
@@ -546,6 +558,14 @@ fn battery_percentage_for(windows_11: bool, read: impl FnOnce() -> Option<u32>) 
     // Short-circuit the unsupported read. Reuse the existing battery snapshot
     // and cached OS detection; no extra power queries, watcher or timer.
     !windows_11 || read().is_some_and(|value| value != 0)
+}
+
+/// Whether the user has Windows show seconds in the taskbar clock
+/// (Settings → Time & language → Date & time; Taskbar behaviors on older
+/// Windows 11). The menu bar clock follows the same choice.
+#[must_use]
+pub fn clock_seconds_enabled() -> bool {
+    dword(ADVANCED, "ShowSecondsInSystemClock").is_some_and(|value| value != 0)
 }
 
 /// Reports changes to the user's taskbar preferences, including the battery

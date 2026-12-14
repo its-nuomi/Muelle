@@ -71,6 +71,8 @@
   ${If} $UpdateMode <> 1
   ${AndIf} ${FileExists} "$INSTDIR\muelle.exe"
     ExecWait '"$INSTDIR\muelle.exe" --autostart off'
+    ; Claude Code would keep calling the deleted file.
+    ExecWait '"$INSTDIR\muelle.exe" --remove-claude-hooks'
   ${EndIf}
 !macroend
 

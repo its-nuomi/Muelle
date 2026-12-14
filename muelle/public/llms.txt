@@ -1,37 +1,39 @@
 # Muelle
 
-> Muelle is a free, MIT-licensed dock for Windows 10 and 11 written in Rust. It hides the Windows taskbar and replaces it with a macOS-style dock: icons that grow under the cursor, minimized windows that fold into their app's icon with the Genie effect (or, optionally, wait as live thumbnails), drag and drop onto apps, and an optional menu bar AI usage island for Claude Code, Codex, GitHub Copilot, Cursor, OpenCode Go, Gemini CLI, and Antigravity. Gemini Pro and Flash quotas are shown separately when available. A small guardian process gives the taskbar back if the dock quits or crashes.
+> Muelle is a free, MIT-licensed macOS dock for Windows 11 and Windows 10 written in native Rust and Win32. It replaces the Windows taskbar with a translucent glass dock featuring hover magnification, Genie minimize animations, live minimized window previews, folder stacks, an optional macOS-style top menu bar with a Dynamic Island media player and AI usage tracker, and Spotlight-style search (`Alt+Space`). A lightweight guardian process restores the Windows taskbar automatically if the dock quits or stops.
 
-Muelle is not an Electron app: the dock is a native Win32 process that draws through the Windows composition engine. Measured on the author's PC: about 17 MB of private memory and no CPU while idle. The separate Settings window (Tauri 2 + WebView2) only runs while it is open.
+Muelle is not an Electron app: the dock renders natively through Direct2D and Windows DirectComposition. Measured at idle: about 3.1 MB of memory and 0% CPU, with no periodic background timers while idle. The separate Settings app (Tauri 2 + WebView2) only runs when open.
 
-## Pages
+For the complete single-file technical reference, comparison table, and FAQ, read [llms-full.txt](https://muelle.crafter.run/llms-full.txt).
 
-- [Home](https://muelle.crafter.run/): what Muelle is and how it looks.
-- [The Dock](https://muelle.crafter.run/#dock): the parts of the dock and what each one does.
-- [AI usage](https://muelle.crafter.run/#ai-usage): provider limits and Gemini Pro/Flash quota examples.
-- [Settings](https://muelle.crafter.run/#customize): an interactive replica of the Settings app.
-- [Reversible](https://muelle.crafter.run/#safety): how the Windows taskbar comes back.
-- [Download](https://muelle.crafter.run/#download): installer and build from source.
-- [Privacy policy](https://muelle.crafter.run/privacy): what Muelle sends over the network and what stays on the PC.
-- [Code signing policy](https://muelle.crafter.run/code-signing-policy): how releases are built and signed.
+## Key Pages
+
+- [Home](https://muelle.crafter.run/): overview, live interactive dock preview, Genie animation demo, FAQ, and installer download.
+- [Features](https://muelle.crafter.run/features): full breakdown of the Dock, top menu bar, Dynamic Island, Spotlight-style search, multi-monitor support, themes, and Rust architecture.
+- [Compare](https://muelle.crafter.run/compare): factual comparison of Muelle vs MyDockFinder, Winstep Nexus, RocketDock, and the default Windows 11 taskbar.
+- [Changelog](https://muelle.crafter.run/changelog): full version history built from public GitHub releases.
+- [About](https://muelle.crafter.run/about): maker profile (Cristian Olivera Chávez), Crafter Station, and open-source governance.
+- [Privacy policy](https://muelle.crafter.run/privacy): exact network connections, zero telemetry guarantee, and local data paths.
+- [Code signing policy](https://muelle.crafter.run/code-signing-policy): SignPath Foundation integration and build provenance.
 
 ## Download
 
-- [Muelle-Setup.exe](https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe): Windows 10 (1903+) or 11, 64-bit, per user, no administrator rights.
-- [All releases](https://github.com/crafter-station/Muelle/releases): version history and notes.
+- [Muelle-Setup.exe](https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe): ~2.4 MB per-user installer for 64-bit Windows 10 (1903+) and Windows 11. No administrator rights required.
+- Winget: `winget install CrafterStation.Muelle`
+- [All releases](https://github.com/crafter-station/Muelle/releases): version history, checksums, and release notes.
 
 ## Source
 
-- [Repository](https://github.com/crafter-station/Muelle): Rust workspace. The dock is `apps/dock`, the settings window is `apps/settings` (Tauri 2 + React).
+- [GitHub Repository](https://github.com/crafter-station/Muelle): Rust workspace (`apps/dock` native Win32/Direct2D dock, `apps/settings` Tauri 2 + React settings window).
 - [License](https://github.com/crafter-station/Muelle/blob/main/LICENSE): MIT.
-- [Issues](https://github.com/crafter-station/Muelle/issues): bug reports and feature requests.
+- [Issues](https://github.com/crafter-station/Muelle/issues): public bug tracker and feature requests.
 
-## Facts
+## Core Facts
 
-- Platform: Windows 10 (version 1903 or later) or Windows 11, single monitor. On Windows 10 the dock is solid instead of glass.
-- Idle: about 17 MB of private memory and 0% CPU on the author's PC; no periodic timers while idle.
-- Installer: about 2.4 MB, one step, no wizard and no admin rights.
-- AI usage island: shown only while a supported client is running; reuses sign-ins stored by Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Gemini CLI, or Antigravity. It reads available limits from Anthropic, OpenAI, GitHub, Cursor, OpenCode, or Google at most every five minutes while visible. Gemini Pro and Flash quotas are separate when available; Antigravity is queried locally. The feature can be turned off in Settings.
-- Network: Settings checks GitHub Releases for updates (can be turned off); AI usage requests go directly to the relevant provider. Muelle sends no telemetry.
-- Uninstall or quit: the Windows taskbar comes back, and uninstalling leaves Windows as it was.
-- Independent project, not affiliated with Apple, Microsoft, or the listed AI providers. The visual language is inspired by macOS; the icons and code are original.
+- Price & license: 100% free and open source under the MIT license (no paid tier, no ads, no Steam purchase required).
+- Platform: 64-bit Windows 10 (version 1903 or later) and Windows 11, including multi-monitor setups and automatic fullscreen hiding for games and videos.
+- Resource usage: ~3.1 MB idle RAM and 0% idle CPU; native Rust + DirectComposition renderer; ~2.4 MB per-user installer requiring 0 admin rights.
+- Built-in extras: optional top menu bar, Dynamic Island media player with audio visualizer, Spotlight-style launcher (`Alt+Space`), AI coding plan usage (Claude Code / Claude Desktop, Codex, OpenCode Go, Gemini CLI, Antigravity, Z.ai), folder stacks, weather & clock widgets, Liquid Glass and adaptive themes, and interactive dock mascots.
+- Safety & reversibility: hides the Windows taskbar without modifying system files or registry shell keys; quitting or uninstalling restores Windows immediately.
+- Privacy: zero telemetry, zero analytics, no user accounts. Optional features (GitHub update check, weather via Open-Meteo, AI quota queries) can be toggled off in Settings.
+- Independent project by Cristian Olivera Chávez at Crafter Station, not affiliated with Apple, Microsoft, or listed AI providers.

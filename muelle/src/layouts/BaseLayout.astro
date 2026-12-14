@@ -2,7 +2,13 @@
 import { Font } from "astro:assets";
 import IconSprite from "@/components/ui/IconSprite.astro";
 import { author, organization, site } from "@/data/site";
+import { getBuildDownloadCount } from "@/lib/downloads";
 import "@/styles/global.css";
+
+interface BreadcrumbItem {
+  name: string;
+  href: string;
+}
 
 interface Props {
   title: string;
@@ -11,13 +17,26 @@ interface Props {
   noindex?: boolean;
   /** The product schema describes the app, so only the home page carries it. */
   product?: boolean;
+  /** Optional breadcrumb trail emitted as `BreadcrumbList` JSON-LD. */
+  breadcrumbs?: BreadcrumbItem[];
   /** Extra JSON-LD nodes for this page, joined into the site graph. */
   schema?: Record<string, unknown>[];
 }
 
-const { title, description, noindex = false, product = true, schema: pageSchema = [] } = Astro.props;
-const canonical = new URL(Astro.url.pathname, Astro.site ?? site.url);
+const {
+  title,
+  description,
+  noindex = false,
+  product = true,
+  breadcrumbs = [],
+  schema: pageSchema = [],
+} = Astro.props;
+const normalizedPath =
+  Astro.url.pathname === "/" ? "/" : Astro.url.pathname.replace(/\/+$/, "");
+const canonical = new URL(normalizedPath, Astro.site ?? site.url);
 const ogImage = site.ogImage ? new URL(site.ogImage, site.url).href : null;
+const appLogo = new URL("/android-chrome-512x512.png", site.url).href;
+const buildDownloadCount = product ? await getBuildDownloadCount() : null;
 
 const home = new URL("/", site.url).href;
 
@@ -38,7 +57,14 @@ const publisher = {
   "@id": organization.id,
   name: organization.name,
   url: organization.url,
+  logo: {
+    "@type": "ImageObject",
+    url: appLogo,
+    width: 512,
+    height: 512,
+  },
   description: organization.description,
+  founder: { "@id": author.id },
   sameAs: [organization.github],
 };
 
@@ -46,28 +72,56 @@ const website = {
   "@type": "WebSite",
   "@id": `${home}#website`,
   name: site.name,
+  alternateName: ["Muelle Dock", "Muelle macOS Dock for Windows"],
+  description: site.description,
   url: home,
   inLanguage: "en",
   author: { "@id": author.id },
   publisher: { "@id": organization.id },
 };
 
-// Lets Google show the product as an app result: name, price, platform, source.
+const breadcrumbList =
+  breadcrumbs.length > 0
+    ? {
+        "@type": "BreadcrumbList",
+        "@id": `${canonical.href}#breadcrumb`,
+        itemListElement: breadcrumbs.map((crumb, index) => ({
+          "@type": "ListItem",
+          position: index + 1,
+          name: crumb.name,
+          item: new URL(crumb.href, site.url).href,
+        })),
+      }
+    : null;
+
+// Lets search engines and AI assistants extract verified app metadata: price, platform, version, features.
 const app = !product
   ? null
   : {
       "@type": "SoftwareApplication",
       "@id": `${home}#app`,
       name: site.name,
+      alternateName: ["Muelle Dock", "Muelle macOS Dock for Windows"],
       applicationCategory: "UtilitiesApplication",
       applicationSubCategory: "Desktop enhancement",
       operatingSystem: "Windows 10, Windows 11",
+      softwareVersion: site.version,
+      fileSize: "2.4MB",
       softwareRequirements: "Windows 10 version 1903 or later, or Windows 11; 64-bit",
       description: site.description,
+      keywords: site.keywords.join(", "),
       url: home,
       downloadUrl: site.download,
+      installUrl: site.download,
+      releaseNotes: new URL("/changelog", site.url).href,
+      softwareHelp: {
+        "@type": "CreativeWork",
+        url: new URL("/features", site.url).href,
+      },
       license: `${site.repository}/blob/main/LICENSE`,
       codeRepository: site.repository,
+      sameAs: [site.repository],
+      image: appLogo,
       isPartOf: { "@id": `${home}#website` },
       author: { "@id": author.id },
       publisher: { "@id": organization.id },
@@ -75,17 +129,30 @@ const app = !product
       inLanguage: "en",
       isAccessibleForFree: true,
       featureList: [
-        "Icons that grow under the cursor",
-        "Minimized windows as live thumbnails",
-        "Drag files onto apps",
-        "Optional top menu bar",
-        "Restores the Windows taskbar when the dock stops",
-        "AI plan usage for Claude Code, Codex, OpenCode Go, Gemini CLI and Antigravity",
-        "Gemini Pro and Flash quota windows when available",
-        "Event-driven mascot reactions to AI limits and power events",
-        "Genie minimize effect",
+        "Native Rust and Win32 dock using ~3.1 MB RAM and 0% CPU when idle",
+        "Smooth hover magnification with customizable icon size, spacing and themes including Liquid Glass",
+        "Genie minimize and restore animation plus optional live minimized window thumbnails",
+        "Optional macOS-style top menu bar with Dynamic Island media controls and audio visualizer",
+        "Spotlight-style quick launcher and file search via Alt+Space",
+        "Multi-monitor support with intelligent auto-hide and automatic fullscreen hiding",
+        "Folder stacks, drag-and-drop onto apps, Downloads and Recycle Bin",
+        "AI plan usage indicator for Claude Code, Claude Desktop, Codex, OpenCode Go, Gemini CLI, Antigravity and Z.ai",
+        "Reversible guardian process that automatically restores the Windows taskbar on quit or crash",
+        "Zero telemetry, MIT open source, per-user installer requiring no administrator rights",
       ],
-      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      offers: {
+        "@type": "Offer",
+        price: "0",
+        priceCurrency: "USD",
+        availability: "https://schema.org/InStock",
+      },
+      ...(buildDownloadCount !== null && {
+        interactionStatistic: {
+          "@type": "InteractionCounter",
+          interactionType: "https://schema.org/DownloadAction",
+          userInteractionCount: buildDownloadCount,
+        },
+      }),
       ...(ogImage && { screenshot: ogImage }),
     };
 
@@ -93,7 +160,14 @@ const schema = noindex
   ? null
   : {
       "@context": "https://schema.org",
-      "@graph": [website, person, publisher, ...(app ? [app] : []), ...pageSchema],
+      "@graph": [
+        website,
+        person,
+        publisher,
+        ...(app ? [app] : []),
+        ...(breadcrumbList ? [breadcrumbList] : []),
+        ...pageSchema,
+      ],
     };
 ---
 
@@ -111,9 +185,11 @@ const schema = noindex
       name="robots"
       content={noindex
         ? "noindex, follow"
-        : "index, follow, max-image-preview:large, max-snippet:-1"}
+        : "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"}
     />
     {!noindex && <link rel="canonical" href={canonical} />}
+    <link rel="author" href="/about" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs.txt summary for AI assistants" />
 
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content={site.name} />

@@ -6,7 +6,7 @@ use muelle_config::Language;
 use muelle_shell::{
     launcher,
     status::{self, AudioWatch, Network, Volume},
-    system,
+    system, wifi,
 };
 use std::time::{Duration, Instant};
 use windows::Win32::{
@@ -28,9 +28,10 @@ use crate::{
 };
 
 use super::{
-    Action, CLOCK_TIMER, HEIGHT, INPUT_EVERY_MS, INPUT_TIMER, Island, IslandAction, Look,
-    MONITOR_EVERY_MS, MONITOR_FIRST_MS, MONITOR_TIMER, MenuBar, NETWORK_TIMER, OFFLINE_GRACE,
-    Status, TRACK_GAP, TRACK_GAP_TIMER, accessory_readings,
+    Action, CLOCK_TIMER, HEIGHT, Hint, INPUT_EVERY_MS, INPUT_TIMER, Island, IslandAction,
+    IslandSection, Look, MONITOR_EVERY_MS, MONITOR_FIRST_MS, MONITOR_TIMER, MenuBar, NETWORK_TIMER,
+    OFFLINE_GRACE, SECONDS_TIMER, Status, TRACK_GAP, TRACK_GAP_TIMER, WIFI_CHANGED,
+    accessory_readings,
     controls::same_volume_indicator,
     island::{available_panel, toggle_panel, usage_moment},
 };
@@ -52,6 +53,8 @@ impl MenuBar {
         self.status.buttons = status::taskbar_buttons();
         self.status.battery_percentage = status::battery_percentage_enabled();
         self.status.privacy = status::privacy();
+        self.status.clock_seconds = status::clock_seconds_enabled();
+        self.schedule_next_second();
         let Some(mut look) = self.look.clone() else {
             return self.refresh(gfx);
         };
@@ -109,7 +112,9 @@ impl MenuBar {
 
     pub(super) fn apply_volume_reading(&mut self, gfx: &Gfx, volume: Option<Volume>) -> Result<()> {
         self.status.volume = volume;
-        if let Some(look) = &self.look
+        // The volume's hint shows the figure, so it redraws with each change.
+        if self.panel != Some(Island::Hint(Hint::Volume))
+            && let Some(look) = &self.look
             && same_volume_indicator(look.status.volume, volume)
         {
             if let Some(volume) = volume
@@ -140,6 +145,17 @@ impl MenuBar {
         self.apply_look(gfx, look)
     }
 
+    /// What the Wi-Fi list shows changed: redraws the bars showing it.
+    pub fn wifi_changed(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.network_list {
+            self.refresh(gfx)?;
+        }
+        for mirror in &mut self.mirrors {
+            mirror.wifi_changed(gfx)?;
+        }
+        Ok(())
+    }
+
     pub fn bluetooth_changed(&mut self, gfx: &Gfx) -> Result<()> {
         let on = self
             .bluetooth
@@ -167,6 +183,7 @@ impl MenuBar {
             buttons: status::taskbar_buttons(),
             privacy: status::privacy(),
             battery_percentage: status::battery_percentage_enabled(),
+            clock_seconds: status::clock_seconds_enabled(),
         };
     }
 
@@ -184,6 +201,40 @@ impl MenuBar {
                 None,
             );
         }
+        self.schedule_next_second();
+    }
+
+    /// While the clock shows seconds, one wake-up per second, aligned to the
+    /// second. It only redraws the clock: the minute tick reads the rest.
+    pub(super) fn schedule_next_second(&self) {
+        // SAFETY: Read-only query, then a timer on our own window (setting an
+        // existing timer id replaces it; killing a missing one is harmless).
+        unsafe {
+            if self.status.clock_seconds {
+                let now: SYSTEMTIME = GetLocalTime();
+                SetTimer(
+                    Some(self.hwnd),
+                    SECONDS_TIMER,
+                    1_000 - u32::from(now.wMilliseconds).min(990) + 10,
+                    None,
+                );
+            } else {
+                let _ = KillTimer(Some(self.hwnd), SECONDS_TIMER);
+            }
+        }
+    }
+
+    /// Redraws the clock with the new second.
+    pub fn seconds_tick(&mut self, gfx: &Gfx) -> Result<()> {
+        self.schedule_next_second();
+        if !self.status.clock_seconds {
+            return Ok(());
+        }
+        let Some(mut look) = self.look.clone() else {
+            return self.refresh(gfx);
+        };
+        look.clock = super::clock::text(look.widgets.clock_format, true);
+        self.apply_look(gfx, look)
     }
 
     pub fn tray_changed(&mut self, gfx: &Gfx, registry: bool) -> Result<()> {
@@ -237,8 +288,25 @@ impl MenuBar {
             .map(|hit| hit.action)
         {
             match action {
+                IslandAction::Notice(button) => return self.press_notice(gfx, button),
+                IslandAction::Toggle(_) if self.holds_notice() => return Ok(()),
                 IslandAction::Toggle(island) => {
                     self.panel = toggle_panel(self.panel, island);
+                    if self.panel == Some(Island::Music)
+                        && self.local_music_enabled
+                        && self
+                            .look
+                            .as_ref()
+                            .and_then(|look| look.track.as_ref())
+                            .is_some_and(|track| {
+                                track.player == media::LOCAL_PLAYER_ID
+                                    && !track.playing
+                                    && track.timeline.is_none()
+                            })
+                    {
+                        self.library_open = true;
+                        self.library_scroll = 0.0;
+                    }
                     if self.panel.is_some() {
                         let mut track = TRACKMOUSEEVENT {
                             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -256,6 +324,7 @@ impl MenuBar {
                     }
                 }
                 IslandAction::Media(control) => {
+                    self.library_search_focused = false;
                     if matches!(control, MediaControl::Previous | MediaControl::Next) {
                         self.cancel_progress();
                     }
@@ -268,6 +337,7 @@ impl MenuBar {
                 }
                 IslandAction::Player(id) => {
                     self.cancel_progress();
+                    self.library_search_focused = false;
                     if let Some(media) = &self.media {
                         media.select(id);
                     }
@@ -280,22 +350,110 @@ impl MenuBar {
                     }
                     return self.audio_changed(gfx);
                 }
+                IslandAction::NetworkList => {
+                    self.network_list = true;
+                    wifi::refresh(self.hwnd.0 as isize, WIFI_CHANGED);
+                }
+                IslandAction::NetworkBack => self.network_list = false,
+                IslandAction::WifiPower => {
+                    wifi::set_power(wifi::snapshot().power != wifi::Power::On);
+                }
+                IslandAction::WifiRefresh => {
+                    wifi::refresh(self.hwnd.0 as isize, WIFI_CHANGED);
+                }
+                IslandAction::WifiDisconnect => wifi::disconnect(),
+                IslandAction::WifiConnect(index) => {
+                    let network = self
+                        .look
+                        .as_ref()
+                        .and_then(|look| look.wifi.as_ref())
+                        .and_then(|wifi| wifi.networks.get(index).cloned());
+                    // A new secured network needs its password, which only
+                    // Windows' own list takes.
+                    if let Some(network) = network
+                        && !wifi::connect(&network)
+                    {
+                        self.dismiss_island(gfx)?;
+                        launcher::open_network_list();
+                        return Ok(());
+                    }
+                }
+                IslandAction::NetworkSettings
+                | IslandAction::WifiSettings
+                | IslandAction::LocationSettings => {
+                    self.dismiss_island(gfx)?;
+                    match action {
+                        IslandAction::WifiSettings => launcher::open_wifi_settings(),
+                        IslandAction::LocationSettings => launcher::open_location_settings(),
+                        _ => launcher::open_network_settings(),
+                    }
+                    return Ok(());
+                }
                 IslandAction::ScrollUsage(direction) => {
                     self.scroll_usage(f32::from(direction) * 72.0)?;
                     return Ok(());
                 }
+                IslandAction::ToggleLibrary => {
+                    self.library_open = !self.library_open;
+                    self.library_search_focused = false;
+                    self.library_selected = None;
+                    self.library_scroll = 0.0;
+                    if self.library_open
+                        && let Some(media) = &self.media
+                    {
+                        media.ensure_library();
+                    }
+                }
+                IslandAction::FocusSearch => {
+                    self.library_search_focused = true;
+                }
+                IslandAction::ClearSearch => {
+                    self.library_search.clear();
+                    self.library_selected = None;
+                    self.library_scroll = 0.0;
+                    self.library_search_focused = true;
+                }
+                IslandAction::RefreshLibrary => {
+                    if let Some(media) = &self.media {
+                        media.refresh_library();
+                    }
+                    return Ok(());
+                }
             }
             self.refresh(gfx)?;
-            if matches!(action, IslandAction::Toggle(Island::Music)) && self.mirror.is_none() {
+            if matches!(
+                action,
+                IslandAction::Toggle(Island::Music)
+                    | IslandAction::ToggleLibrary
+                    | IslandAction::FocusSearch
+                    | IslandAction::ClearSearch
+            ) && self.mirror.is_none()
+            {
                 self.focus_music();
             }
             return Ok(());
         }
+        if let Some(list) = &self.library_list_hit {
+            let (left, top, right, bottom) = list.bounds;
+            if x >= left && x < right && y >= top && y < bottom {
+                let scale = self.look.as_ref().map_or(1.0, |look| look.scale);
+                let index = ((y - top + self.library_scroll * scale) / list.row_stride) as usize;
+                if let Some(&id) = list.song_ids.get(index) {
+                    self.cancel_progress();
+                    self.library_search_focused = false;
+                    if let Some(media) = &self.media {
+                        media.play_local(id);
+                    }
+                    return Ok(());
+                }
+            }
+        }
         if y >= (self.bounds.bottom - self.bounds.top) as f32 {
             return Ok(());
         }
-        // A second click on the speaker closes its slider, as macOS does.
-        let volume_was_open = self.panel == Some(Island::Volume);
+        // A second click on the speaker or the network icon closes its
+        // panel, as macOS does.
+        let icon_panel_was_open = self.panel.filter(|panel| panel.hangs_from_icon());
         self.dismiss_island(gfx)?;
         let hit = self
             .zones
@@ -328,19 +486,23 @@ impl MenuBar {
                 // A target that no longer opens (an uninstalled app) falls
                 // back to what the clock always opened.
                 Some(target) if launcher::open_from(target, origin).is_ok() => {}
-                _ => launcher::open_notifications_from(origin),
+                _ => launcher::open_calendar_from(origin),
             },
             Some(Action::Power) => {
                 let _ = launcher::open_from("ms-settings:powersleep", origin);
             }
-            Some(Action::Network) => launcher::open_network_list_from(origin),
+            Some(Action::Network) => {
+                if icon_panel_was_open != Some(Island::Network) {
+                    self.open_network_panel(gfx)?;
+                }
+            }
             // Without an output device there is nothing to slide: Windows'
             // own sound page says why.
             Some(Action::Sound) if self.status.volume.is_none() => {
                 launcher::open_sound_from(origin)
             }
             Some(Action::Sound) => {
-                if !volume_was_open {
+                if icon_panel_was_open != Some(Island::Volume) {
                     self.open_volume_panel(gfx)?;
                 }
             }
@@ -453,11 +615,46 @@ impl MenuBar {
             })
     }
 
+    /// The part of the island under a right click at `x`, `y` on the bar, and
+    /// where its menu hangs: centred under that part, below the bar.
+    pub fn island_section_at(&self, x: f32, y: f32) -> Option<(IslandSection, POINT)> {
+        if y < 0.0 || y >= HEIGHT * self.look.as_ref().map_or(1.0, |look| look.scale) {
+            return None;
+        }
+        self.island_hits.iter().find_map(|hit| {
+            let section = match hit.action {
+                IslandAction::Toggle(Island::Music) => IslandSection::Player,
+                IslandAction::Toggle(Island::Usage) => IslandSection::Usage,
+                _ => return None,
+            };
+            let (left, _, right, _) = hit.bounds;
+            hit.at(x, y).then(|| {
+                (
+                    section,
+                    POINT {
+                        x: self.bounds.left + ((left + right) * 0.5) as i32,
+                        y: self.bounds.bottom + 6,
+                    },
+                )
+            })
+        })
+    }
+
     /// Renew the host sample without rebuilding an open island or its controls.
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
         gfx.refresh_window_backdrops(self.hwnd, &self.surface)?;
         for mirror in &self.mirrors {
             mirror.refresh_backdrops(gfx)?;
+        }
+        Ok(())
+    }
+
+    /// Stronger recovery for theme/power/boot changes: toggles the DWM host
+    /// backdrop flag on Windows 11 before rebinding host backdrop brushes.
+    pub fn reset_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        gfx.reset_window_backdrops(self.hwnd, &self.surface)?;
+        for mirror in &self.mirrors {
+            mirror.reset_backdrops(gfx)?;
         }
         Ok(())
     }
@@ -503,7 +700,9 @@ impl MenuBar {
         }
         let appearance = appearance::menu_bar();
         let input = system::input_language();
-        self.sync_input_timer(input.is_some());
+        let tint = self.window_color.filter(|_| self.widgets.window_tint);
+        let shown = self.visible && (!self.auto_hide || self.revealed);
+        self.sync_input_timer(shown, input.is_some());
         let look = Look {
             tray: self
                 .tray
@@ -517,14 +716,15 @@ impl MenuBar {
             screen: monitor.screen,
             scale: monitor.scale,
             material: appearance.material,
-            light: appearance.light,
+            light: tint.map_or(appearance.light, muelle_shell::sample::is_light),
             glass: appearance.glass,
+            tint,
             app_name: self.app_name.clone(),
             dim_app: !self.mirrors.is_empty()
                 && self
                     .active_display
                     .is_some_and(|display| display != monitor.screen),
-            clock: super::clock::text(),
+            clock: super::clock::text(self.widgets.clock_format, self.status.clock_seconds),
             input,
             battery: system::battery(),
             status: self.status,
@@ -536,10 +736,20 @@ impl MenuBar {
             usage_enabled: self.usage.is_some() && active_providers.any(),
             active_providers,
             panel: self.panel,
+            notice: self.notice.clone(),
             usage_refreshing: self.usage.as_ref().is_some_and(UsageMonitor::is_refreshing),
             track,
+            library: self
+                .media
+                .as_ref()
+                .map_or_else(media::LibrarySnapshot::default, media::Watch::library),
+            library_open: self.library_open,
+            library_search: self.library_search.clone(),
+            library_search_focused: self.library_search_focused,
+            library_selected: self.library_selected,
             held: self.held,
             picture: self.picture.as_ref().map(|(file, _)| file.clone()),
+            wifi: None,
         };
         self.apply_look(gfx, look)
     }
@@ -571,13 +781,16 @@ impl MenuBar {
         }
     }
 
-    fn sync_input_timer(&self, wanted: bool) {
-        // SetTimer resets the deadline of an existing timer. Other status
-        // refreshes must not postpone the input check.
-        if wanted == self.look.as_ref().is_some_and(|look| look.input.is_some()) {
+    /// Polls the foreground input layout/IME mode only on the primary visible
+    /// bar when a language indicator is shown (2+ layouts or an IME).
+    pub(super) fn sync_input_timer(&mut self, shown: bool, has_indicator: bool) {
+        let wanted = should_poll_input(shown, self.mirror.is_some(), has_indicator);
+        if wanted == self.input_timer_active {
             return;
         }
-        // SAFETY: Timer owned by this window.
+        self.input_timer_active = wanted;
+        // SAFETY: A timer on our own window; toggling only on state change avoids
+        // resetting the timer phase during unrelated refreshes.
         unsafe {
             if wanted {
                 SetTimer(Some(self.hwnd), INPUT_TIMER, INPUT_EVERY_MS, None);
@@ -587,7 +800,7 @@ impl MenuBar {
         }
     }
 
-    /// Redraws when the foreground layout or IME mode changes.
+    /// Redraws when the foreground keyboard layout or IME mode changed.
     pub fn input_tick(&mut self, gfx: &Gfx) -> Result<()> {
         let Some(look) = &self.look else {
             return self.refresh(gfx);
@@ -597,7 +810,8 @@ impl MenuBar {
             return Ok(());
         }
         let mut look = look.clone();
-        self.sync_input_timer(input.is_some());
+        let shown = self.visible && (!self.auto_hide || self.revealed);
+        self.sync_input_timer(shown, input.is_some());
         look.input = input;
         self.apply_look(gfx, look)
     }
@@ -658,14 +872,20 @@ impl MenuBar {
             return self.refresh(gfx);
         };
         let track = self.current_track();
-        let timeline_only = look
-            .track
+        let library = self
+            .media
             .as_ref()
-            .zip(track.as_ref())
-            .is_some_and(|(old, new)| {
-                old.same_content(new) && old.timeline.is_some() == new.timeline.is_some()
-            });
+            .map_or_else(media::LibrarySnapshot::default, media::Watch::library);
+        let timeline_only = look.library == library
+            && look
+                .track
+                .as_ref()
+                .zip(track.as_ref())
+                .is_some_and(|(old, new)| {
+                    old.same_content(new) && old.timeline.is_some() == new.timeline.is_some()
+                });
         look.track = track;
+        look.library = library;
         if timeline_only {
             self.look = Some(look);
             return self.progress_tick(gfx);
@@ -722,9 +942,32 @@ impl MenuBar {
             look.usage_enabled,
             look.status.volume.is_some(),
         );
+        // The notice takes the popup's place while it is up.
+        if self.notice.is_some() && self.mirror.is_none() {
+            self.panel = Some(Island::Notice);
+        }
+        look.notice = self.notice.clone();
         look.panel = self.panel;
+        if self.panel != Some(Island::Network) {
+            self.network_list = false;
+        }
+        look.wifi = self.network_list.then(muelle_shell::wifi::snapshot);
         if look.panel != Some(Island::Usage) {
             self.usage_scroll = 0.0;
+        }
+        if look.panel != Some(Island::Music) {
+            self.release_library_scroll(gfx, None)?;
+            self.release_library_search(gfx, None)?;
+            self.library_open = false;
+            self.library_search.clear();
+            self.library_search_focused = false;
+            self.library_selected = None;
+            self.library_scroll = 0.0;
+            self.library_covers = (0, std::array::from_fn(|_| None));
+            look.library_open = false;
+            look.library_search.clear();
+            look.library_search_focused = false;
+            look.library_selected = None;
         }
         let moved = self
             .look
@@ -732,6 +975,8 @@ impl MenuBar {
             .is_some_and(|old| old.screen != look.screen || old.scale != look.scale);
         if !matches!(look.panel, Some(Island::Music | Island::Volume)) || moved {
             self.release_volume(None)?;
+            self.release_library_scroll(gfx, None)?;
+            self.release_library_search(gfx, None)?;
         }
         if look.panel != Some(Island::Music)
             || moved
@@ -900,4 +1145,24 @@ pub(super) fn track_gap_left(gone_for: Duration) -> Option<Duration> {
     TRACK_GAP
         .checked_sub(gone_for)
         .filter(|left| !left.is_zero())
+}
+
+fn should_poll_input(shown: bool, is_mirror: bool, has_indicator: bool) -> bool {
+    shown && !is_mirror && has_indicator
+}
+
+#[cfg(test)]
+mod input_timer_tests {
+    use super::should_poll_input;
+
+    #[test]
+    fn polls_only_on_visible_primary_bar_when_language_indicator_is_shown() {
+        // Multi-layout non-IME ("EN", "RU") and IME ("JA:あ") both have an indicator (issue #191).
+        assert!(should_poll_input(true, false, true));
+        // Single non-IME layout has no indicator: zero idle wakeups.
+        assert!(!should_poll_input(true, false, false));
+        // Hidden / auto-hidden / fullscreen bar and secondary-display mirrors do not poll.
+        assert!(!should_poll_input(false, false, true));
+        assert!(!should_poll_input(true, true, true));
+    }
 }

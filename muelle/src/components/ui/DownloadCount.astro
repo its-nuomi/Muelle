@@ -1,0 +1,45 @@
+---
+import {
+  formatDownloadCount,
+  getBuildDownloadCount,
+  type DownloadFormat,
+} from "@/lib/downloads";
+
+interface Props {
+  /** `pill` fits inside primary CTA buttons; `inline` fits inside text or metadata strips. */
+  variant?: "pill" | "inline";
+  format?: DownloadFormat;
+  /** Optional text appended after the formatted number (e.g. " downloads"). */
+  suffix?: string;
+  class?: string;
+}
+
+const {
+  variant = "pill",
+  format = "compact",
+  suffix = "",
+  class: className,
+} = Astro.props;
+
+const seed = await getBuildDownloadCount();
+const initialText = seed !== null ? `${formatDownloadCount(seed, format)}${suffix}` : "";
+const fullLabel =
+  seed !== null
+    ? `${formatDownloadCount(seed, "full")} Windows installer downloads`
+    : "Total Windows installer downloads";
+---
+
+<span
+  data-installer-download-count
+  data-download-format={format}
+  data-download-suffix={suffix || undefined}
+  data-seed={seed ?? undefined}
+  title={fullLabel}
+  aria-label={fullLabel}
+  hidden={seed === null}
+  class:list={[
+    variant === "pill" &&
+      "rounded-full bg-ink/12 px-2 py-0.5 font-mono text-[11px] leading-none font-semibold tabular-nums",
+    variant === "inline" && "tabular-nums",
+    className,
+  ]}>{initialText}</span>

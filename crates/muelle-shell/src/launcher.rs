@@ -21,8 +21,8 @@ use windows::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
                 INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-                SendInput, VIRTUAL_KEY, VK_A, VK_B, VK_D, VK_ESCAPE, VK_LCONTROL, VK_LWIN, VK_N,
-                VK_S, VK_SPACE, VK_TAB, VK_V, VK_W,
+                SendInput, VIRTUAL_KEY, VK_A, VK_B, VK_D, VK_ESCAPE, VK_LCONTROL, VK_LMENU,
+                VK_LWIN, VK_N, VK_S, VK_SPACE, VK_TAB, VK_V, VK_W,
             },
             Shell::{
                 Common::ITEMIDLIST, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
@@ -141,15 +141,15 @@ fn shell_execute_from(
     unsafe {
         let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
     }
-    let file = HSTRING::from(
-        profile
-            .as_ref()
-            .map_or(id, |profile| profile.executable.as_str()),
-    );
+    let target = profile
+        .as_ref()
+        .map_or(id, |profile| profile.executable.as_str());
+    let file = HSTRING::from(target);
     let arguments = profile_arguments
         .as_deref()
         .or(arguments)
         .map(HSTRING::from);
+    let directory = start_folder(target);
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         hwnd: owner,
@@ -162,6 +162,9 @@ fn shell_execute_from(
         lpParameters: arguments
             .as_ref()
             .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
+        lpDirectory: directory
+            .as_ref()
+            .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
@@ -170,6 +173,21 @@ fn shell_execute_from(
         id: id.to_owned(),
         code: error.code().0 as isize,
     })
+}
+
+/// The folder a program starts in when Muelle opens it: its own, as the
+/// "Start in" of the shortcuts the Windows taskbar opens. Without it, the
+/// program inherits Muelle's working folder, which can be Muelle's install
+/// folder, and some programs look for their files relative to where they
+/// start. `None` for anything but a program (`.exe`) in an existing folder:
+/// folders, documents, shortcuts and Store apps choose their own.
+#[must_use]
+pub fn start_folder(program: &str) -> Option<HSTRING> {
+    if !crate::tracker::is_program(program) {
+        return None;
+    }
+    let folder = std::path::Path::new(program).parent()?;
+    (folder.is_absolute() && folder.is_dir()).then(|| HSTRING::from(folder.as_os_str()))
 }
 
 /// Opens `files` with the executable `app`.
@@ -302,6 +320,11 @@ pub fn open_notifications_from(origin: Origin) {
     open_notifications();
 }
 
+pub fn open_calendar_from(origin: Origin) {
+    panels::arm(origin);
+    open_calendar();
+}
+
 pub fn open_network_list_from(origin: Origin) {
     panels::arm(origin);
     if open_from("ms-availablenetworks:", origin).is_err() {
@@ -325,6 +348,17 @@ pub fn open_notifications() {
         tap(&[VK_LWIN, VK_N]);
     } else {
         tap(&[VK_LWIN, VK_A]);
+    }
+}
+
+/// Opens the calendar, as the taskbar's clock does. Windows 11 keeps it in
+/// the notification center (Win+N); Windows 10 has a calendar flyout of its
+/// own, Win+Alt+D, apart from the Action Center's notifications (#198).
+pub fn open_calendar() {
+    if crate::system::is_windows_11() {
+        open_notifications();
+    } else {
+        tap(&[VK_LWIN, VK_LMENU, VK_D]);
     }
 }
 
@@ -372,6 +406,22 @@ pub fn open_network_list() {
     if open("ms-availablenetworks:").is_err() {
         open_quick_settings();
     }
+}
+
+/// Windows' Network & internet settings.
+pub fn open_network_settings() {
+    let _ = open("ms-settings:network");
+}
+
+/// Windows' Wi-Fi settings.
+pub fn open_wifi_settings() {
+    let _ = open("ms-settings:network-wifi");
+}
+
+/// Windows' location settings, where desktop apps are let list Wi-Fi
+/// networks.
+pub fn open_location_settings() {
+    let _ = open("ms-settings:privacy-location");
 }
 
 /// Shows the desktop, or brings the windows back: what the taskbar's corner
@@ -1169,6 +1219,39 @@ pub fn minimize(windows: &[isize]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_starts_in_its_own_folder() -> Result<(), Box<dyn std::error::Error>> {
+        let program = std::env::temp_dir().join("app.exe");
+        let folder = program.parent().ok_or("no parent")?;
+        let start = start_folder(&program.to_string_lossy()).ok_or("no start folder")?;
+        assert_eq!(start, HSTRING::from(folder.as_os_str()));
+        Ok(())
+    }
+
+    #[test]
+    fn only_programs_in_existing_folders_get_a_start_folder() {
+        let folder = std::env::temp_dir();
+        // Documents, shortcuts and folders open through their own handlers.
+        assert!(start_folder(&folder.join("notes.txt").to_string_lossy()).is_none());
+        assert!(start_folder(&folder.join("app.lnk").to_string_lossy()).is_none());
+        assert!(start_folder(&folder.to_string_lossy()).is_none());
+        assert!(
+            start_folder("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+                .is_none()
+        );
+        // A bare name or a missing folder leaves the choice to Windows.
+        assert!(start_folder("app.exe").is_none());
+        assert!(
+            start_folder(
+                &folder
+                    .join("muelle-missing-folder")
+                    .join("app.exe")
+                    .to_string_lossy()
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn only_windows_own_explorer_counts_as_the_file_explorer_pin() {

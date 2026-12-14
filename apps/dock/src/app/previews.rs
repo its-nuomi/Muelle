@@ -26,6 +26,7 @@ impl App {
             || self.fullscreen
             || self.switching
             || self.group_view.is_some()
+            || self.folder_stack.is_some()
         {
             return None;
         }

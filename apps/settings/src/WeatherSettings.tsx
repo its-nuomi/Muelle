@@ -168,6 +168,10 @@ export function WeatherSettings({ config, texts: t, onChange }: {
           { value: "celsius", label: t.weatherCelsius }, { value: "fahrenheit", label: t.weatherFahrenheit },
         ]} />
     </SubRow>
+    <SubRow label={t.weatherCompact} hint={t.weatherCompactHint} open={!!config.weather}>
+      <Toggle label={t.weatherCompact} checked={!!config.weatherCompact}
+        onChange={(weatherCompact) => onChange({ weatherCompact })} />
+    </SubRow>
     <SubRow label={autoCity || t.weatherAutomatic} hint={message || undefined} open={!!config.weather && mode === "auto"} stacked>
       <div className="weather-settings-actions" aria-live="polite">
         <span className="sr-only" role="status">{message}</span>

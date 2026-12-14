@@ -135,6 +135,18 @@ pub(super) fn forget_shortcuts_folder(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Persists only the dock-owned `pinned_folders` list without overwriting
+/// preferences owned by Settings.
+pub(super) fn save_pinned_folders(config: &Config) {
+    if let Err(error) = muelle_config::update(&muelle_config::default_path(), |saved| {
+        let mut saved = saved.unwrap_or_else(|| config.clone());
+        saved.pinned_folders.clone_from(&config.pinned_folders);
+        Ok(saved)
+    }) {
+        eprintln!("muelle: {error}");
+    }
+}
+
 pub(super) fn fixed_item_preference(role: Role) -> Option<&'static str> {
     match role {
         Role::Start => Some("showStart"),
@@ -156,6 +168,7 @@ impl App {
     pub(super) fn reload_config(&mut self) -> Result<()> {
         self.close_preview();
         self.close_group_view();
+        self.close_folder_stack();
         let Ok(Some(saved)) = muelle_config::load(&muelle_config::default_path()) else {
             return Ok(());
         };
@@ -207,6 +220,7 @@ impl App {
         if !config.genie {
             self.restore_transitions();
             self.snapshots.clear();
+            muelle_shell::screen::release_capture_cache();
         }
         let hiding_changed = config.auto_hide != self.config.auto_hide
             || config.smart_hide != self.config.smart_hide;
@@ -217,7 +231,9 @@ impl App {
             || config.language != self.config.language;
         let follow_changed = config.menu_bar_dim_inactive != self.config.menu_bar_dim_inactive;
         let moved = config.dock_position != self.config.dock_position
-            || config.dock_monitor != self.config.dock_monitor;
+            || config.dock_position_by_display != self.config.dock_position_by_display
+            || config.dock_monitor != self.config.dock_monitor
+            || config.dock_all_displays != self.config.dock_all_displays;
         apply_explorer_pin(&mut self.roster, config.pin_explorer);
         self.slide.omega = config.dock_auto_hide_speed.omega();
         // Turned always visible (or the mascot turned on with it): hello.
@@ -246,9 +262,10 @@ impl App {
         self.apply_menu_bar_setting();
         self.update_menu_bar_app()?;
         self.calm_windows();
-        self.refresh()?;
         if appearance_changed {
-            self.refresh_backdrops()?;
+            self.recover_dock_backdrops()?;
+        } else {
+            self.refresh()?;
         }
         if follow_changed || self.config.menu_bar_dim_inactive {
             // Turned on: dims the other displays' bars at once. Turned off:
@@ -367,6 +384,12 @@ impl App {
     /// shows it again when it no longer does.
     /// Creates or removes the menu bar to match the settings.
     pub(super) fn apply_menu_bar_setting(&mut self) {
+        // Never from tests: it writes the real settings of Claude Code.
+        if !cfg!(test) {
+            crate::claude::sync_settings(
+                self.config.menu_bar && self.config.menu_bar_island_ai_notices,
+            );
+        }
         let widgets = MenuBarWidgets {
             island_style: self.config.menu_bar_island_style,
             island_hover_expand: self.config.menu_bar_island_hover_expand,
@@ -376,6 +399,35 @@ impl App {
             circle: self.config.menu_bar_circle,
             circle_menu: self.config.menu_bar_circle_menu,
             icon: self.config.menu_bar_icon,
+            window_tint: self.config.menu_bar_window_tint,
+            island: self.config.menu_bar_island,
+            island_position: self.config.menu_bar_island_position,
+            usage_separate: self.config.menu_bar_usage_separate,
+            usage_position: self.config.menu_bar_usage_position,
+            usage_grouping: self.config.menu_bar_usage_grouping,
+            usage_gauge: self.config.menu_bar_usage_gauge,
+            player_style: self.config.menu_bar_player_style,
+            icon_size: self.config.menu_bar_icon_size.clamp(12, 18),
+            icon_spacing: self.config.menu_bar_icon_spacing.clamp(4, 32),
+            clock_format: self.config.menu_bar_clock_format,
+            clock_size: self.config.menu_bar_clock_size.clamp(11, 16),
+            claude_notices: self.config.menu_bar_island_ai_notices,
+            island_merged: self.config.menu_bar_island_merged,
+            island_cover_tint: self.config.menu_bar_island_cover_tint,
+            // With the weekly limit or without percentages the usage changes
+            // width: size it by what it shows, with the usual spaces unless
+            // they were set by hand.
+            usage_spacing: if self.config.menu_bar_usage_manual_spacing {
+                Some((
+                    self.config.menu_bar_usage_spacing.min(48),
+                    self.config.menu_bar_usage_inner_spacing.min(24),
+                ))
+            } else {
+                (self.config.menu_bar_usage_weekly || !self.config.menu_bar_usage_percent)
+                    .then_some((16, 6))
+            },
+            usage_weekly: self.config.menu_bar_usage_weekly,
+            usage_percent: self.config.menu_bar_usage_percent,
         };
         if !self.config.menu_bar {
             self.menubar = None;
@@ -397,6 +449,13 @@ impl App {
                 .and_then(|()| bar.set_smart_hide(self.config.menu_bar_smart_hide))
                 .and_then(|()| bar.set_usage_enabled(&self.gfx, self.config.ai_usage))
                 .and_then(|()| bar.set_media_enabled(&self.gfx, self.config.menu_bar_music))
+                .and_then(|()| {
+                    bar.set_local_music(
+                        &self.gfx,
+                        self.config.menu_bar_local_music,
+                        self.config.menu_bar_music_folder.as_deref(),
+                    )
+                })
                 .and_then(|()| bar.set_widgets(&self.gfx, widgets))
                 .and_then(|()| {
                     let picture = self
@@ -505,6 +564,11 @@ fn dock_geometry_only(previous: &Config, next: &Config) -> bool {
             dock_density: next.dock_density,
             dock_edge_gap: next.dock_edge_gap,
             dock_window_gap: next.dock_window_gap,
+            // The icons' tiles change the Dock's pictures alone (#195).
+            icon_tiles: next.icon_tiles,
+            icon_tile_colors: next.icon_tile_colors.clone(),
+            icon_tile_style: next.icon_tile_style,
+            icon_tint: next.icon_tint.clone(),
             ..previous.clone()
         }
 }
@@ -530,6 +594,8 @@ mod dock_preferences_tests {
             dock_window_gap: 0,
             dock_density: DockDensity::Spacious,
             magnification: false,
+            icon_tiles: true,
+            icon_tile_colors: [("a.exe".to_owned(), "#ff0000".to_owned())].into(),
             ..previous.clone()
         };
         assert!(dock_geometry_only(&previous, &next));

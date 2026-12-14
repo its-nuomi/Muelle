@@ -193,12 +193,14 @@ impl Client {
         // SAFETY: Only the real, currently bound button is invoked. No fabricated
         // callback message, keyboard focus changes or Explorer memory access.
         unsafe {
+            // The click belongs to Muelle, not the tray app. UIA invokes
+            // through Explorer, so let Shell hand the user's temporary
+            // foreground right to the actual callback owner. Without it, an
+            // app that lives in the tray (closed to it) restores its window
+            // behind others or not at all (#206), and Electron abandons its
+            // menu when SetForegroundWindow is refused (#122).
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
             if context {
-                // The click belongs to Muelle, not the tray app. Electron
-                // abandons its menu if SetForegroundWindow is refused (#122).
-                // UIA invokes through Explorer, so let Shell hand the user's
-                // temporary foreground right to the actual callback owner.
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 button
                     .element
                     .cast::<IUIAutomationElement3>()?

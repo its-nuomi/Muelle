@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 
+use muelle_config::ClockFormat;
 use muelle_shell::system;
 use windows::{
     Foundation::DateTime,
@@ -17,6 +18,8 @@ use windows::{
 use windows_collections::IIterable;
 
 const DATE_TEMPLATE: &str = "dayofweek.abbreviated month.abbreviated day";
+const DAY_TEMPLATE: &str = "dayofweek.abbreviated day";
+const LONG_TEMPLATE: &str = "dayofweek.full month.full day";
 /// Seconds between the Windows FILETIME epoch (1601-01-01) and Unix epoch (1970-01-01).
 const WINDOWS_EPOCH_OFFSET_SECS: i64 = 11_644_473_600;
 const TICKS_PER_SECOND: i64 = 10_000_000;
@@ -25,6 +28,7 @@ const NOON_SECS: i64 = 43_200;
 
 struct CachedFormatter {
     locale: Option<String>,
+    template: &'static str,
     formatter: DateTimeFormatter,
 }
 
@@ -32,18 +36,30 @@ thread_local! {
     static DATE_FORMATTER: RefCell<Option<CachedFormatter>> = const { RefCell::new(None) };
 }
 
-/// Current date and time formatted for the user's Windows regional format.
-pub(super) fn text() -> String {
+/// Current date and time formatted for the user's Windows regional format,
+/// with seconds when `seconds`.
+pub(super) fn text(format: ClockFormat, seconds: bool) -> String {
+    let time = system::clock_time(seconds);
+    let template = match format {
+        ClockFormat::Full => DATE_TEMPLATE,
+        ClockFormat::Day => DAY_TEMPLATE,
+        ClockFormat::Time if !time.is_empty() => return time,
+        ClockFormat::Time => return system::clock_text(),
+    };
     let locale = system::user_locale();
-    let date = local_date_text(locale.as_deref());
-    let time = system::clock_time();
+    let date = local_date_text(locale.as_deref(), template);
     match (date, time.is_empty()) {
         (Some(date), false) if !date.is_empty() => format!("{date}  {time}"),
         _ => system::clock_text(),
     }
 }
 
-fn local_date_text(locale: Option<&str>) -> Option<String> {
+/// Weekday, day and month in words, for under a clock that shows only the time.
+pub(super) fn long_date() -> String {
+    local_date_text(system::user_locale().as_deref(), LONG_TEMPLATE).unwrap_or_default()
+}
+
+fn local_date_text(locale: Option<&str>, template: &'static str) -> Option<String> {
     // SAFETY: `GetLocalTime` returns the current local system time by value.
     let now = unsafe { GetLocalTime() };
     let stamp = civil_date_to_winrt(
@@ -54,13 +70,14 @@ fn local_date_text(locale: Option<&str>) -> Option<String> {
     DATE_FORMATTER.with(|slot| {
         let mut guard = slot.borrow_mut();
         let needs_rebuild = match guard.as_ref() {
-            Some(cached) => cached.locale.as_deref() != locale,
+            Some(cached) => cached.locale.as_deref() != locale || cached.template != template,
             None => true,
         };
         if needs_rebuild {
-            let formatter = build_formatter(locale)?;
+            let formatter = build_formatter(locale, template)?;
             *guard = Some(CachedFormatter {
                 locale: locale.map(str::to_owned),
+                template,
                 formatter,
             });
         }
@@ -73,8 +90,8 @@ fn local_date_text(locale: Option<&str>) -> Option<String> {
     })
 }
 
-fn build_formatter(locale: Option<&str>) -> Option<DateTimeFormatter> {
-    let template = HSTRING::from(DATE_TEMPLATE);
+fn build_formatter(locale: Option<&str>, template: &str) -> Option<DateTimeFormatter> {
+    let template = HSTRING::from(template);
     if let Some(locale) = locale {
         let languages: IIterable<HSTRING> = vec![HSTRING::from(locale)].into();
         if let Ok(formatter) =
@@ -120,10 +137,14 @@ mod tests {
     use anyhow::{Context, Result};
     use windows::core::h;
 
-    use super::{build_formatter, civil_date_to_winrt, days_from_civil, local_date_text, text};
+    use muelle_config::ClockFormat;
+
+    use super::{
+        DATE_TEMPLATE, build_formatter, civil_date_to_winrt, days_from_civil, local_date_text, text,
+    };
 
     fn format_for(locale: &str, year: i32, month: u32, day: u32) -> Result<String> {
-        let formatter = build_formatter(Some(locale)).context("formatter")?;
+        let formatter = build_formatter(Some(locale), DATE_TEMPLATE).context("formatter")?;
         let stamp = civil_date_to_winrt(year, month, day).context("valid date")?;
         Ok(formatter
             .FormatUsingTimeZone(stamp, h!("Etc/UTC"))?
@@ -207,7 +228,7 @@ mod tests {
 
     #[test]
     fn cached_formatter_switches_when_regional_locale_changes() -> Result<()> {
-        let zh = local_date_text(Some("zh-CN"))
+        let zh = local_date_text(Some("zh-CN"), DATE_TEMPLATE)
             .context("zh-CN live date")?
             .replace(['\u{200E}', '\u{200F}'], "");
         assert!(
@@ -215,7 +236,7 @@ mod tests {
             "expected Chinese month/day markers: {zh}"
         );
 
-        let en = local_date_text(Some("en-US"))
+        let en = local_date_text(Some("en-US"), DATE_TEMPLATE)
             .context("en-US live date")?
             .replace(['\u{200E}', '\u{200F}'], "");
         assert!(
@@ -227,10 +248,17 @@ mod tests {
 
     #[test]
     fn live_menu_bar_clock_text_includes_date_and_time() {
-        let now = text();
+        let now = text(ClockFormat::Full, false);
         assert!(
             now.contains("  ") && now.len() >= 8,
             "expected date and time separated by two spaces, got: {now:?}"
         );
+        let day = text(ClockFormat::Day, false);
+        let time = text(ClockFormat::Time, false);
+        assert!(
+            day.ends_with(&time) && day.len() < now.len(),
+            "{day:?} {time:?}"
+        );
+        assert!(!time.contains("  "), "{time:?}");
     }
 }

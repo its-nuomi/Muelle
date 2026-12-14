@@ -9,7 +9,9 @@ Writes assets/brand/muelle-1024.png and assets/brand/muelle.ico, and copies the
 Usage: python scripts/make_icon.py
 """
 
+import io
 import shutil
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -155,6 +157,97 @@ def variant(size: int, fine: Image.Image, medium: Image.Image, bold: Image.Image
     return medium if size <= 256 else fine
 
 
+def encode_dib_frame(image: Image.Image) -> bytes:
+    """Encodes an RGBA image as an uncompressed 32-bit BGRA ICO DIB + 1-bit AND mask.
+
+    Microsoft's Windows icon guidelines recommend uncompressed 32-bit DIBs for
+    all sizes below 256x256 so Explorer, Start Menu, and Windows Search
+    (`SearchHost.exe`) always pick an exact native frame instead of rescaling.
+    """
+    rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
+    h, w, _ = rgba.shape
+    # DIB pixel rows are stored bottom-up in BGRA channel order.
+    flipped = rgba[::-1]
+    bgra = np.empty_like(flipped)
+    bgra[..., 0] = flipped[..., 2]
+    bgra[..., 1] = flipped[..., 1]
+    bgra[..., 2] = flipped[..., 0]
+    bgra[..., 3] = flipped[..., 3]
+    xor_bytes = bgra.tobytes()
+
+    # 1-bit AND mask, bottom-up, each scanline padded to a 4-byte boundary.
+    row_stride = ((w + 31) // 32) * 4
+    and_mask = bytearray(row_stride * h)
+    transparent = flipped[..., 3] == 0
+    for y in range(h):
+        row = transparent[y]
+        base = y * row_stride
+        for x in range(w):
+            if row[x]:
+                and_mask[base + (x >> 3)] |= 0x80 >> (x & 7)
+
+    header = struct.pack(
+        "<IIIHHIIIIII",
+        40,  # biSize (BITMAPINFOHEADER)
+        w,  # biWidth
+        h * 2,  # biHeight (XOR + AND mask combined)
+        1,  # biPlanes
+        32,  # biBitCount
+        0,  # biCompression (BI_RGB)
+        len(xor_bytes) + len(and_mask),  # biSizeImage
+        0,  # biXPelsPerMeter
+        0,  # biYPelsPerMeter
+        0,  # biClrUsed
+        0,  # biClrImportant
+    )
+    return header + xor_bytes + bytes(and_mask)
+
+
+def encode_png_frame(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.convert("RGBA").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def write_ico(path: Path, frames: list[Image.Image]) -> None:
+    """Writes a Windows-compliant hybrid .ico (DIB for <256px, PNG for 256px)."""
+    payloads: list[tuple[int, int, bytes]] = []
+    for frame in frames:
+        w, h = frame.size
+        data = encode_png_frame(frame) if w >= 256 or h >= 256 else encode_dib_frame(frame)
+        payloads.append((w, h, data))
+
+    count = len(payloads)
+    offset = 6 + 16 * count
+    entries = bytearray(struct.pack("<HHH", 0, 1, count))
+    body = bytearray()
+    for w, h, data in payloads:
+        entries.extend(
+            struct.pack(
+                "<BBBBHHII",
+                0 if w >= 256 else w,
+                0 if h >= 256 else h,
+                0,  # color count (0 for 32bpp)
+                0,  # reserved
+                1,  # planes
+                32,  # bit count
+                len(data),
+                offset,
+            )
+        )
+        body.extend(data)
+        offset += len(data)
+
+    raw = bytes(entries) + bytes(body)
+    path.write_bytes(raw)
+
+    # Sanity-check the written header so a silent single-frame regression cannot happen.
+    _, ico_type, written = struct.unpack_from("<HHH", raw, 0)
+    assert ico_type == 1 and written == len(ICO_SIZES), (
+        f"Expected {len(ICO_SIZES)} icon frames, wrote {written}"
+    )
+
+
 def main() -> None:
     fine = draw(stroke=3.2 / 1024, petal_boost=0.0)
     medium = draw(stroke=13 / 1024, petal_boost=0.07)
@@ -162,14 +255,9 @@ def main() -> None:
 
     shrink(fine, 1024).save(BRAND / "muelle-1024.png", optimize=True)
     frames = [shrink(variant(size, fine, medium, bold), size) for size in ICO_SIZES]
-    frames[-1].save(
-        BRAND / "muelle.ico",
-        sizes=[(s, s) for s in ICO_SIZES],
-        append_images=frames[:-1],
-        bitmap_format="png",
-    )
+    write_ico(BRAND / "muelle.ico", frames)
     shutil.copyfile(BRAND / "muelle.ico", SETTINGS_ICON)
-    print("wrote muelle-1024.png, muelle.ico and the Settings icon")
+    print(f"wrote muelle-1024.png, muelle.ico ({len(frames)} frames) and the Settings icon")
 
 
 if __name__ == "__main__":

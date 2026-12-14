@@ -31,7 +31,9 @@ const AEP_CONTAINER: &str = "System.Devices.Aep.ContainerId";
 const CONNECTED: &str = "System.Devices.Aep.IsConnected";
 const CATEGORY: &str = "System.Devices.Aep.Category";
 const AEP: &str = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
-const NODES: &str = "System.Devices.ClassGuid:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.ClassGuid:=\"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}\" OR System.Devices.ClassGuid:=\"{4d36e96c-e325-11ce-bfc1-08002be10318}\"";
+// The last clause is the Bluetooth hands-free node, where Windows keeps most
+// headphones' battery; the rest of the System class is left out.
+const NODES: &str = "System.Devices.ClassGuid:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.ClassGuid:=\"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}\" OR System.Devices.ClassGuid:=\"{4d36e96c-e325-11ce-bfc1-08002be10318}\" OR (System.Devices.ClassGuid:=\"{4d36e97d-e325-11ce-bfc1-08002be10318}\" AND System.Devices.DeviceInstanceId:~<\"BTHENUM\")";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Source {

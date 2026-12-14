@@ -5,12 +5,13 @@ use std::{
         OnceLock,
         atomic::{AtomicU8, Ordering},
     },
+    time::{Duration, Instant},
 };
 pub mod displays;
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0},
         Graphics::{
             Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
             Gdi::{
@@ -25,14 +26,18 @@ use windows::{
                 HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
                 RegGetValueW,
             },
+            Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject},
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
-            WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW},
+            WindowsAndMessaging::{
+                GetShellWindow, GetSystemMetrics, SM_SHUTTINGDOWN, SPI_GETCLIENTAREAANIMATION,
+                SystemParametersInfoW,
+            },
         },
     },
-    core::{BOOL, PCWSTR, s, w},
+    core::{BOOL, Owned, PCWSTR, s, w},
 };
 
 const WIN10_HOST_BACKDROP_MIN_BUILD: u32 = 18362;
@@ -42,6 +47,128 @@ const ACCENT_ENABLE_HOSTBACKDROP: i32 = 5;
 const WIN10_BACKDROP_UNKNOWN: u8 = 0;
 const WIN10_BACKDROP_SUPPORTED: u8 = 1;
 const WIN10_BACKDROP_FAILED: u8 = 2;
+
+const SHELL_EVENT_WAIT: Duration = Duration::from_secs(15);
+const SHELL_WINDOWS_WAIT_AFTER_LOGON: Duration = Duration::from_secs(5);
+const SHELL_WINDOWS_WAIT_WARM: Duration = Duration::from_secs(3);
+const SHELL_POLL_STEP: Duration = Duration::from_millis(100);
+
+/// Result of waiting for the Windows desktop shell (`explorer.exe`) at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellWaitOutcome {
+    /// `explorer.exe` has signaled readiness and created both the desktop
+    /// shell window (`Progman`) and primary taskbar (`Shell_TrayWnd`).
+    Ready,
+    /// Bounded wait elapsed before the shell finished starting.
+    TimedOut,
+    /// Windows is shutting down or signing out; startup should abort cleanly.
+    ShuttingDown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadyEventState {
+    Absent,
+    AlreadySignaled,
+    SignaledAfterWait,
+    TimedOut,
+}
+
+/// Returns `true` when `explorer.exe` has created both the desktop shell window
+/// (`GetShellWindow`, i.e. `Progman`) and the primary taskbar (`Shell_TrayWnd`).
+#[must_use]
+pub fn shell_windows_ready() -> bool {
+    // SAFETY: Read-only window handle query; explorer_taskbar verifies the
+    // real Explorer window so a same-class tray proxy is never mistaken for it.
+    let shell_ready = unsafe { !GetShellWindow().is_invalid() };
+    shell_ready && crate::taskbar::explorer_taskbar().is_some()
+}
+
+fn session_shutting_down() -> bool {
+    // SAFETY: Read-only system metrics query.
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
+fn wait_on_shell_ready_event(timeout: Duration) -> ReadyEventState {
+    // SAFETY: Opens Winlogon/Explorer's per-session readiness event with
+    // SYNCHRONIZE-only access; `Owned` closes the handle on every exit path.
+    let event = match unsafe {
+        OpenEventW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            w!("Local\\ShellReadyEvent"),
+        )
+    } {
+        Ok(event) => event,
+        Err(_) => return ReadyEventState::Absent,
+    };
+    let event = unsafe { Owned::new(event) };
+    // Fast-path: already signaled on any normal launch after logon.
+    if unsafe { WaitForSingleObject(*event, 0) } == WAIT_OBJECT_0 {
+        return ReadyEventState::AlreadySignaled;
+    }
+    let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    if unsafe { WaitForSingleObject(*event, ms) } == WAIT_OBJECT_0 {
+        ReadyEventState::SignaledAfterWait
+    } else {
+        ReadyEventState::TimedOut
+    }
+}
+
+fn wait_for_shell_ready_with(
+    mut shutting_down: impl FnMut() -> bool,
+    mut wait_event: impl FnMut(Duration) -> ReadyEventState,
+    mut windows_ready: impl FnMut() -> bool,
+    mut sleep: impl FnMut(Duration),
+) -> ShellWaitOutcome {
+    if shutting_down() {
+        return ShellWaitOutcome::ShuttingDown;
+    }
+    let event_state = wait_event(SHELL_EVENT_WAIT);
+    if shutting_down() {
+        return ShellWaitOutcome::ShuttingDown;
+    }
+    if windows_ready() {
+        return ShellWaitOutcome::Ready;
+    }
+    let window_budget = match event_state {
+        ReadyEventState::SignaledAfterWait | ReadyEventState::Absent => {
+            SHELL_WINDOWS_WAIT_AFTER_LOGON
+        }
+        ReadyEventState::AlreadySignaled => SHELL_WINDOWS_WAIT_WARM,
+        ReadyEventState::TimedOut => Duration::ZERO,
+    };
+    let mut waited = Duration::ZERO;
+    while waited < window_budget {
+        sleep(SHELL_POLL_STEP);
+        waited += SHELL_POLL_STEP;
+        if shutting_down() {
+            return ShellWaitOutcome::ShuttingDown;
+        }
+        if windows_ready() {
+            return ShellWaitOutcome::Ready;
+        }
+    }
+    ShellWaitOutcome::TimedOut
+}
+
+/// Waits for `explorer.exe` to finish initializing the desktop shell before
+/// Muelle allocates graphics resources, spawns workers or touches `Shell_TrayWnd`
+/// (issue #189).
+///
+/// Uses the kernel `Local\ShellReadyEvent` (`0%` CPU while waiting at logon)
+/// and returns immediately (`< 0.1 ms`, zero sleeps) on normal launches once
+/// the desktop session is already running.
+#[must_use]
+pub fn wait_for_shell_ready() -> (ShellWaitOutcome, Duration) {
+    let started = Instant::now();
+    let outcome = wait_for_shell_ready_with(
+        session_shutting_down,
+        wait_on_shell_ready_event,
+        shell_windows_ready,
+        std::thread::sleep,
+    );
+    (outcome, started.elapsed())
+}
 
 static WIN10_BACKDROP_STATE: AtomicU8 = AtomicU8::new(WIN10_BACKDROP_UNKNOWN);
 
@@ -120,6 +247,30 @@ fn host_backdrop_supported_for(build: Option<u32>, has_wca: bool, win10_failed: 
 
 /// Returns `true` when this Windows version can feed the desktop background into
 /// `CreateHostBackdropBrush` (natively via DWM on Windows 11, or via
+/// `SetWindowCompositionAttribute` on Windows 10 1903+), regardless of whether
+/// an earlier boot-time attempt failed transiently.
+#[must_use]
+pub fn host_backdrop_capable() -> bool {
+    host_backdrop_supported_for(
+        windows_build_cached(),
+        set_window_composition_attribute_fn().is_some(),
+        false,
+    )
+}
+
+/// Returns `true` when this Windows version supports host backdrops and Windows
+/// currently allows transparency effects (transparency is on and energy saver
+/// is off). Used to decide whether recovering a Dock surface should recreate
+/// its composition window even if an early boot attempt failed transiently.
+#[must_use]
+pub fn wants_host_backdrop() -> bool {
+    host_backdrop_capable()
+        && !energy_saver_on()
+        && personalize(w!("EnableTransparency")) != Some(0)
+}
+
+/// Returns `true` when this Windows version can feed the desktop background into
+/// `CreateHostBackdropBrush` (natively via DWM on Windows 11, or via
 /// `SetWindowCompositionAttribute` on Windows 10 1903+).
 #[must_use]
 pub fn host_backdrop_supported() -> bool {
@@ -140,6 +291,47 @@ pub fn host_backdrop_supported() -> bool {
 /// composition surfaces; an initial failure marks Win10 host backdrop
 /// unsupported so the caller falls back cleanly to solid materials.
 pub fn enable_host_backdrop(hwnd: isize) -> bool {
+    enable_host_backdrop_inner(hwnd, false)
+}
+
+/// Like [`enable_host_backdrop`], for a newly created recovery `HWND` (before
+/// attaching `DesktopWindowTarget`). On Windows 10 (1903+), retries even if an
+/// early-boot attempt failed before DWM was ready; a subsequent success promotes
+/// the cached state back to supported.
+pub fn enable_host_backdrop_for_recovery(hwnd: isize) -> bool {
+    enable_host_backdrop_inner(hwnd, true)
+}
+
+/// Forces DWM on Windows 11 to drop any stale cached `DWMWA_USE_HOSTBACKDROPBRUSH`
+/// state on an existing `HWND` by toggling the attribute off and back on.
+/// Returns `false` on Windows 10, where live composition HWNDs must not be
+/// re-attributed in place (recreate the composition `HWND` instead).
+pub fn reset_host_backdrop(hwnd: isize) -> bool {
+    if hwnd == 0 || !is_windows_11() {
+        return false;
+    }
+    let hwnd = HWND(hwnd as *mut _);
+    let disable = BOOL::from(false);
+    let enable = BOOL::from(true);
+    // SAFETY: The caller owns this live HWND and both BOOLs outlive the calls.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&raw const disable).cast(),
+            size_of::<BOOL>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&raw const enable).cast(),
+            size_of::<BOOL>() as u32,
+        )
+        .is_ok()
+    }
+}
+
+fn enable_host_backdrop_inner(hwnd: isize, allow_retry: bool) -> bool {
     if hwnd == 0 {
         return false;
     }
@@ -157,7 +349,12 @@ pub fn enable_host_backdrop(hwnd: isize) -> bool {
         }
         .is_ok();
     }
-    if !host_backdrop_supported() {
+    let eligible = if allow_retry {
+        host_backdrop_capable()
+    } else {
+        host_backdrop_supported()
+    };
+    if !eligible {
         return false;
     }
     let Some(func) = set_window_composition_attribute_fn() else {
@@ -254,6 +451,18 @@ fn windows_build_cached() -> Option<u32> {
 pub fn is_windows_11() -> bool {
     static WINDOWS_11: OnceLock<bool> = OnceLock::new();
     *WINDOWS_11.get_or_init(|| windows_build_cached().is_none_or(|build| build >= 22000))
+}
+
+/// The system icon font: Segoe Fluent Icons on Windows 11, Segoe MDL2
+/// Assets on Windows 10, which does not have it (issue #192). The symbols
+/// Muelle draws share their code points in both.
+#[must_use]
+pub fn icon_font() -> PCWSTR {
+    if is_windows_11() {
+        w!("Segoe Fluent Icons")
+    } else {
+        w!("Segoe MDL2 Assets")
+    }
 }
 
 /// The Windows build number, e.g. 26100. Windows reports "10.0" for both
@@ -381,6 +590,98 @@ pub fn window_screen(window: isize) -> Option<RECT> {
             .as_bool()
             .then_some(info.rcMonitor)
     }
+}
+
+/// Each connected display with its scale, the primary first, in physical
+/// pixels even when the calling process is not DPI aware.
+#[must_use]
+pub fn monitors() -> Vec<Monitor> {
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        SetThreadDpiAwarenessContext,
+    };
+    struct Restore(DPI_AWARENESS_CONTEXT);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if !self.0.0.is_null() {
+                // SAFETY: Restores this thread's previous DPI context.
+                unsafe {
+                    SetThreadDpiAwarenessContext(self.0);
+                }
+            }
+        }
+    }
+    // SAFETY: Changes only this thread's DPI context, restored on return.
+    let _restore = Restore(unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    });
+    let primary = primary_monitor();
+    let mut all: Vec<Monitor> = monitor_rects()
+        .into_iter()
+        .filter_map(|rect| {
+            monitor_at(POINT {
+                x: rect.left + (rect.right - rect.left) / 2,
+                y: rect.top + (rect.bottom - rect.top) / 2,
+            })
+        })
+        .collect();
+    all.sort_by_key(|monitor| primary.is_none_or(|primary| primary.screen != monitor.screen));
+    all
+}
+
+/// The Windows edition, release and full build for a bug report, e.g.
+/// "Windows 11 26H2 (build 26300.7171)".
+#[must_use]
+pub fn windows_version() -> String {
+    const KEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    let text = |name: PCWSTR| -> Option<String> {
+        let mut buffer = [0u16; 64];
+        let mut size = size_of_val(&buffer) as u32;
+        // SAFETY: `buffer` and `size` describe a valid buffer for the string.
+        unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                KEY,
+                name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buffer.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        }
+        .ok()
+        .ok()?;
+        let len = buffer
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(buffer.len());
+        Some(String::from_utf16_lossy(&buffer[..len]))
+    };
+    let mut revision = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: `revision` and `size` describe a valid 4-byte buffer.
+    let revision = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            KEY,
+            w!("UBR"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut revision).cast()),
+            Some(&mut size),
+        )
+    }
+    .is_ok()
+    .then_some(revision);
+    let name = if is_windows_11() {
+        "Windows 11"
+    } else {
+        "Windows 10"
+    };
+    let release = text(w!("DisplayVersion")).unwrap_or_default();
+    let build = text(w!("CurrentBuildNumber")).unwrap_or_else(|| "?".to_owned());
+    let build = revision.map_or(build.clone(), |revision| format!("{build}.{revision}"));
+    format!("{name} {release} (build {build})").replace("  ", " ")
 }
 
 /// Physical bounds of the connected displays, including negative coordinates.
@@ -608,14 +909,20 @@ pub fn long_date() -> String {
     String::from_utf16_lossy(&date[..(len - 1).max(0) as usize])
 }
 
-/// Current time without seconds in the user's regional format, e.g. "19:42" or "7:42 PM".
+/// Current time in the user's regional format, e.g. "19:42" or "7:42 PM",
+/// or "19:42:05" with `seconds`.
 #[must_use]
-pub fn clock_time() -> String {
-    use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+pub fn clock_time(seconds: bool) -> String {
+    use windows::Win32::Globalization::{GetTimeFormatEx, TIME_FORMAT_FLAGS, TIME_NOSECONDS};
+    let flags = if seconds {
+        TIME_FORMAT_FLAGS(0)
+    } else {
+        TIME_NOSECONDS
+    };
     let mut time = [0u16; 32];
     // SAFETY: The buffer lives for the call, which returns the length written
     // including the terminator (0 on failure).
-    let len = unsafe { GetTimeFormatEx(None, TIME_NOSECONDS, None, None, Some(&mut time)) };
+    let len = unsafe { GetTimeFormatEx(None, flags, None, None, Some(&mut time)) };
     String::from_utf16_lossy(&time[..(len - 1).max(0) as usize])
 }
 
@@ -692,7 +999,8 @@ mod language_tests {
 mod backdrop_tests {
     use super::{
         WIN10_BACKDROP_FAILED, WIN10_BACKDROP_SUPPORTED, WIN10_BACKDROP_UNKNOWN,
-        enable_host_backdrop, host_backdrop_supported_for, next_win10_state,
+        enable_host_backdrop, enable_host_backdrop_for_recovery, host_backdrop_supported_for,
+        next_win10_state, reset_host_backdrop,
     };
 
     #[test]
@@ -725,10 +1033,140 @@ mod backdrop_tests {
             next_win10_state(WIN10_BACKDROP_SUPPORTED, false),
             WIN10_BACKDROP_SUPPORTED
         );
+        // A later recovery attempt on a fresh HWND promotes early-boot failure back to supported.
+        assert_eq!(
+            next_win10_state(WIN10_BACKDROP_FAILED, true),
+            WIN10_BACKDROP_SUPPORTED
+        );
+        assert_eq!(
+            next_win10_state(WIN10_BACKDROP_FAILED, false),
+            WIN10_BACKDROP_FAILED
+        );
     }
 
     #[test]
     fn null_hwnd_is_rejected_without_marking_failure() {
         assert!(!enable_host_backdrop(0));
+        assert!(!enable_host_backdrop_for_recovery(0));
+        assert!(!reset_host_backdrop(0));
+    }
+}
+
+#[cfg(test)]
+mod shell_ready_tests {
+    use super::{
+        ReadyEventState, SHELL_EVENT_WAIT, SHELL_POLL_STEP, SHELL_WINDOWS_WAIT_AFTER_LOGON,
+        SHELL_WINDOWS_WAIT_WARM, ShellWaitOutcome, wait_for_shell_ready, wait_for_shell_ready_with,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn warm_session_returns_ready_without_sleeping() {
+        let mut sleeps = 0;
+        let outcome = wait_for_shell_ready_with(
+            || false,
+            |timeout| {
+                assert_eq!(timeout, SHELL_EVENT_WAIT);
+                ReadyEventState::AlreadySignaled
+            },
+            || true,
+            |_| sleeps += 1,
+        );
+        assert_eq!(outcome, ShellWaitOutcome::Ready);
+        assert_eq!(sleeps, 0);
+    }
+
+    #[test]
+    fn logon_waits_for_shell_windows_after_kernel_event_signals() {
+        let mut checks = 0;
+        let mut slept = Duration::ZERO;
+        let outcome = wait_for_shell_ready_with(
+            || false,
+            |_| ReadyEventState::SignaledAfterWait,
+            || {
+                checks += 1;
+                checks >= 4
+            },
+            |step| {
+                assert_eq!(step, SHELL_POLL_STEP);
+                slept += step;
+            },
+        );
+        assert_eq!(outcome, ShellWaitOutcome::Ready);
+        assert_eq!(slept, SHELL_POLL_STEP * 3);
+    }
+
+    #[test]
+    fn event_timeout_does_not_hang_with_extra_polling() {
+        let mut sleeps = 0;
+        let outcome = wait_for_shell_ready_with(
+            || false,
+            |_| ReadyEventState::TimedOut,
+            || false,
+            |_| sleeps += 1,
+        );
+        assert_eq!(outcome, ShellWaitOutcome::TimedOut);
+        assert_eq!(sleeps, 0);
+    }
+
+    #[test]
+    fn missing_windows_are_strictly_bounded_for_both_warm_and_logon_paths() {
+        let mut warm_slept = Duration::ZERO;
+        assert_eq!(
+            wait_for_shell_ready_with(
+                || false,
+                |_| ReadyEventState::AlreadySignaled,
+                || false,
+                |step| warm_slept += step,
+            ),
+            ShellWaitOutcome::TimedOut
+        );
+        assert_eq!(warm_slept, SHELL_WINDOWS_WAIT_WARM);
+
+        let mut logon_slept = Duration::ZERO;
+        assert_eq!(
+            wait_for_shell_ready_with(
+                || false,
+                |_| ReadyEventState::Absent,
+                || false,
+                |step| logon_slept += step,
+            ),
+            ShellWaitOutcome::TimedOut
+        );
+        assert_eq!(logon_slept, SHELL_WINDOWS_WAIT_AFTER_LOGON);
+    }
+
+    #[test]
+    fn shutdown_aborts_wait_immediately() {
+        let mut sleeps = 0;
+        let outcome = wait_for_shell_ready_with(
+            || true,
+            |_| panic!("must not wait on event while shutting down"),
+            || false,
+            |_| sleeps += 1,
+        );
+        assert_eq!(outcome, ShellWaitOutcome::ShuttingDown);
+        assert_eq!(sleeps, 0);
+
+        let polls = std::cell::Cell::new(0u32);
+        let outcome = wait_for_shell_ready_with(
+            || polls.get() >= 2,
+            |_| ReadyEventState::SignaledAfterWait,
+            || false,
+            |_| polls.set(polls.get() + 1),
+        );
+        assert_eq!(outcome, ShellWaitOutcome::ShuttingDown);
+        assert_eq!(polls.get(), 2);
+    }
+
+    #[test]
+    #[ignore = "Reads live Windows session ShellReadyEvent and shell HWNDs without mutating state"]
+    fn live_session_reports_shell_ready_immediately() {
+        let (outcome, elapsed) = wait_for_shell_ready();
+        assert_eq!(outcome, ShellWaitOutcome::Ready);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "warm session check took too long: {elapsed:?}"
+        );
     }
 }

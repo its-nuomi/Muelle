@@ -1,0 +1,490 @@
+---
+import Container from "@/components/layout/Container.astro";
+import SiteFooter from "@/components/layout/SiteFooter.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import Button from "@/components/ui/Button.astro";
+import DownloadCount from "@/components/ui/DownloadCount.astro";
+import Icon from "@/components/ui/Icon.astro";
+import { buildFaqSchema, type FaqItem } from "@/data/faq";
+import { site } from "@/data/site";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import "@/styles/showcase.css";
+
+const title = "Muelle vs MyDockFinder, Nexus & RocketDock — Windows Docks";
+const description =
+  "Objective comparison of the best macOS docks for Windows 11 and 10: Muelle vs MyDockFinder, Winstep Nexus, and RocketDock across price, RAM, and open source.";
+const canonical = new URL("/compare", site.url).href;
+
+const rows = [
+  {
+    feature: "Price",
+    muelle: "Free ($0)",
+    mydockfinder: "Paid (~$5 on Steam)",
+    nexus: "Free / Pro (~$25)",
+    rocketdock: "Free",
+    taskbar: "Built-in",
+  },
+  {
+    feature: "Open source",
+    muelle: "Yes (MIT on GitHub)",
+    mydockfinder: "No (Closed source)",
+    nexus: "No (Closed source)",
+    rocketdock: "No (Discontinued)",
+    taskbar: "No",
+  },
+  {
+    feature: "Active Windows 11 support",
+    muelle: "Yes (Win 10 1903+ & 11)",
+    mydockfinder: "Yes",
+    nexus: "Yes",
+    rocketdock: "No (Last updated 2008)",
+    taskbar: "Yes",
+  },
+  {
+    feature: "Architecture",
+    muelle: "Native Rust + Win32 + Direct2D",
+    mydockfinder: "Closed C++ binary",
+    nexus: "Legacy Win32 / GDI",
+    rocketdock: "Legacy 32-bit Win32",
+    taskbar: "Windows Explorer shell",
+  },
+  {
+    feature: "Idle memory footprint",
+    muelle: "~3.1 MB RAM, 0% CPU",
+    mydockfinder: "Higher (varies by effects)",
+    nexus: "~20–50+ MB RAM",
+    rocketdock: "~15–30 MB RAM",
+    taskbar: "Part of explorer.exe",
+  },
+  {
+    feature: "Genie minimize animation",
+    muelle: "Yes (GPU-accelerated)",
+    mydockfinder: "Yes",
+    nexus: "Limited / Pro tier",
+    rocketdock: "No",
+    taskbar: "No",
+  },
+  {
+    feature: "macOS top menu bar",
+    muelle: "Yes (Optional, built-in)",
+    mydockfinder: "Yes",
+    nexus: "No (Dock only)",
+    rocketdock: "No",
+    taskbar: "No",
+  },
+  {
+    feature: "Dynamic Island & AI usage",
+    muelle: "Yes (Media, visualizer & AI quotas)",
+    mydockfinder: "Media only",
+    nexus: "No",
+    rocketdock: "No",
+    taskbar: "No",
+  },
+  {
+    feature: "Spotlight-style search",
+    muelle: "Yes (Alt+Space launcher)",
+    mydockfinder: "No",
+    nexus: "No",
+    rocketdock: "No",
+    taskbar: "Windows Search",
+  },
+  {
+    feature: "Multi-monitor support",
+    muelle: "Yes (Primary, active, or mirror)",
+    mydockfinder: "Yes",
+    nexus: "Multi-dock (Pro)",
+    rocketdock: "Limited",
+    taskbar: "Yes",
+  },
+  {
+    feature: "Admin rights required",
+    muelle: "No (2.4 MB per-user installer)",
+    mydockfinder: "Steam client required",
+    nexus: "Yes",
+    rocketdock: "Yes",
+    taskbar: "N/A",
+  },
+  {
+    feature: "Taskbar safety & recovery",
+    muelle: "Guardian auto-restores taskbar",
+    mydockfinder: "Manual restart if crash",
+    nexus: "Manual toggle",
+    rocketdock: "Taskbar stays separate",
+    taskbar: "Default",
+  },
+] as const;
+
+const compareFaqs: FaqItem[] = [
+  {
+    question: "What is the best free alternative to MyDockFinder on Windows 11?",
+    answer:
+      "Muelle is a free, MIT open-source alternative to MyDockFinder for Windows 11 and Windows 10. Unlike MyDockFinder, Muelle does not require a Steam purchase or closed-source binaries, while delivering a native Rust glass dock, Genie minimize animations, top menu bar, Dynamic Island media controls, and Spotlight-style search.",
+  },
+  {
+    question: "Is RocketDock still safe or recommended for Windows 11?",
+    answer:
+      "RocketDock was officially discontinued in 2008 and runs as legacy 32-bit software without modern Windows 11 DPI scaling, DirectComposition glass, or security updates. Modern alternatives like Muelle offer native 64-bit Windows 11 support, active updates, and full reversibility.",
+  },
+  {
+    question: "Which macOS dock for Windows uses the least RAM and CPU?",
+    answer:
+      "Muelle is engineered in native Rust against Win32 and DirectComposition with no Electron runtime or idle timers, using roughly 3.1 MB of RAM and 0% CPU when idle while automatically hiding in fullscreen games.",
+  },
+];
+
+const breadcrumbs = [
+  { name: "Home", href: "/" },
+  { name: "Compare Docks", href: "/compare" },
+];
+
+const schema = [
+  {
+    "@type": "WebPage",
+    "@id": `${canonical}#page`,
+    name: title,
+    url: canonical,
+    description,
+    isPartOf: { "@id": new URL("/#website", site.url).href },
+    about: { "@id": new URL("/#app", site.url).href },
+    inLanguage: "en",
+    speakable: {
+      "@type": "SpeakableSpecification",
+      cssSelector: ["h1", ".intro-lead", ".cmp-verdict p"],
+    },
+  },
+  buildFaqSchema(compareFaqs, canonical),
+];
+---
+
+<BaseLayout {title} {description} product={false} {breadcrumbs} {schema}>
+  <SiteHeader />
+
+  <main id="main" class="cmp pt-24 pb-10" data-compare>
+    <Container>
+      <header class="intro" data-r>
+        <p class="intro-eyebrow">Comparison</p>
+        <h1 class="intro-title">Muelle vs other macOS docks for Windows.</h1>
+        <p class="intro-lead">
+          Choosing a macOS dock for Windows 11 or Windows 10 comes down to resource usage, active maintenance, privacy,
+          and whether you want open-source code you can inspect. Here is how Muelle compares side by side with
+          MyDockFinder, Winstep Nexus, and RocketDock.
+        </p>
+      </header>
+
+      <section class="cmp-table-wrap" aria-labelledby="comparison-table-heading" data-r>
+        <h2 id="comparison-table-heading" class="sr-only">Feature comparison table</h2>
+        <div class="cmp-scroll">
+          <table class="cmp-table">
+            <thead>
+              <tr>
+                <th scope="col">Criteria</th>
+                <th scope="col" class="is-muelle">Muelle</th>
+                <th scope="col">MyDockFinder</th>
+                <th scope="col">Winstep Nexus</th>
+                <th scope="col">RocketDock</th>
+                <th scope="col">Windows 11 Taskbar</th>
+              </tr>
+            </thead>
+            <tbody>
+              {
+                rows.map((row) => (
+                  <tr>
+                    <th scope="row">{row.feature}</th>
+                    <td class="is-muelle">{row.muelle}</td>
+                    <td>{row.mydockfinder}</td>
+                    <td>{row.nexus}</td>
+                    <td>{row.rocketdock}</td>
+                    <td>{row.taskbar}</td>
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="cmp-grid" aria-label="Head-to-head comparisons">
+        <article class="cmp-card" data-r>
+          <p class="cmp-label">Free Open-Source Alternative</p>
+          <h2>Muelle vs MyDockFinder</h2>
+          <p>
+            <strong>MyDockFinder</strong> is a popular closed-source macOS dock sold on Steam with rich visual effects
+            and Launchpad customization. However, it costs money, requires Steam or a closed installer, and cannot be
+            audited for security or background behavior.
+          </p>
+          <p>
+            <strong>Muelle</strong> gives you the core macOS experience for free under the MIT license: translucent
+            Liquid Glass dock, Genie minimize animations, top menu bar, Dynamic Island media controls, Spotlight-style
+            search (<code>Alt+Space</code>), and developer AI usage tracking — built in public Rust with zero telemetry
+            and a 2.4 MB per-user installer.
+          </p>
+        </article>
+
+        <article class="cmp-card" data-r>
+          <p class="cmp-label">Modern Native Rust vs Legacy Suite</p>
+          <h2>Muelle vs Winstep Nexus</h2>
+          <p>
+            <strong>Winstep Nexus</strong> has been around for decades and offers deep legacy theming, widgets, and
+            docklets, with multi-monitor docks and advanced animations reserved for the paid Ultimate edition.
+          </p>
+          <p>
+            <strong>Muelle</strong> focuses on clean, modern Windows 11 aesthetics without upsells. Every feature —
+            including multi-monitor placement, Genie animations, folder stacks, and the optional top menu bar — is
+            included free, running natively through Windows DirectComposition at ~3.1 MB idle RAM.
+          </p>
+        </article>
+
+        <article class="cmp-card" data-r>
+          <p class="cmp-label">Active Windows 11 Support vs 2008 Legacy</p>
+          <h2>Muelle vs RocketDock</h2>
+          <p>
+            <strong>RocketDock</strong> defined Windows docks in the Windows XP and Vista era, but development ended in
+            2008. On modern Windows 11 systems it lacks 64-bit native rendering, per-monitor high-DPI crispness, UWP app
+            handling, and active security maintenance.
+          </p>
+          <p>
+            <strong>Muelle</strong> is actively maintained for Windows 10 (1903+) and Windows 11, natively tracks modern
+            Win32, Store (UWP), and browser profile windows, and ships frequent open-source releases in its{" "}
+            <a href="/changelog">public changelog</a>.
+          </p>
+        </article>
+
+        <article class="cmp-card cmp-verdict" data-r>
+          <p class="cmp-label">Honest Recommendation</p>
+          <h2>Which dock should you choose?</h2>
+          <p>
+            Choose <strong>Muelle</strong> if you want a fast, free, open-source macOS dock for Windows 11 or 10 with
+            a native top menu bar, Genie effect, Spotlight-style search, and zero telemetry. If you specifically want a
+            paid Steam app with full macOS Launchpad simulation, MyDockFinder is worth a look; if you prefer classic
+            heavy widget suites, Winstep Nexus remains an option.
+          </p>
+          <div class="cmp-actions">
+            <Button href={site.download}>
+              Download Muelle (Free)
+              <DownloadCount />
+              <Icon name="arrow-right" size={18} />
+            </Button>
+            <a class="cmp-secondary" href="/features">
+              Explore all features
+              <Icon name="arrow-right" size={14} />
+            </a>
+          </div>
+        </article>
+      </section>
+
+      <section class="cmp-faq" aria-labelledby="compare-faq-heading" data-r>
+        <h2 id="compare-faq-heading">Common comparison questions</h2>
+        <div class="cmp-faq-grid">
+          {
+            compareFaqs.map((item) => (
+              <article class="cmp-faq-card">
+                <h3>{item.question}</h3>
+                <p>{item.answer}</p>
+              </article>
+            ))
+          }
+        </div>
+      </section>
+    </Container>
+  </main>
+
+  <SiteFooter />
+</BaseLayout>
+
+<style>
+  .cmp-table-wrap {
+    margin-top: 64px;
+    border: 1px solid var(--color-line);
+    border-radius: 24px;
+    corner-shape: squircle;
+    background: var(--color-card);
+    overflow: hidden;
+  }
+
+  .cmp-scroll {
+    overflow-x: auto;
+  }
+
+  .cmp-table {
+    width: 100%;
+    min-width: 760px;
+    border-collapse: collapse;
+    font-size: 0.9375rem;
+    text-align: left;
+  }
+
+  .cmp-table th,
+  .cmp-table td {
+    padding: 15px 18px;
+    border-bottom: 1px solid var(--color-line);
+    vertical-align: top;
+    line-height: 1.45;
+  }
+
+  .cmp-table thead th {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-mute);
+    background: color-mix(in srgb, var(--color-fg) 3%, transparent);
+  }
+
+  .cmp-table tbody tr:last-child th,
+  .cmp-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .cmp-table tbody th {
+    font-weight: 700;
+    color: var(--color-fg);
+  }
+
+  .cmp-table td {
+    color: var(--color-mute);
+  }
+
+  .cmp-table .is-muelle {
+    color: var(--color-fg);
+    font-weight: 600;
+    background: color-mix(in srgb, var(--color-primary) 9%, transparent);
+  }
+
+  .cmp-table thead .is-muelle {
+    color: var(--color-signal);
+    font-weight: 700;
+  }
+
+  .cmp-grid {
+    display: grid;
+    gap: 20px;
+    margin-top: 32px;
+  }
+
+  @media (min-width: 900px) {
+    .cmp-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .cmp-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 30px;
+    border: 1px solid var(--color-line);
+    border-radius: 26px;
+    corner-shape: squircle;
+    background: var(--color-card);
+    line-height: 1.65;
+  }
+
+  .cmp-card h2 {
+    font-size: clamp(1.35rem, 2.3vw, 1.75rem);
+    line-height: 1.12;
+  }
+
+  .cmp-card p {
+    color: var(--color-mute);
+  }
+
+  .cmp-card strong {
+    color: var(--color-fg);
+  }
+
+  .cmp-card a:not([class]) {
+    color: var(--color-fg);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .cmp-card a:not([class]):hover {
+    color: var(--color-signal);
+  }
+
+  .cmp-card code {
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    color: var(--color-fg);
+  }
+
+  .cmp-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-signal) !important;
+  }
+
+  .cmp-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+    margin-top: auto;
+    padding-top: 8px;
+  }
+
+  .cmp-secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+  }
+
+  .cmp-secondary:hover {
+    color: var(--color-signal);
+  }
+
+  .cmp-faq {
+    margin-top: 72px;
+  }
+
+  .cmp-faq h2 {
+    font-size: clamp(1.6rem, 3vw, 2.25rem);
+    text-align: center;
+  }
+
+  .cmp-faq-grid {
+    display: grid;
+    gap: 16px;
+    margin-top: 32px;
+  }
+
+  @media (min-width: 900px) {
+    .cmp-faq-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  .cmp-faq-card {
+    padding: 24px;
+    border: 1px solid var(--color-line);
+    border-radius: 22px;
+    corner-shape: squircle;
+    background: var(--color-card);
+  }
+
+  .cmp-faq-card h3 {
+    font-size: 1.05rem;
+    line-height: 1.3;
+    letter-spacing: -0.02em;
+  }
+
+  .cmp-faq-card p {
+    margin-top: 10px;
+    color: var(--color-mute);
+    line-height: 1.6;
+    font-size: 0.94rem;
+  }
+</style>
+
+<script>
+  import { initReveal } from "@/scripts/reveal";
+
+  const root = document.querySelector<HTMLElement>("[data-compare]");
+  if (root) initReveal(root);
+</script>

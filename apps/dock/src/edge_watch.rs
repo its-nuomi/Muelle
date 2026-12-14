@@ -57,9 +57,8 @@ struct Edges {
     window: isize,
     /// The top strip of each hidden menu bar, by its window.
     tops: Vec<(isize, RECT)>,
-    /// The displays a hidden dock can be revealed on, and the edge it sits on.
-    screens: Vec<RECT>,
-    dock_edge: DockEdge,
+    /// The displays a hidden dock can be revealed on, each with its own edge.
+    screens: Vec<(RECT, DockEdge)>,
     pointer_screen: Option<RECT>,
     target: Option<Target>,
     entered: Option<Instant>,
@@ -69,14 +68,13 @@ static EDGES: Mutex<Edges> = Mutex::new(Edges {
     window: 0,
     tops: Vec::new(),
     screens: Vec::new(),
-    dock_edge: DockEdge::Bottom,
     pointer_screen: None,
     target: None,
     entered: None,
 });
 
 impl Edges {
-    fn at(&self, point: POINT, screen: Option<RECT>) -> Option<Target> {
+    fn at(&self, point: POINT, entry: Option<(RECT, DockEdge)>) -> Option<Target> {
         if let Some(&(bar, _)) = self.tops.iter().find(|(_, top)| {
             (top.left..top.right).contains(&point.x)
                 && (top.top..top.top + EDGE_DEPTH).contains(&point.y)
@@ -84,13 +82,13 @@ impl Edges {
             return Some(Target::MenuBar(bar));
         }
         // The menu bar, checked first, keeps the top corners.
-        screen
-            .filter(|screen| match self.dock_edge {
+        entry
+            .filter(|(screen, edge)| match edge {
                 DockEdge::Bottom => point.y >= screen.bottom - EDGE_DEPTH,
                 DockEdge::Left => point.x < screen.left + EDGE_DEPTH,
                 DockEdge::Right => point.x >= screen.right - EDGE_DEPTH,
             })
-            .map(Target::Dock)
+            .map(|(screen, _)| Target::Dock(screen))
     }
 
     /// Whether `point` is close to an edge that reveals something.
@@ -99,10 +97,10 @@ impl Edges {
         self.tops
             .iter()
             .any(|(_, top)| (top.left..top.right).contains(&point.x) && close(point.y, top.top))
-            || self.screens.iter().any(|screen| {
+            || self.screens.iter().any(|(screen, edge)| {
                 (screen.left..screen.right).contains(&point.x)
                     && (screen.top..screen.bottom).contains(&point.y)
-                    && match self.dock_edge {
+                    && match edge {
                         DockEdge::Bottom => close(point.y, screen.bottom - 1),
                         DockEdge::Left => close(point.x, screen.left),
                         DockEdge::Right => close(point.x, screen.right - 1),
@@ -111,13 +109,14 @@ impl Edges {
     }
 
     fn observe(&mut self, point: POINT, now: Instant) -> bool {
-        let screen = self.screens.iter().copied().find(|screen| {
+        let entry = self.screens.iter().copied().find(|(screen, _)| {
             (screen.left..screen.right).contains(&point.x)
                 && (screen.top..screen.bottom).contains(&point.y)
         });
+        let screen = entry.map(|(screen, _)| screen);
         let changed_screen = self.pointer_screen != screen;
         self.pointer_screen = screen;
-        let target = self.at(point, screen);
+        let target = self.at(point, entry);
         if target == self.target {
             return changed_screen;
         }
@@ -141,15 +140,20 @@ impl Edges {
         }
     }
 
-    fn set_screens(&mut self, screens: Vec<RECT>, edge: DockEdge) {
-        if let Some(Target::Dock(screen)) = self.target
-            && (!screens.contains(&screen) || edge != self.dock_edge)
-        {
-            self.target = None;
-            self.entered = None;
+    fn set_screens(&mut self, screens: Vec<(RECT, DockEdge)>) {
+        if let Some(Target::Dock(screen)) = self.target {
+            let old_edge = self
+                .screens
+                .iter()
+                .find(|(s, _)| *s == screen)
+                .map(|(_, e)| *e);
+            let new_edge = screens.iter().find(|(s, _)| *s == screen).map(|(_, e)| *e);
+            if new_edge.is_none() || new_edge != old_edge {
+                self.target = None;
+                self.entered = None;
+            }
         }
         self.screens = screens;
-        self.dock_edge = edge;
     }
 
     fn dwell(&mut self, point: POINT, now: Instant) -> Reveal {
@@ -177,9 +181,9 @@ pub fn set_menu_bar(bar: HWND, top: Option<RECT>) {
     lock().set_top(bar.0 as isize, top);
 }
 
-/// The displays a hidden dock can come out on, from `edge` of each.
-pub fn set_dock_monitors(screens: Vec<RECT>, edge: DockEdge) {
-    lock().set_screens(screens, edge);
+/// The displays a hidden dock can come out on, each with its own edge.
+pub fn set_dock_monitors(screens: Vec<(RECT, DockEdge)>) {
+    lock().set_screens(screens);
 }
 
 pub fn poll(point: POINT) -> Reveal {
@@ -380,22 +384,66 @@ mod tests {
                 ..screen
             }),
         );
-        edges.set_screens(vec![screen], DockEdge::Left);
+        edges.set_screens(vec![(screen, DockEdge::Left)]);
         assert_eq!(
-            edges.at(POINT { x: 0, y: 500 }, Some(screen)),
+            edges.at(POINT { x: 0, y: 500 }, Some((screen, DockEdge::Left))),
             Some(Target::Dock(screen))
         );
-        assert_eq!(edges.at(POINT { x: 900, y: 1079 }, Some(screen)), None);
         assert_eq!(
-            edges.at(POINT { x: 0, y: 0 }, Some(screen)),
+            edges.at(POINT { x: 900, y: 1079 }, Some((screen, DockEdge::Left))),
+            None
+        );
+        assert_eq!(
+            edges.at(POINT { x: 0, y: 0 }, Some((screen, DockEdge::Left))),
             Some(Target::MenuBar(1))
         );
-        edges.set_screens(vec![screen], DockEdge::Right);
+        edges.set_screens(vec![(screen, DockEdge::Right)]);
         assert_eq!(
-            edges.at(POINT { x: 1919, y: 500 }, Some(screen)),
+            edges.at(POINT { x: 1919, y: 500 }, Some((screen, DockEdge::Right))),
             Some(Target::Dock(screen))
         );
-        assert_eq!(edges.at(POINT { x: 0, y: 500 }, Some(screen)), None);
+        assert_eq!(
+            edges.at(POINT { x: 0, y: 500 }, Some((screen, DockEdge::Right))),
+            None
+        );
+    }
+
+    #[test]
+    fn each_display_can_watch_a_different_dock_edge() {
+        let left_screen = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let center_screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let right_screen = RECT {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        let mut edges = Edges::default();
+        edges.set_screens(vec![
+            (left_screen, DockEdge::Left),
+            (center_screen, DockEdge::Bottom),
+            (right_screen, DockEdge::Right),
+        ]);
+        let now = Instant::now();
+        edges.observe(POINT { x: -1920, y: 500 }, now);
+        assert_eq!(edges.target, Some(Target::Dock(left_screen)));
+        edges.observe(POINT { x: 900, y: 1079 }, now);
+        assert_eq!(edges.target, Some(Target::Dock(center_screen)));
+        edges.observe(POINT { x: 3839, y: 500 }, now);
+        assert_eq!(edges.target, Some(Target::Dock(right_screen)));
+        // Bottom edge of the right screen does not trigger when its edge is Right.
+        edges.observe(POINT { x: 2500, y: 1079 }, now);
+        assert_eq!(edges.target, None);
     }
 
     #[test]
@@ -413,7 +461,10 @@ mod tests {
             bottom: 1080,
         };
         let mut edges = Edges::default();
-        edges.set_screens(vec![laptop, monitor], DockEdge::Bottom);
+        edges.set_screens(vec![
+            (laptop, DockEdge::Bottom),
+            (monitor, DockEdge::Bottom),
+        ]);
         edges.set_top(
             1,
             Some(RECT {
@@ -428,7 +479,7 @@ mod tests {
         assert!(edges.near(at(960, 10)));
         // No bar on the monitor: its top edge reveals nothing.
         assert!(!edges.near(at(2880, 10)));
-        edges.set_screens(vec![laptop, monitor], DockEdge::Left);
+        edges.set_screens(vec![(laptop, DockEdge::Left), (monitor, DockEdge::Left)]);
         assert!(!edges.near(at(2880, 1079)));
         assert!(edges.near(at(1930, 540)));
     }
@@ -466,7 +517,7 @@ mod tests {
         let bottom = POINT { x: 700, y: 1079 };
         let mut edges = Edges::default();
         edges.set_top(1, Some(screen));
-        edges.set_screens(vec![screen], DockEdge::Bottom);
+        edges.set_screens(vec![(screen, DockEdge::Bottom)]);
         edges.observe(top, start);
         assert!(matches!(
             edges.dwell(top, start + MENU_DWELL),
@@ -519,7 +570,10 @@ mod tests {
             bottom: 824,
         };
         let mut edges = Edges::default();
-        edges.set_screens(vec![primary, secondary], DockEdge::Bottom);
+        edges.set_screens(vec![
+            (primary, DockEdge::Bottom),
+            (secondary, DockEdge::Bottom),
+        ]);
         let start = Instant::now();
         let left = POINT { x: -700, y: 823 };
         let right = POINT { x: 700, y: 1079 };
@@ -529,7 +583,7 @@ mod tests {
         assert!(
             matches!(edges.dwell(left, start + DWELL * 2), Reveal::Ready(Target::Dock(screen)) if screen == secondary)
         );
-        edges.set_screens(vec![primary], DockEdge::Bottom);
+        edges.set_screens(vec![(primary, DockEdge::Bottom)]);
         assert!(matches!(edges.dwell(left, start + DWELL * 3), Reveal::Idle));
     }
 
@@ -547,7 +601,10 @@ mod tests {
             ..primary
         };
         let mut edges = Edges::default();
-        edges.set_screens(vec![primary, secondary], DockEdge::Bottom);
+        edges.set_screens(vec![
+            (primary, DockEdge::Bottom),
+            (secondary, DockEdge::Bottom),
+        ]);
         let now = Instant::now();
         assert!(edges.observe(POINT { x: 700, y: 500 }, now));
         assert!(edges.observe(POINT { x: 2500, y: 500 }, now));
@@ -558,15 +615,15 @@ mod tests {
     #[test]
     fn pending_reveal_cancels_when_the_pointer_crosses_the_edge() {
         let mut edges = Edges::default();
-        edges.set_screens(
-            vec![RECT {
+        edges.set_screens(vec![(
+            RECT {
                 left: 0,
                 top: -900,
                 right: 1600,
                 bottom: 0,
-            }],
+            },
             DockEdge::Bottom,
-        );
+        )]);
         let start = Instant::now();
         assert!(edges.observe(POINT { x: 800, y: -1 }, start));
         assert!(matches!(

@@ -4,6 +4,8 @@ import SiteFooter from "@/components/layout/SiteFooter.astro";
 import SiteHeader from "@/components/layout/SiteHeader.astro";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 
+import { site } from "@/data/site";
+
 interface Props {
   title: string;
   description: string;
@@ -12,9 +14,35 @@ interface Props {
 }
 
 const { title, description, updated } = Astro.props;
+const normalizedPath =
+  Astro.url.pathname === "/" ? "/" : Astro.url.pathname.replace(/\/+$/, "");
+const canonical = new URL(normalizedPath, site.url).href;
+const parsedUpdated = new Date(updated);
+const isoUpdated = Number.isNaN(parsedUpdated.getTime())
+  ? undefined
+  : parsedUpdated.toISOString().slice(0, 10);
+
+const breadcrumbs = [
+  { name: "Home", href: "/" },
+  { name: title, href: normalizedPath },
+];
+
+const schema = [
+  {
+    "@type": "WebPage",
+    "@id": `${canonical}#page`,
+    name: `${title} — Muelle`,
+    url: canonical,
+    description,
+    isPartOf: { "@id": new URL("/#website", site.url).href },
+    about: { "@id": new URL("/#app", site.url).href },
+    inLanguage: "en",
+    ...(isoUpdated && { dateModified: isoUpdated }),
+  },
+];
 ---
 
-<BaseLayout title={`${title} - Muelle`} description={description} product={false}>
+<BaseLayout title={`${title} — Muelle`} description={description} product={false} {breadcrumbs} {schema}>
   <SiteHeader />
   <main id="main" class="py-16">
     <Container>

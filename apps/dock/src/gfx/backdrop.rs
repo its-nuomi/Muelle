@@ -25,6 +25,20 @@ impl Gfx {
         self.refresh_backdrops(root)
     }
 
+    /// Stronger recovery for existing composition windows (menu bar, popups):
+    /// on Windows 11 toggles `DWMWA_USE_HOSTBACKDROPBRUSH` off and back on so
+    /// DWM cannot treat a stale `TRUE` attribute as a no-op, then rebinds host
+    /// backdrop brushes. On Windows 10 only rebinds brushes without touching
+    /// `SetWindowCompositionAttribute` on a live composition HWND.
+    pub fn reset_window_backdrops(&self, hwnd: HWND, root: &ContainerVisual) -> Result<usize> {
+        if muelle_shell::system::is_windows_11()
+            && !muelle_shell::system::reset_host_backdrop(hwnd.0 as isize)
+        {
+            anyhow::bail!("no se pudo reiniciar el cristal de la ventana en DWM");
+        }
+        self.refresh_backdrops(root)
+    }
+
     /// Rebinds only existing host backdrop brushes, including nested popup
     /// surfaces. All backdrop brushes in Muelle are host brushes. Solid themes
     /// allocate no replacement brushes. Called only on a change event.
@@ -127,6 +141,10 @@ mod tests {
         assert_eq!(root.Children()?.Count()?, 1);
         // Repeated recovery replaces only a brush, not the visual tree.
         assert_eq!(gfx.refresh_window_backdrops(hwnd, &root)?, 1);
+        assert_eq!(root.Children()?.Count()?, 1);
+        let before_reset = visual.Brush()?;
+        assert_eq!(gfx.reset_window_backdrops(hwnd, &root)?, 1);
+        assert_ne!(visual.Brush()?, before_reset);
         assert_eq!(root.Children()?.Count()?, 1);
         Ok(())
     }

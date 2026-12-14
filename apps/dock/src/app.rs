@@ -24,15 +24,20 @@ mod display_apps;
 mod drag;
 mod events;
 mod feedback;
+mod folders;
 mod groups;
+mod icon_tiles;
 mod input;
 mod lifecycle;
 mod menus;
 mod mirrors;
 mod preferences;
 mod previews;
+mod recent_dedup;
 mod rendering;
+mod status_menus;
 mod system_menu;
+mod tint;
 mod visibility;
 mod weather;
 pub(crate) use weather::popup_signal as weather_popup_signal;
@@ -77,13 +82,14 @@ use windows::{
             HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, WM_APP,
         },
     },
-    core::PCWSTR,
+    core::{PCWSTR, w},
 };
 
 use crate::{
     assets::Visuals,
     edge_watch::EdgeWatch,
     flight::{Flight, Snapshot},
+    folder_stack_view::FolderStackView,
     gfx::{Gfx, LabelBrush},
     group_view::{DragGhost, GroupView},
     mascot,
@@ -97,16 +103,18 @@ use crate::{
 use menus::run_outside;
 
 pub use events::{
-    drag_enter, drag_leave, drag_over, drop_files, group_view_menu, group_view_moved,
-    group_view_press, group_view_press_lost, group_view_release, group_view_tick,
-    menu_bar_accessories_changed, menu_bar_accessories_reset, menu_bar_audio_changed,
-    menu_bar_bluetooth_changed, menu_bar_check_pointer, menu_bar_clicked, menu_bar_dismiss_island,
-    menu_bar_finish_hide, menu_bar_finish_panel_close, menu_bar_input_tick,
-    menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
-    menu_bar_monitor_tick, menu_bar_music_focus_lost, menu_bar_music_key,
-    menu_bar_music_levels_changed, menu_bar_pointer_moved, menu_bar_progress_tick,
-    menu_bar_registry_changed, menu_bar_scrolled, menu_bar_slider_press, menu_bar_slider_release,
-    menu_bar_tick, menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush,
+    drag_enter, drag_leave, drag_over, drop_files, folder_stack_menu, folder_stack_moved,
+    folder_stack_press, folder_stack_press_lost, folder_stack_release, folder_stack_scroll,
+    folder_stack_tick, group_view_menu, group_view_moved, group_view_press, group_view_press_lost,
+    group_view_release, group_view_tick, menu_bar_accessories_changed, menu_bar_accessories_reset,
+    menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_check_pointer,
+    menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island, menu_bar_finish_hide,
+    menu_bar_finish_panel_close, menu_bar_input_tick, menu_bar_island_hover_tick,
+    menu_bar_media_changed, menu_bar_mirror_event, menu_bar_monitor_tick, menu_bar_music_char,
+    menu_bar_music_focus_lost, menu_bar_music_key, menu_bar_music_levels_changed,
+    menu_bar_pointer_moved, menu_bar_progress_tick, menu_bar_registry_changed, menu_bar_scrolled,
+    menu_bar_seconds_tick, menu_bar_slider_press, menu_bar_slider_release, menu_bar_tick,
+    menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush, menu_bar_wifi_changed,
     multi_window_view_dismiss, multi_window_view_middle_click, multi_window_view_press,
     multi_window_view_release, multi_window_view_scroll, multi_window_view_tick,
 };
@@ -135,6 +143,10 @@ const PBT_APMPOWERSTATUSCHANGE: usize = 0x000A;
 const PBT_POWERSETTINGCHANGE: usize = 0x8013;
 
 const WINDOW_CLASS: PCWSTR = muelle_shell::dock_link::DOCK_WINDOW_CLASS;
+/// Dedicated class for the Dock's replaceable visual composition surface so
+/// `FindWindowW(WINDOW_CLASS, ...)` always resolves to the permanent input/control
+/// window and destroying a stale visual HWND never triggers `WM_DESTROY` shutdown.
+const VISUAL_WINDOW_CLASS: PCWSTR = w!("MuelleVisualWindow");
 const APPBAR_CALLBACK: u32 = WM_APP + 1;
 const TASKBAR_TAKEN: u32 = WM_APP + 2;
 const BIN_CHANGED: u32 = WM_APP + 3;
@@ -249,6 +261,7 @@ const WEATHER_TIMER: usize = 21;
 /// The Dock's clock, on the next minute.
 const CLOCK_TIMER: usize = 23;
 const BACKDROP_STARTUP_TIMER: usize = 22;
+const TINT_TIMER: usize = 24;
 const EDGE_TIMER: usize = 15;
 /// The charger act at most this often, however many times it is plugged.
 const CHARGING_AGAIN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
@@ -300,6 +313,7 @@ const MERGE_SIDE: f32 = 0.25;
 const GROUP_LABEL_CHARS: usize = 48;
 
 const START_ID: &str = "muelle:start";
+const LAUNCHPAD_ID: &str = "muelle:launchpad";
 const WINDOW_ID_PREFIX: &str = "muelle:window:";
 const WINDOW_TITLE_CHARS: usize = 40;
 /// Fraction of a thumbnail slot covered by the app badge (see `scene`).
@@ -327,6 +341,16 @@ const CMD_END_TASK: u32 = 18;
 const CMD_HIDE_FIXED: u32 = 19;
 const CMD_ADD_SEPARATOR: u32 = 10;
 const CMD_REMOVE_SEPARATOR: u32 = 21;
+const CMD_ADD_FOLDER: u32 = 22;
+const CMD_PINNED_FOLDER_REMOVE: u32 = 23;
+const CMD_FOLDER_SORT_NAME: u32 = 24;
+const CMD_FOLDER_SORT_ADDED: u32 = 25;
+const CMD_FOLDER_SORT_MODIFIED: u32 = 26;
+const CMD_FOLDER_SORT_KIND: u32 = 27;
+const CMD_FOLDER_VIEW_GRID: u32 = 28;
+const CMD_FOLDER_VIEW_FAN: u32 = 29;
+const CMD_FOLDER_VIEW_LIST: u32 = 30;
+const CMD_ICON_COLOR: u32 = 31;
 const CMD_WINDOW: u32 = 100;
 /// Jump list entries start here, after any window command.
 const CMD_JUMP: u32 = 1000;
@@ -407,9 +431,13 @@ enum Role {
     /// Pinned apps gathered in one icon; a click unfolds them.
     Group,
     Start,
+    /// Opens the full-screen launcher.
+    Launchpad,
     /// A minimized window, shown as a live thumbnail.
     Window,
     Folder,
+    /// A real Windows folder pinned to the dock; opens as a stack (issue #176).
+    PinnedFolder,
     /// The shortcuts folder: a click opens its contents as a menu.
     Shortcuts,
     Trash,
@@ -432,6 +460,7 @@ fn window_of(id: &str) -> Option<isize> {
 pub(crate) enum Outside {
     Open(String),
     OpenStart,
+    OpenLaunchpad,
     Activate(Vec<isize>),
     Minimize(Vec<isize>),
     EndTask(PreparedEndTask),
@@ -448,18 +477,42 @@ pub(crate) enum Outside {
     /// The shortcuts folder's contents, as a menu beside its icon.
     FolderMenu {
         folder: String,
+        sort: muelle_config::FolderSort,
         anchor: POINT,
         placement: menu::Placement,
         dark: bool,
     },
+    /// Asks the user to pick a folder to pin to the dock (issue #176).
+    PickPinnedFolder,
+    /// Windows' color dialog for a Dock item's tile (#195).
+    PickIconColor {
+        id: String,
+        initial: Option<[u8; 3]>,
+    },
+    /// Starts an OLE drag out of a folder stack (issue #176).
+    DragFile(String),
     InputMenu {
         gfx: Gfx,
         anchor: POINT,
         look: crate::appearance::Look,
     },
+    /// Hide the part of the island right-clicked, or open its Settings page.
+    IslandMenu {
+        gfx: Gfx,
+        anchor: POINT,
+        look: crate::appearance::Look,
+        section: crate::menubar::IslandSection,
+    },
+    /// The speaker's or the battery's menu on the menu bar.
+    StatusMenu {
+        gfx: Gfx,
+        anchor: POINT,
+        look: crate::appearance::Look,
+        kind: crate::menubar::StatusMenu,
+    },
     QuitDock,
     OpenSettings {
-        weather: bool,
+        page: crate::shell_work::SettingsPage,
         point: POINT,
     },
     OpenAsAdmin(String),
@@ -474,6 +527,13 @@ pub(crate) enum Outside {
     /// The menu under the menu bar's circle.
     SystemMenu(system_menu::Request),
 }
+
+/// The per-app tiles chosen by hand, when every icon is on a tile (#195).
+/// What every tile is made of, and the colors chosen for single ones.
+type IconTiles = (
+    crate::tiles::Style,
+    std::collections::BTreeMap<String, String>,
+);
 
 pub(crate) struct MenuRequest {
     gfx: Gfx,
@@ -527,11 +587,18 @@ enum MenuTarget {
         jump: Vec<jumplist::Target>,
     },
     Dock,
+    /// The colors of a Dock item's tile (#195).
+    IconColor {
+        id: String,
+    },
 }
 
 struct Asset {
     icon: Option<CompositionSurfaceBrush>,
     label: Option<LabelBrush>,
+    /// Text used to render `label`, kept so mirrors on a different screen edge
+    /// can build an edge-oriented tooltip without re-querying the shell.
+    label_text: String,
     /// A group's apps when its tile was drawn; empty for anything else.
     drawn_for: Vec<String>,
 }
@@ -559,6 +626,7 @@ enum DropAction {
     Recycle,
     Transfer { folder: String, copy: bool },
     Pin { id: String, before: Option<String> },
+    PinFolder(String),
 }
 
 impl DropAction {
@@ -574,7 +642,7 @@ impl DropAction {
                     DROPEFFECT_MOVE
                 }
             }
-            Self::Pin { .. } => DROPEFFECT_LINK,
+            Self::Pin { .. } | Self::PinFolder(_) => DROPEFFECT_LINK,
         }
     }
 }
@@ -610,6 +678,10 @@ struct StageKey {
     indicators: bool,
     /// The cards at the Dock's end, in order (`Config::dock_widgets`).
     widgets: Vec<muelle_config::DockWidget>,
+    /// The weather card without its place and conditions (#198).
+    weather_compact: bool,
+    /// Every icon on a tile, with the colors chosen by hand (#195).
+    tiles: Option<IconTiles>,
     entries: Vec<Entry>,
 }
 
@@ -726,6 +798,7 @@ struct ReorderMotion {
 
 pub(crate) struct App {
     visual: HWND,
+    owns_visual: bool,
     input: HWND,
     gfx: Gfx,
     target: DesktopWindowTarget,
@@ -772,6 +845,8 @@ pub(crate) struct App {
     /// Scale, theme, icon size and dock edge the assets were drawn for
     /// (labels point at their icon, so they depend on the edge).
     assets_for: Option<(f32, crate::appearance::Look, u32, DockEdge)>,
+    /// The tiles the assets were drawn with (`StageKey::tiles`).
+    tiles_for: Option<IconTiles>,
     placeholder: Option<CompositionSurfaceBrush>,
     remove_label: Option<LabelBrush>,
     config: Config,
@@ -783,6 +858,7 @@ pub(crate) struct App {
     incoming: Vec<String>,
     /// What dropping `incoming` between icons would pin.
     incoming_pin: Option<String>,
+    incoming_folder: Option<String>,
     /// Something (files, text, an image) is being dragged over the dock.
     drag_over: bool,
     /// The entry a drag is resting on, which springs open on `SPRING_TIMER`.
@@ -821,6 +897,9 @@ pub(crate) struct App {
     /// on its edge, as its screen rectangle. Forgotten when the displays
     /// change and it is no longer one of them (see `remembered_display`).
     dock_display: Option<RECT>,
+    /// Cached screen-rect to display-interface-id mapping for per-display edge
+    /// lookup without per-frame Win32 display queries (issue #194).
+    display_ids: Vec<(RECT, String)>,
     /// With "follow the focused window", the display of the last window of
     /// the user's that was in front. Kept while the desktop or the dock is.
     followed_display: Option<RECT>,
@@ -832,6 +911,7 @@ pub(crate) struct App {
     started: bool,
     stage: Option<Stage>,
     backdrop_startup: backdrops::StartupRecovery,
+    recent_dedup: recent_dedup::RecentDedup,
     hovering: bool,
     hovered: Option<usize>,
     preview_candidate: Option<String>,
@@ -841,6 +921,10 @@ pub(crate) struct App {
     /// The group whose view a press on the dock closed: releasing on that
     /// group then leaves it closed rather than opening it again.
     group_was_open: Option<String>,
+    /// A pinned folder's contents unfolded as a grid or fan (issue #176).
+    folder_stack: Option<FolderStackView>,
+    /// The pinned folder whose stack a press on the dock closed.
+    folder_stack_was_open: Option<String>,
     /// The icon following the pointer while an app is dragged out of a group.
     ghost: Option<DragGhost>,
     menu_open: bool,

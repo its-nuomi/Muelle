@@ -6,13 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use muelle_config::{Appearance, Config, Glass, Hotkey, SearchConfig, SearchMonitor, SearchTheme};
+use muelle_config::{
+    Appearance, Config, Glass, Hotkey, SearchConfig, SearchMonitor, SearchStyle, SearchTheme,
+};
 use muelle_shell::power;
 use muelle_shell::search_link;
 use muelle_shell::system::{accent_color, transparency_enabled, uses_light_theme};
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
@@ -28,21 +31,22 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_OEM_COMMA, VK_PRIOR,
-    VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
+    SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LBUTTON, VK_NEXT, VK_OEM_COMMA,
+    VK_PRIOR, VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GetCaretBlinkTime, GetCursorPos, GetForegroundWindow, GetMessageW,
     HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, SC_CLOSE, SC_KEYMENU, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    PostQuitMessage, RegisterClassW, SC_CLOSE, SC_KEYMENU, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
+    SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetForegroundWindow, SetPropW, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
     TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SYSCHAR, WM_SYSCOMMAND, WM_TIMER, WNDCLASSW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCHAR, WM_SYSCOMMAND,
+    WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{Error, Result, w};
+use windows::core::{BOOL, Error, Result, w};
 
 use crate::contents;
 use crate::dictionary::{self, Definition, Dictionary};
@@ -50,13 +54,21 @@ use crate::history::History;
 use crate::icons::{self, Loaded};
 use crate::index;
 use crate::input::{self, Edit, Typing, key_down};
+use crate::launchpad::{Hidden, Pins, Slot};
+use crate::mirror::Mirror;
 use crate::render::{self, Layout, Look, Renderer, View};
 use crate::search::{
     self, Contents, Entries, Entry, Extras, Kind, MAX_ROWS, Narrowing, Query, Row,
 };
+use crate::state::{DROP_MS, HOLD_MS, Held, Launch};
 use crate::strings::{self, Strings};
 use crate::textfield::TextField;
-use crate::{dates, hotkey, shell};
+use crate::uninstall::{self, Removal};
+use crate::winkey::WinKey;
+use crate::{dates, hotkey, shell, surface};
+use muelle_shell::tiles;
+
+mod launch;
 
 const WM_APP_INDEX: u32 = WM_APP + 2;
 const WM_APP_ICON: u32 = WM_APP + 3;
@@ -78,6 +90,21 @@ const RESUME_AFTER_MS: u32 = 30_000;
 const REST_TIMER: usize = 3;
 const REST_AFTER_MS: u32 = 3_000;
 const ICON_CACHE_LIMIT: usize = 1000;
+/// Hides the launcher once it has faded out.
+const LEAVE_TIMER: usize = 4;
+/// Opens an item's menu once the left button has been held on it this long,
+/// without moving further than `HOLD_SLACK`.
+const HOLD_TIMER: usize = 6;
+/// Puts a let go icon back on the page once it has settled.
+const DROP_TIMER: usize = 7;
+const HOLD_SLACK: f32 = 8.0;
+/// Puts the dock above the launcher again while it slides into view.
+const RAISE_TIMER: usize = 5;
+/// Moves on the fade of the wallpaper behind the launcher.
+const FADE_TIMER: usize = 8;
+const FADE_EVERY_MS: u32 = 15;
+const RAISE_EVERY_MS: u32 = 60;
+const RAISE_TIMES: u32 = 12;
 
 enum IndexUpdate {
     Apps(Vec<Entry>),
@@ -125,6 +152,10 @@ fn spawn_indexer(window: HWND) -> (Sender<(u64, index::Options)>, Receiver<Index
 enum Action {
     None,
     Show,
+    /// Open as the full-screen launcher.
+    Launch,
+    /// Locking, sleeping and the like.
+    Session(fn() -> Result<()>),
     Hide,
     /// The result list changed, so resize and redraw.
     Refresh,
@@ -132,6 +163,8 @@ enum Action {
     /// Hide the window, then open the target.
     Open(String),
     Reveal(String),
+    RunAsAdmin(String),
+    Uninstall(Removal),
     OpenSettings,
 }
 
@@ -140,6 +173,8 @@ struct App {
     config: SearchConfig,
     /// The dock's theme, which the search window shares.
     appearance: Appearance,
+    /// The icons' tiles, which the dock's settings choose for both.
+    tiles: Option<tiles::Style>,
     strings: &'static Strings,
     config_path: PathBuf,
     /// When the settings file was last changed, as of reading it.
@@ -151,6 +186,28 @@ struct App {
     selected: usize,
     /// The category the results are narrowed to.
     only: Option<Kind>,
+    /// Set while the window is the full-screen launcher.
+    launch: Option<Launch>,
+    /// Set while the launcher is fading out.
+    leaving: bool,
+    /// How many more times to put the dock above the launcher.
+    raises: u32,
+    /// Where the left button is being held, and whether that has already
+    /// opened a menu.
+    press: Option<(f32, f32)>,
+    held: bool,
+    /// Apps left out of the launcher.
+    hidden: Hidden,
+    /// Something was uninstalled, so the list of apps is out of date.
+    apps_changed: bool,
+    /// Wheel movement not yet enough to turn a page, and when one last turned.
+    wheel: i32,
+    turned: Option<Instant>,
+    pins: Pins,
+    /// The dock's pinned apps, suggested to the launcher.
+    dock_pins: Vec<String>,
+    /// The dock's process, whose windows stay above the launcher.
+    dock: u32,
 
     apps: Vec<Entry>,
     files: Vec<Entry>,
@@ -199,6 +256,10 @@ struct App {
 
     /// The shortcut that was actually registered.
     hotkey: Option<Hotkey>,
+    /// The wallpaper behind the launcher, while it is open over one.
+    mirror: Option<Mirror>,
+    /// Set while the Windows key opens the launcher.
+    win_key: Option<WinKey>,
 
     scale: f32,
     look: Look,
@@ -219,7 +280,7 @@ fn with_app<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
 }
 
 /// Runs the search process until the dock `dock` exits or search is turned off.
-pub fn run(dock: u32) -> Result<()> {
+pub fn run(dock_id: u32) -> Result<()> {
     // SAFETY: Standard window creation and message loop on this one thread;
     // the names are static and the handles live as long as the process.
     unsafe {
@@ -230,7 +291,7 @@ pub fn run(dock: u32) -> Result<()> {
         if owned.0 != 0 && owned.0 != 0x80 {
             return Ok(());
         }
-        let dock = OpenProcess(PROCESS_SYNCHRONIZE, false, dock)?;
+        let dock = OpenProcess(PROCESS_SYNCHRONIZE, false, dock_id)?;
 
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -266,7 +327,7 @@ pub fn run(dock: u32) -> Result<()> {
             Some(instance),
             None,
         )?;
-        install(window, config, config_path)?;
+        install(window, config, config_path, dock_id)?;
         close_with(dock, window);
 
         let mut message = MSG::default();
@@ -304,14 +365,16 @@ fn load(path: &Path) -> Option<Config> {
 }
 
 /// Creates the state, claims the shortcut and starts indexing.
-fn install(window: HWND, config: Config, config_path: PathBuf) -> Result<()> {
+fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Result<()> {
     let (indexer, index_updates) = spawn_indexer(window);
     let (icon_requests, icon_results) = icons::spawn(window, WM_APP_ICON);
     let (content_requests, content_responses) = contents::spawn(window, WM_APP_CONTENTS);
     let strings = strings::for_language(config.language);
     let appearance = config.appearance;
+    let tiles = chosen_tiles(&config);
+    let dock_pins = config.pinned;
     let config = config.search;
-    let look = look(&config, appearance);
+    let look = look(&config, appearance, tiles);
     let registered = hotkey::register(window, config.shortcut());
     let history_path = config_path.with_file_name("search-history.tsv");
     let host_backdrop = init_window_style(window);
@@ -321,14 +384,27 @@ fn install(window: HWND, config: Config, config_path: PathBuf) -> Result<()> {
         config_stamp: modified(&config_path),
         config,
         appearance,
+        tiles,
         strings,
+        hidden: Hidden::load(config_path.with_file_name("launchpad-hidden.txt")),
         config_path,
-        history: History::load(history_path),
+        history: History::load(history_path.clone()),
         renderer: Renderer::new()?,
         field: TextField::default(),
         rows: Vec::new(),
         selected: 0,
         only: None,
+        launch: None,
+        leaving: false,
+        raises: 0,
+        press: None,
+        held: false,
+        apps_changed: false,
+        wheel: 0,
+        turned: None,
+        pins: Pins::load(history_path.with_file_name("launchpad-pins.txt")),
+        dock_pins,
+        dock,
         apps: index::settings(strings),
         files: Vec::new(),
         narrowing: Narrowing::default(),
@@ -358,6 +434,8 @@ fn install(window: HWND, config: Config, config_path: PathBuf) -> Result<()> {
         max_rows: MAX_ROWS,
         max_panel: MAX_PANEL,
         hotkey: registered,
+        mirror: None,
+        win_key: None,
         scale: 1.0,
         look,
         host_backdrop,
@@ -365,6 +443,7 @@ fn install(window: HWND, config: Config, config_path: PathBuf) -> Result<()> {
         last_mouse: (0, 0),
         typing: Typing::default(),
     };
+    app.watch_win_key();
     app.rebuild_index(true);
     app.look.glass = effective_glass(
         app.look.glass,
@@ -407,7 +486,7 @@ fn effective_glass(glass: Glass, host_backdrop: bool, auto_theme: bool) -> Glass
 
 /// How the window looks: the theme chosen for it or else the dock's, and the
 /// user's accent colour for the selection, as the dock's menus use it.
-fn look(config: &SearchConfig, appearance: Appearance) -> Look {
+fn look(config: &SearchConfig, appearance: Appearance, tiles: Option<tiles::Style>) -> Look {
     let system_light = uses_light_theme();
     let chosen = chosen_appearance(config.theme, appearance);
     let theme = muelle_config::resolve(chosen, system_light, transparency_enabled());
@@ -416,6 +495,7 @@ fn look(config: &SearchConfig, appearance: Appearance) -> Look {
     } else {
         Glass::Solid
     };
+    let accent = accent_color().map_or((10, 132, 255), |[r, g, b]| (r, g, b));
     Look {
         width: config.width as f32,
         compact: config.compact,
@@ -426,13 +506,28 @@ fn look(config: &SearchConfig, appearance: Appearance) -> Look {
         // The default density is the material's own (see `render::Look`).
         opacity: config.opacity as f32 / SearchConfig::default().opacity as f32,
         corners: config.corners as f32,
-        accent: accent_color().map_or((10, 132, 255), |[r, g, b]| (r, g, b)),
+        accent,
+        blur: config.launch_blur,
+        mirrored: false,
+        dim: config.launch_dim.min(80) as f32 / 100.0,
+        tiles,
     }
+}
+
+/// What the dock's icons are on, which the launcher's follow. `None` keeps
+/// each app's own icon.
+fn chosen_tiles(config: &Config) -> Option<tiles::Style> {
+    config.icon_tiles.then(|| tiles::Style::of(config))
 }
 
 /// Leaves the window's shape to the renderer and enables host backdrop once
 /// at window creation. Returns whether the OS accepted host backdrop.
 fn init_window_style(window: HWND) -> bool {
+    // Tells the shell the same, however much of the screen the window covers.
+    // SAFETY: A property on our own window; any non-null value sets it.
+    unsafe {
+        let _ = SetPropW(window, w!("NonRudeHWND"), Some(HANDLE(window.0)));
+    }
     unsafe fn set<T>(
         window: HWND,
         attribute: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE,
@@ -451,7 +546,10 @@ fn init_window_style(window: HWND) -> bool {
     }
     // SAFETY: Attributes of our own window.
     unsafe {
+        // Windows' own fade would run over the launcher's.
+        set(window, DWMWA_TRANSITIONS_FORCEDISABLED, BOOL::from(true));
         // The renderer rounds the corners and draws the edge itself.
+        set(window, DWMWA_TRANSITIONS_FORCEDISABLED, BOOL::from(true));
         set(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
         // DWMWA_COLOR_NONE
         set(window, DWMWA_BORDER_COLOR, 0xffff_fffe_u32);
@@ -475,17 +573,31 @@ fn style_window(window: HWND, look: Look, host_backdrop: bool, auto_theme: bool)
 }
 
 impl App {
+    /// Takes the Windows key for the launcher, or gives it back, as the
+    /// settings say.
+    fn watch_win_key(&mut self) {
+        let wanted = self.config.windows_key && self.config.style != SearchStyle::Spotlight;
+        if !wanted {
+            self.win_key = None;
+        } else if self.win_key.is_none() {
+            self.win_key = WinKey::watch(self.window);
+        }
+    }
+
     /// Puts new settings into effect.
     fn apply(&mut self, config: Config) {
         let strings = strings::for_language(config.language);
         let language_changed = !std::ptr::eq(strings, self.strings);
         self.strings = strings;
         self.appearance = config.appearance;
+        self.tiles = chosen_tiles(&config);
+        self.dock_pins = config.pinned;
         let shortcut_changed = config.search.shortcut() != self.config.shortcut();
         self.config = config.search;
         if shortcut_changed || self.hotkey.is_none() {
             self.hotkey = hotkey::register(self.window, self.config.shortcut());
         }
+        self.watch_win_key();
         if language_changed {
             // The settings pages are listed under their translated names.
             self.apps.retain(|entry| entry.kind != Kind::Setting);
@@ -496,7 +608,7 @@ impl App {
             self.index_options = options;
             self.rebuild_index(true);
         }
-        self.look = look(&self.config, self.appearance);
+        self.look = look(&self.config, self.appearance, self.tiles);
         self.forget_lookups();
     }
 
@@ -538,6 +650,8 @@ impl App {
                 IndexUpdate::Files(..) => {}
             }
         }
+        self.preload_icons();
+        self.list_apps();
         if self.search_dirty {
             return Action::Redraw;
         }
@@ -780,7 +894,8 @@ impl App {
                 self.renderer.add_icon(loaded.target, icon);
             }
         }
-        if visible_changed {
+        // The launcher's grid shows far more than the result rows.
+        if visible_changed || self.launch.is_some() {
             Action::Redraw
         } else {
             Action::None
@@ -788,20 +903,21 @@ impl App {
     }
 
     /// Chooses where to appear, on the screen picked in the settings.
-    fn prepare_show(&mut self) -> RECT {
+    fn prepare_show(&mut self, launcher: bool) -> RECT {
         let age = Duration::from_secs(u64::from(self.config.refresh_minutes) * 60);
-        if self.indexed_at.elapsed() > age {
+        if std::mem::take(&mut self.apps_changed) || self.indexed_at.elapsed() > age {
             self.rebuild_index(false);
         }
         // Windows may have switched between light and dark, or changed its
         // accent colour; the dictionary may have been added since starting.
-        self.look = look(&self.config, self.appearance);
+        self.look = look(&self.config, self.appearance, self.tiles);
         if self.dictionary_worker.is_none() {
             self.dictionary_worker = Dictionary::installed()
                 .map(|dict| dictionary::spawn(self.window, WM_APP_DICTIONARY, dict));
         }
         self.only = None;
-        if self.config.keep_query {
+        self.launch = None;
+        if self.config.keep_query && !launcher {
             self.field.select_all();
         } else {
             self.field.clear();
@@ -830,8 +946,23 @@ impl App {
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
         }
         self.last_mouse = (cursor.x, cursor.y);
-        let work = info.rcWork;
+        let work = if launcher {
+            // One row short of the screen, under the menu bar: a window that
+            // covers it all is taken for a fullscreen app, and games,
+            // wallpapers and recorders then pause or close things.
+            RECT {
+                top: info.rcMonitor.top + 1,
+                ..info.rcMonitor
+            }
+        } else {
+            info.rcWork
+        };
         self.scale = dpi_x as f32 / 96.0;
+        if launcher {
+            // The launcher grows with the screen, as Launchpad does.
+            let height = (work.bottom - work.top) as f32 / self.scale;
+            self.scale *= (height / 1080.0).clamp(1.0, 1.35);
+        }
         let screen_width = (work.right - work.left) as f32 / self.scale;
         self.look.width = self.look.width.min(screen_width - 16.0);
         let top = work.top + (work.bottom - work.top) * self.config.position as i32 / 100;
@@ -845,6 +976,11 @@ impl App {
         // Files may have changed since the window was last open.
         self.forget_lookups();
         self.run_search();
+        if launcher {
+            let size = |pixels: i32| pixels as f32 / self.scale;
+            self.open_launch(size(work.right - work.left), size(work.bottom - work.top));
+            return work;
+        }
 
         let (width, height) = self.pixel_size();
         let left = work.left + (work.right - work.left - width) / 2;
@@ -890,6 +1026,12 @@ impl App {
     }
 
     fn pixel_size(&self) -> (i32, i32) {
+        if let Some(launch) = &self.launch {
+            return (
+                (launch.width * self.scale).round() as i32,
+                (launch.height * self.scale).round() as i32,
+            );
+        }
         let height = self.layout().height;
         (
             (self.look.width * self.scale).round() as i32,
@@ -898,9 +1040,13 @@ impl App {
     }
 
     fn paint(&mut self) {
+        if self.launch.as_mut().is_some_and(|l| l.let_go(false)) {
+            self.time_drop();
+        }
         let panel_height = self.panel_height();
         let chips = self.chips();
         let view = View {
+            hidden: &self.hidden,
             strings: self.strings,
             chips: &chips,
             only: self.only,
@@ -913,8 +1059,16 @@ impl App {
             caret_visible: self.caret_visible,
             indexing: self.indexing,
             look: self.look,
+            launch: self.launch.as_ref(),
         };
         self.renderer.paint(self.window, self.scale, &view);
+    }
+
+    fn time_drop(&self) {
+        // SAFETY: A timer on our own window.
+        unsafe {
+            SetTimer(Some(self.window), DROP_TIMER, DROP_MS, None);
+        }
     }
 
     fn activate(&mut self, reveal: bool) -> Action {
@@ -946,11 +1100,7 @@ impl App {
             _ => {}
         }
         if self.config.learn && !matches!(entry.kind, Kind::Url | Kind::Web) {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            self.history.record(&self.field.text(), &entry.target, now);
-            self.history.save();
+            self.record(&self.field.text(), &entry.target);
         }
         self.field.clear();
         if reveal {
@@ -958,6 +1108,15 @@ impl App {
         } else {
             Action::Open(entry.target)
         }
+    }
+
+    /// Remembers that `target` was opened after typing `query`.
+    fn record(&mut self, query: &str, target: &str) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.history.record(query, target, now);
+        self.history.save();
     }
 
     fn move_selection(&mut self, step: isize) -> Action {
@@ -972,6 +1131,9 @@ impl App {
     /// Called after any change to the text. Marks search dirty and lets Windows
     /// coalesce queued typing/backspace bursts before running one search + paint.
     fn edited(&mut self) -> Action {
+        if let Some(launch) = &mut self.launch {
+            launch.popup = None;
+        }
         self.search_dirty = true;
         Action::Redraw
     }
@@ -989,6 +1151,9 @@ impl App {
                     None => Action::None,
                 },
             };
+        }
+        if let Some(action) = self.grid_key(key) {
+            return action;
         }
         match key {
             // The chips change to show their shortcuts.
@@ -1024,9 +1189,31 @@ impl App {
         self.edited()
     }
 
+    /// Where a mouse message happened, in device independent pixels.
+    fn point(&self, lparam: LPARAM) -> (f32, f32) {
+        let x = (lparam.0 as i16) as f32 / self.scale;
+        let y = ((lparam.0 >> 16) as i16) as f32 / self.scale;
+        (x, y)
+    }
+
+    /// The same, measured from the corner of the results.
+    fn point_in_results(&self, lparam: LPARAM) -> (f32, f32) {
+        let (x, y) = self.point(lparam);
+        match &self.launch {
+            Some(launch) => {
+                let (left, top) = launch.panel_origin(self.look.width);
+                (x - left, y - top)
+            }
+            None => (x, y),
+        }
+    }
+
     /// The row under a mouse message, if any.
     fn row_under(&self, lparam: LPARAM) -> Option<usize> {
-        let y = ((lparam.0 >> 16) as i16) as f32 / self.scale;
+        let (x, y) = self.point_in_results(lparam);
+        if x < 0.0 || x >= self.look.width {
+            return None;
+        }
         self.layout().row_at(y)
     }
 
@@ -1042,6 +1229,10 @@ impl App {
             return Action::None;
         }
         self.last_mouse = (cursor.x, cursor.y);
+        if self.on_grid() || self.launch.as_ref().is_some_and(|l| l.popup.is_some()) {
+            let (x, y) = self.point(lparam);
+            return self.grid_moved(x, y);
+        }
         match self.row_under(lparam) {
             Some(row) if row != self.selected => {
                 self.selected = row;
@@ -1053,8 +1244,19 @@ impl App {
 
     fn clicked(&mut self, lparam: LPARAM) -> Action {
         self.ensure_search_current();
-        let x = (lparam.0 as i16) as f32 / self.scale;
-        let y = ((lparam.0 >> 16) as i16) as f32 / self.scale;
+        if self.on_grid() {
+            let (x, y) = self.point(lparam);
+            return self.grid_clicked(x, y);
+        }
+        let (x, y) = self.point(lparam);
+        if let Some(action) = self.popup_clicked(x, y) {
+            return action;
+        }
+        let (x, y) = self.point_in_results(lparam);
+        let outside = x < 0.0 || x >= self.look.width || y < 0.0 || y >= self.layout().height;
+        if self.launch.is_some() && outside {
+            return Action::Hide;
+        }
         if let Some(kind) = self.renderer.chip_at(&self.chips(), x, y) {
             return self.narrow(Some(kind));
         }
@@ -1072,15 +1274,16 @@ impl App {
     }
 }
 
-fn show(window: HWND) {
+fn show(window: HWND, launcher: bool) {
     // Pick up edits made to the settings file since it was last read.
     let changed = with_app(|app| modified(&app.config_path) != app.config_stamp);
     if changed == Some(true) {
         reload(window);
     }
-    let Some(area) = with_app(App::prepare_show) else {
+    let Some(area) = with_app(|app| app.prepare_show(launcher)) else {
         return;
     };
+    drop(with_app(|app| app.mirror.take()));
     if let Some((look, host_backdrop, auto_theme)) = with_app(|app| {
         (
             app.look,
@@ -1094,36 +1297,151 @@ fn show(window: HWND) {
             app.look.glass = glass;
         });
     }
+    let animate = launcher && animations_on();
     let size = (area.right - area.left, area.bottom - area.top);
     with_app(|app| app.window_size = size);
-    // SAFETY: Placing, focusing and timing our own window.
+    // SAFETY: Placing and timing our own window.
     unsafe {
         let _ = KillTimer(Some(window), REST_TIMER);
+        let _ = KillTimer(Some(window), LEAVE_TIMER);
+        // Moved into place unseen, so the first thing seen is a finished
+        // picture of the right size.
+        if IsWindowVisible(window).as_bool() {
+            let _ = ShowWindow(window, SW_HIDE);
+        }
         let _ = SetWindowPos(
             window,
             Some(HWND_TOPMOST),
             area.left,
             area.top,
-            size.0,
-            size.1,
-            SWP_SHOWWINDOW,
+            area.right - area.left,
+            area.bottom - area.top,
+            SWP_NOACTIVATE,
         );
+    }
+    // Made before the first picture, which depends on whether there is one.
+    let mirror = launcher.then(|| Mirror::new(area)).flatten();
+    let mirrored = mirror.is_some();
+    with_app(|app| app.look.mirrored = mirrored);
+    let slides = animations_on();
+    with_app(|app| {
+        app.leaving = false;
+        app.renderer.reset_pages(slides);
+        app.paint();
+        app.renderer.settle(!animate);
+    });
+    // SAFETY: Showing, focusing and timing our own window.
+    unsafe {
+        let _ = ShowWindow(window, SW_SHOW);
         let _ = SetForegroundWindow(window);
         let _ = SetFocus(Some(window));
-        // A blink time of u32::MAX means blinking is turned off.
+        // A blink time of u32::MAX means blinking is turned off. The launcher
+        // keeps its caret still, as each blink would draw the whole screen.
         let blink = GetCaretBlinkTime();
-        if blink > 0 && blink != u32::MAX {
+        if launcher {
+            let _ = KillTimer(Some(window), CARET_TIMER);
+        } else if blink > 0 && blink != u32::MAX {
             SetTimer(Some(window), CARET_TIMER, blink, None);
         }
-        redraw_now(window);
+    }
+    if let Some(mut mirror) = mirror {
+        mirror.place(window, area);
+        if animate {
+            mirror.fade(surface::APPEAR_MS, true);
+            // SAFETY: A timer on our own window.
+            unsafe {
+                SetTimer(Some(window), FADE_TIMER, FADE_EVERY_MS, None);
+            }
+        } else {
+            mirror.set_alpha(255);
+        }
+        with_app(|app| app.mirror = Some(mirror));
+    }
+    if launcher {
+        keep_below_dock(window);
+    }
+    redraw_now(window);
+    if animate {
+        with_app(|app| app.renderer.animate(true));
     }
 }
 
+/// Puts the dock back above the launcher, now and for a moment afterwards: a
+/// dock that was hidden slides in only once the launcher is in front.
+fn keep_below_dock(window: HWND) {
+    let dock = with_app(|app| {
+        app.raises = RAISE_TIMES;
+        app.dock
+    });
+    if let Some(dock) = dock {
+        launch::raise(dock);
+        // SAFETY: A timer on our own window.
+        unsafe {
+            SetTimer(Some(window), RAISE_TIMER, RAISE_EVERY_MS, None);
+        }
+    }
+}
+
+/// Whether Windows' animation effects are on.
+fn animations_on() -> bool {
+    let mut on = BOOL(1);
+    // SAFETY: Writes one BOOL.
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut on).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    asked.is_err() || on.as_bool()
+}
+
 fn hide(window: HWND) {
+    // SAFETY: A query on our own window.
+    let visible = unsafe { IsWindowVisible(window).as_bool() };
+    // The launcher fades out first; asking again meanwhile changes nothing.
+    let fading = with_app(|app| {
+        if app.leaving {
+            return true;
+        }
+        app.leaving = visible && app.launch.is_some() && animations_on();
+        if app.leaving {
+            app.renderer.animate(false);
+            if let Some(mirror) = &mut app.mirror {
+                mirror.fade(surface::LEAVE_MS, false);
+                // SAFETY: A timer on our own window.
+                unsafe {
+                    SetTimer(Some(window), FADE_TIMER, FADE_EVERY_MS, None);
+                }
+            }
+            // SAFETY: A timer on our own window.
+            unsafe {
+                SetTimer(Some(window), LEAVE_TIMER, surface::LEAVE_MS, None);
+            }
+        }
+        app.leaving
+    });
+    if fading != Some(true) {
+        vanish(window);
+    }
+}
+
+fn vanish(window: HWND) {
+    // Let go of outside the borrow, as closing a window sends messages.
+    let mirror = with_app(|app| app.mirror.take());
+    // SAFETY: A timer on our own window.
+    unsafe {
+        let _ = KillTimer(Some(window), FADE_TIMER);
+    }
+    drop(mirror);
     unsafe {
         let _ = KillTimer(Some(window), CARET_TIMER);
+        let _ = KillTimer(Some(window), LEAVE_TIMER);
+        let _ = KillTimer(Some(window), RAISE_TIMER);
         let _ = ShowWindow(window, SW_HIDE);
     }
+    with_app(|app| app.leaving = false);
     rest_later(window);
 }
 
@@ -1197,6 +1515,7 @@ fn reload(window: HWND) {
         app.config_stamp = stamp;
         let same = config.search == app.config
             && config.appearance == app.appearance
+            && chosen_tiles(&config) == app.tiles
             && std::ptr::eq(strings::for_language(config.language), app.strings)
             && app.hotkey.is_some();
         if !same {
@@ -1270,7 +1589,17 @@ fn perform(window: HWND, action: Action) {
     let visible = unsafe { IsWindowVisible(window).as_bool() };
     match action {
         Action::None => {}
-        Action::Show => show(window),
+        Action::Show => show(window, false),
+        Action::Launch => show(window, true),
+        Action::Session(act) => {
+            hide(window);
+            // Sleeping returns only once the PC wakes.
+            std::thread::spawn(move || {
+                if let Err(error) = act() {
+                    muelle_shell::log::line(&format!("launchpad: {error}"));
+                }
+            });
+        }
         Action::Hide => hide(window),
         Action::Refresh if visible => {
             if let Some(Some((width, height))) = with_app(|app| {
@@ -1299,6 +1628,25 @@ fn perform(window: HWND, action: Action) {
             shell::reveal(path);
             hide(window);
         }
+        Action::RunAsAdmin(path) => {
+            hand_over_foreground();
+            shell::run_as_admin(path);
+            hide(window);
+        }
+        Action::Uninstall(removal) => {
+            hand_over_foreground();
+            match removal {
+                Removal::Package { full_name, .. } => uninstall::remove_package(full_name),
+                Removal::Program { command, .. } => {
+                    let (file, arguments) = uninstall::command_parts(&command);
+                    shell::run(file, arguments);
+                }
+                Removal::Settings => shell::open("ms-settings:appsfeatures".into()),
+            }
+            // The list is read again, to drop what has gone.
+            with_app(|app| app.apps_changed = true);
+            hide(window);
+        }
         Action::OpenSettings => open_settings(window),
     }
 }
@@ -1319,16 +1667,33 @@ fn wakes(message: u32) -> bool {
     )
 }
 
+/// What the shortcut and the menu bar's button open.
+fn opening() -> Action {
+    match with_app(|app| app.config.style) {
+        Some(SearchStyle::Launchpad) => Action::Launch,
+        _ => Action::Show,
+    }
+}
+
 /// Handles a message, returning `None` to fall back to the default handling.
 fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     let action = match message {
         WM_HOTKEY => {
             let open =
                 unsafe { IsWindowVisible(window).as_bool() && GetForegroundWindow() == window };
-            if open { Action::Hide } else { Action::Show }
+            if open { Action::Hide } else { opening() }
         }
         // Requests from the dock and from Settings.
-        search_link::SHOW => Action::Show,
+        search_link::SHOW => opening(),
+        search_link::SHOW_LAUNCHPAD => {
+            // SAFETY: A query on our own window.
+            let visible = unsafe { IsWindowVisible(window).as_bool() };
+            if visible && with_app(|app| app.launch.is_some() && !app.leaving)? {
+                Action::Hide
+            } else {
+                Action::Launch
+            }
+        }
         search_link::RELOAD => {
             reload(window);
             return Some(LRESULT(1));
@@ -1356,18 +1721,38 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
         WM_APP_ICON => with_app(App::receive_icons)?,
         WM_APP_CONTENTS => with_app(App::receive_contents)?,
         WM_APP_DICTIONARY => with_app(App::receive_dictionary)?,
-        WM_MOUSEWHEEL => {
-            // The high word holds the turn, 120 per notch, positive away.
-            let notches = ((wparam.0 >> 16) as i16) as f32 / 120.0;
-            with_app(|app| app.scroll(-notches * SCROLL_STEP))?
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            // The high word holds the turn, 120 per notch.
+            let turn = i32::from((wparam.0 >> 16) as i16);
+            // Pages lie side by side: a notch towards the user goes on, as
+            // does a swipe or tilt to the right.
+            let sideways = message == WM_MOUSEHWHEEL;
+            let onward = if sideways { turn } else { -turn };
+            with_app(|app| {
+                if app.on_grid() {
+                    app.page_wheel(onward)
+                } else if sideways {
+                    Action::None
+                } else {
+                    app.scroll(onward as f32 / 120.0 * SCROLL_STEP)
+                }
+            })?
         }
         // Clicking anywhere else dismisses the window, unless turned off.
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
-            if with_app(|app| app.config.close_on_blur)? {
+            // The launcher covers the screen, so it never stays behind.
+            if with_app(|app| app.config.close_on_blur || app.launch.is_some())? {
                 Action::Hide
             } else {
                 Action::None
             }
+        }
+        // Being activated puts the launcher on top of the dock again.
+        WM_ACTIVATE => {
+            if with_app(|app| app.launch.is_some() && !app.leaving)? {
+                keep_below_dock(window);
+            }
+            Action::None
         }
         WM_PAINT => {
             let resize = with_app(|app| {
@@ -1397,6 +1782,33 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
             app.caret_visible = !app.caret_visible;
             Action::Redraw
         })?,
+        WM_TIMER if wparam.0 == RAISE_TIMER => {
+            let (dock, left) = with_app(|app| {
+                app.raises = app.raises.saturating_sub(1);
+                (app.dock, app.raises)
+            })?;
+            launch::raise(dock);
+            if left == 0 {
+                // SAFETY: Our own timer.
+                unsafe {
+                    let _ = KillTimer(Some(window), RAISE_TIMER);
+                }
+            }
+            Action::None
+        }
+        WM_TIMER if wparam.0 == LEAVE_TIMER => {
+            vanish(window);
+            Action::None
+        }
+        WM_TIMER if wparam.0 == FADE_TIMER => {
+            if with_app(|app| app.mirror.as_mut().is_some_and(Mirror::step)) != Some(true) {
+                // SAFETY: Our own timer.
+                unsafe {
+                    let _ = KillTimer(Some(window), FADE_TIMER);
+                }
+            }
+            Action::None
+        }
         WM_TIMER if wparam.0 == REST_TIMER => {
             rest(window);
             Action::None
@@ -1416,8 +1828,96 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
         }
         WM_KEYUP if wparam.0 == usize::from(VK_CONTROL.0) => Action::Redraw,
         WM_CHAR => with_app(|app| app.character(wparam.0 as u16))?,
-        WM_MOUSEMOVE => with_app(|app| app.mouse_moved(lparam))?,
-        WM_LBUTTONUP => with_app(|app| app.clicked(lparam))?,
+        WM_MOUSEMOVE => with_app(|app| {
+            let (x, y) = app.point(lparam);
+            if app
+                .press
+                .is_some_and(|(px, py)| (x - px).abs().max((y - py).abs()) > HOLD_SLACK)
+            {
+                app.press = None;
+                if app.launch.as_mut().is_some_and(|l| l.let_go(true)) {
+                    app.time_drop();
+                    redraw(window);
+                }
+            }
+            app.mouse_moved(lparam)
+        })?,
+        WM_LBUTTONDOWN => {
+            let timed = with_app(|app| {
+                app.held = false;
+                let menu_open = app.launch.as_ref().is_some_and(|l| l.popup.is_some());
+                app.press = (app.launch.is_some() && !menu_open).then(|| app.point(lparam));
+                // An app under the button starts to sink.
+                let on_grid = app.on_grid();
+                if let (Some(launch), Some((x, y))) = (&mut app.launch, app.press) {
+                    launch.hold = launch
+                        .screen()
+                        .at(x, y)
+                        .filter(|slot| on_grid && matches!(slot, Slot::Pinned(_) | Slot::App(_)))
+                        .map(|slot| (slot, Held::Pressed));
+                }
+                app.press.is_some()
+            })?;
+            if timed {
+                // SAFETY: A timer on our own window.
+                unsafe {
+                    SetTimer(Some(window), HOLD_TIMER, HOLD_MS, None);
+                }
+            }
+            Action::Redraw
+        }
+        WM_TIMER if wparam.0 == DROP_TIMER => {
+            // SAFETY: Our own timer.
+            unsafe {
+                let _ = KillTimer(Some(window), DROP_TIMER);
+            }
+            with_app(|app| match &mut app.launch {
+                Some(launch) if launch.hold.is_some_and(|(_, h)| h == Held::Dropping) => {
+                    launch.hold = None;
+                    Action::Redraw
+                }
+                _ => Action::None,
+            })?
+        }
+        WM_TIMER if wparam.0 == HOLD_TIMER => {
+            // SAFETY: Our own timer.
+            unsafe {
+                let _ = KillTimer(Some(window), HOLD_TIMER);
+            }
+            // The button may have come up outside the window.
+            let down = key_down(VK_LBUTTON);
+            with_app(|app| match app.press.take() {
+                Some((x, y)) if down => {
+                    let action = app.item_menu(x, y);
+                    app.held = app.launch.as_ref().is_some_and(|l| l.popup.is_some());
+                    action
+                }
+                _ => Action::None,
+            })?
+        }
+        WM_LBUTTONUP => {
+            // SAFETY: Our own timer.
+            unsafe {
+                let _ = KillTimer(Some(window), HOLD_TIMER);
+            }
+            with_app(|app| {
+                app.press = None;
+                if app.launch.as_mut().is_some_and(|l| l.let_go(true)) {
+                    app.time_drop();
+                    redraw(window);
+                }
+                // Letting go after the menu appeared is not a click.
+                if std::mem::take(&mut app.held) {
+                    Action::None
+                } else {
+                    app.clicked(lparam)
+                }
+            })?
+        }
+        WM_RBUTTONUP => with_app(|app| {
+            let (x, y) = app.point(lparam);
+            app.item_menu(x, y)
+        })?,
         // Stop Alt combinations from beeping or opening a window menu.
         WM_SYSCHAR => Action::None,
         WM_SYSCOMMAND => match (wparam.0 & 0xFFF0) as u32 {

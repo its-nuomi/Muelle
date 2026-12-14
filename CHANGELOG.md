@@ -16,13 +16,58 @@ copia la sección de la versión que se publica a la release de GitHub.
   the configuration file to use the previous tray behavior.
 - Opening the Windows overflow flyout keeps the promoted tray icons visible
   while Explorer moves its taskbar controls.
-- Input languages and IME modes share one compact badge, keeping neighboring
-  menu bar icons in place when the input source changes.
-- The menu bar's input indicator follows Windows keyboard layout shortcuts.
-- Native glass backdrop blur on Windows 10 (version 1903 and later) for the
-  dock, menu bar, popups and search window, using Windows' host backdrop
-  composition when transparency effects are on and falling back cleanly to
-  solid panels when off or under Battery Saver.
+- Input languages and IME modes use a single compact badge (showing the IME
+  glyph directly, such as `中` or `A`, or the language code such as `EN`),
+  keeping neighboring menu bar icons in place without excess horizontal padding.
+- The expanded notch keeps its curved top with every theme.
+- An option gives the expanded island the colour of the song's cover, as one
+  solid shape with its curved top.
+- AI usage can show the weekly limit in the bar, or hide the percentages; the
+  panel draws a bar for the weekly limit too.
+- The card player shows its source switcher on top.
+- Some Bluetooth headphones report their battery in a different place from
+  other devices: it is now read there too, so it shows.
+- The mouse wheel, or two fingers on a touchpad, over the speaker icon or a
+  volume slider changes the volume without clicking.
+- The popups under the bar's icons open downwards and close upwards, without
+  moving to the sides.
+- Resting the pointer on the battery or the speaker shows its percentage.
+- With the clock showing only the time, resting the pointer on it shows the
+  weekday and date below.
+- The options for the size of the icons and the clock are grouped in their own
+  card in Settings.
+- The items on the right of the menu bar have their own size and spacing, the
+  date its own size, and their icons are even.
+- The menu bar clock can show the full date, the weekday and day, or only the
+  time.
+- A Launchpad, chosen under Settings → Search → Search style: a full-screen grid
+  of all apps with a search field, Pinned, Recommended, the user and the power
+  button, opened from a new dock icon. Hold the left button, or right-click, on
+  an app, file or result for its options: open, run as administrator, open its
+  location, pin, hide or uninstall it; a held app sinks and springs up.
+- With a Launchpad style, Settings → Search can have a tap of the Windows key
+  open it instead of Start. Windows shortcuts keep working, and Ctrl+Esc still
+  opens Start.
+- One Icon style for the Dock and Launchpad, in Settings → Dock:
+  each app's own icon, or the same tile for all of them in light, dark, or
+  tinted glass in the Windows accent or a colour of your own.
+- Launchpad opens over your wallpaper, animated ones such as Wallpaper
+  Engine's included, blurred or sharp and dimmed to taste: Settings → Search.
+- Programs opened from the Dock or its jump lists, and uninstallers started
+  from Launchpad, start in their own folder, as from the Windows taskbar, instead of in Muelle's. Programs
+  that look for their files where they start now find them, and Muelle's
+  folder is no longer kept in use by everything it opened.
+- Copy diagnostics, in Settings next to Updates: copies the Muelle version,
+  Windows build, displays and settings, without your location or user name,
+  to paste into a bug report. Import settings takes such a report, or a
+  config.json, and applies its settings; pinned and recent apps stay, and the
+  previous settings are kept in config.json.before-import.
+- When Windows blocks location, the Weather settings name the switch to turn on,
+  “Let desktop apps access your location” (Muelle has no entry of its own
+  there), and points to choosing a city instead.
+- The menu bar clock shows seconds when Windows shows them in the taskbar
+  clock (Settings → Time & language → Date & time, or Taskbar behaviors on
+  older Windows 11).
 
 ### Español
 
@@ -32,15 +77,310 @@ copia la sección de la versión que se publica a la release de GitHub.
   `menuBarLiveTray` en `false` para volver al comportamiento anterior.
 - Al abrir el panel de iconos ocultos de Windows, los iconos visibles
   permanecen en la barra superior mientras Explorer mueve sus controles.
-- El idioma y el modo de entrada comparten un indicador compacto. Los iconos
-  vecinos mantienen su posición al cambiar de método de entrada.
-- El indicador de entrada de la barra superior se actualiza con los atajos
-  de teclado de Windows.
+- El idioma y el modo de entrada usan un único indicador compacto (mostrando
+  directamente el símbolo del IME como `中` o `A`, o el código de idioma como
+  `EN`), manteniendo fijos los iconos vecinos sin márgenes excesivos.
+- La muesca expandida conserva su curva superior con cualquier tema.
+- Una opción hace que la isla expandida tome el color de la carátula, como una
+  sola pieza sólida con su curva superior.
+- El uso de IA puede mostrar en la barra el límite semanal u ocultar los
+  porcentajes; el panel dibuja también la barra del límite semanal.
+- La tarjeta del reproductor muestra arriba el cambio de aplicación.
+- Algunos audífonos Bluetooth informan su batería en un lugar distinto al de
+  otros dispositivos: ahora también se lee allí, y ya aparece.
+- La rueda del mouse, o dos dedos en el panel táctil, sobre el icono del
+  altavoz o un control de volumen cambia el volumen sin hacer clic.
+- Los recuadros bajo los iconos de la barra bajan al abrirse y suben al
+  cerrarse, sin moverse hacia los lados.
+- Al poner el cursor sobre la batería o el altavoz aparece su porcentaje.
+- Con el reloj en «solo la hora», al poner el cursor encima aparecen debajo el
+  día de la semana y la fecha.
+- Las opciones de tamaño de los iconos y del reloj quedan agrupadas en su
+  propia tarjeta en Ajustes.
+- Los elementos de la derecha de la barra tienen su propio tamaño y
+  separación, la fecha su propio tamaño, y sus iconos quedan parejos.
+- El reloj de la barra puede mostrar la fecha completa, el día de la semana con
+  su número, o solo la hora.
+- Un Launchpad, que se elige en Ajustes → Búsqueda → Estilo de búsqueda: una
+  cuadrícula a pantalla completa con todas las aplicaciones, un campo de
+  búsqueda, Ancladas, Recomendado, el usuario y el botón de encendido, abierta
+  desde un icono nuevo del dock. Mantener pulsado o hacer clic derecho sobre una
+  aplicación, archivo o resultado muestra sus opciones: abrir, ejecutar como
+  administrador, abrir su ubicación, anclar, ocultar o desinstalar.
+- Con un estilo con Launchpad, en Ajustes → Búsqueda se puede hacer que la tecla
+  Windows, pulsada sola, lo abra en vez de Inicio. Los atajos de Windows siguen
+  funcionando y Ctrl+Esc abre Inicio.
+- Un solo Estilo de los iconos para el Dock y Launchpad, en Ajustes →
+  Dock: el icono de cada app, o el mismo fondo para todas en claro,
+  oscuro o cristal teñido con el color de énfasis de Windows o el que elijas.
+- Launchpad se abre sobre tu fondo de pantalla, también los animados como los
+  de Wallpaper Engine, difuminado o nítido y atenuado al gusto: Ajustes →
+  Búsqueda.
+
+- The menu bar's network icon opens a menu under it, as the Wi-Fi menu does
+  on macOS: the network you are connected through and whether it reaches the
+  internet, then *Other Networks…* and *Network Settings…*. *Other
+  Networks…* shows the Wi-Fi networks in the same menu, in the order of
+  Windows' own list: a switch to turn Wi-Fi on or off, the connected network
+  with *Disconnect*, the networks in range, and Windows' Wi-Fi settings.
+  Clicking a saved or open network joins it; a new secured network opens
+  Windows' list to ask for its password. The icon used to open Windows' list
+  at the bottom of the screen.
+
+- El icono de red de la barra superior abre un menú bajo él, como el menú
+  Wi-Fi de macOS: la red por la que estás conectado y si llega a internet, y
+  después *Otras redes…* y *Configuración de red…*. *Otras redes…* muestra
+  las redes Wi-Fi en el mismo menú, en el orden de la lista de Windows: un
+  interruptor para activar o desactivar el Wi-Fi, la red conectada con
+  *Desconectar*, las redes al alcance y la configuración Wi-Fi de Windows.
+  Al pulsar una red guardada o abierta se conecta; una red protegida nueva
+  abre la lista de Windows para pedir su contraseña. Antes el icono abría la
+  lista de Windows al pie de la pantalla.
+- Los programas que se abren desde el Dock o sus listas de accesos, y los
+  desinstaladores que se inician desde Launchpad, empiezan en su propia carpeta, como desde la barra de tareas de
+  Windows, en lugar de en la de Muelle. Los programas que buscan sus archivos
+  donde empiezan ya los encuentran, y la carpeta de Muelle deja de quedar en
+  uso por todo lo que abrió.
+  
+- Copiar diagnóstico, en Ajustes junto a Actualizaciones: copia la versión de
+  Muelle, la compilación de Windows, las pantallas y los ajustes, sin tu
+  ubicación ni tu nombre de usuario, para pegarlos en un reporte de error.
+  Importar ajustes toma un reporte así, o un config.json, y aplica sus ajustes;
+  las aplicaciones ancladas y recientes se mantienen y los ajustes anteriores
+  quedan en config.json.before-import.
+- Cuando Windows bloquea la ubicación, los ajustes de Clima nombran el
+  interruptor que hay que activar, «Permitir que las aplicaciones de escritorio accedan a tu
+  ubicación» (Muelle no tiene una entrada propia allí), y sugiere elegir una
+  ciudad.
+- El reloj de la barra de menús muestra los segundos cuando Windows los
+  muestra en el reloj de la barra de tareas (Configuración → Hora e idioma →
+  Fecha y hora, o Comportamientos de la barra de tareas en versiones
+  anteriores de Windows 11).
+
+## [0.1.38]
+
+### English
+
+- Right-click the menu bar's speaker to choose where the sound goes and which
+  microphone records, as the taskbar's sound flyout did: useful when Windows
+  does not switch to headphones by itself.
+- Click the menu bar's battery to choose Windows' power mode (best power
+  efficiency, balanced or best performance), as the taskbar's battery flyout
+  did on Windows 10. With a power plan other than Balanced, where Windows
+  offers no modes, it opens the battery settings as before.
+- Uniform icons, as on macOS: every app, folder and the Trash can sit on the
+  same rounded tile as Start, lit from above with a soft shadow, the art
+  centered and sized alike (Settings → Dock → Icon style). Art in one color
+  becomes a white glyph on a vivid tile of that color; any other art keeps
+  its colors on a white tile; icons that are already a square fill their
+  tile instead of being framed. Right-click an icon → Icon color to pick
+  another color, any color, or no tile for that app. Choosing a color
+  redraws that icon alone (#195).
+- The weather card in the Dock can be compact: only the temperature and the
+  sky, in a shorter card (Settings → Dock → Weather → Compact). A side Dock
+  already drew it compact (#198).
+- On Windows 10, the menu bar's clock opens the calendar again, as the
+  taskbar's clock does, instead of the Action Center (#198).
+- Fixed on Windows 10: clicking a folder added with "Add folder to Dock"
+  showed nothing in the grid view, because its scroll area used a Windows 11
+  clip (#202).
+
+### Español
+
+- Clic derecho en el altavoz de la barra superior para elegir por dónde sale
+  el sonido y qué micrófono graba, como en el panel de sonido de la barra de
+  tareas: útil cuando Windows no cambia solo a los auriculares.
+- Clic en la batería de la barra superior para elegir el modo de energía de
+  Windows (máxima eficiencia, equilibrado o máximo rendimiento), como en el
+  panel de batería de la barra de tareas de Windows 10. Con un plan de
+  energía que no sea Equilibrado, donde Windows no ofrece modos, abre la
+  configuración de batería como antes.
+- Iconos uniformes, como en macOS: cada app, carpeta y la Papelera pueden ir
+  sobre el mismo fondo redondeado que Inicio, iluminado desde arriba y con
+  una sombra suave, con el dibujo centrado y del mismo tamaño (Ajustes → Dock
+  → Estilo de los iconos). Un dibujo de un solo color pasa a ser un glifo
+  blanco sobre un fondo vivo de ese color; cualquier otro conserva sus
+  colores sobre un fondo blanco; los iconos que ya son un cuadrado llenan su
+  fondo en vez de quedar enmarcados. Clic derecho en un icono → Color del
+  icono para elegir otro color, cualquiera, o ningún fondo para esa app.
+  Elegir un color redibuja solo ese icono (#195).
+- La tarjeta del tiempo en el Dock puede ser compacta: solo la temperatura y
+  el cielo, en una tarjeta más corta (Ajustes → Dock → Clima → Compacto). En
+  un Dock lateral ya se dibujaba compacta (#198).
+- En Windows 10, el reloj de la barra superior vuelve a abrir el calendario,
+  como el de la barra de tareas, en vez del Centro de actividades (#198).
+- Corregido en Windows 10: al hacer clic en una carpeta añadida con «Añadir
+  carpeta al Dock» no aparecía nada en la vista de cuadrícula, porque su zona
+  de desplazamiento usaba un recorte de Windows 11 (#202).
+
+## [0.1.37]
+
+### English
+
+- The card player shows a row to switch between sources when more than one
+  app is playing.
+- The card player has a second row with what the classic player has: the
+  music library, the volume (click the speaker to mute), shuffle and repeat
+  (off, all, one). The library now opens under the card instead of switching
+  to the classic player.
+- Refined the card player's library and transport icons with crisp vector
+  artwork, improved pixel alignment, and better title placement when a track
+  has no artist.
+- Right-click the player or AI usage in the island to hide it there, or to
+  open the Island page of Settings. Settings can show it again.
+- Fixed on Windows 10: the search window's icons (the magnifier, System
+  Settings results, web search) were drawn as empty boxes, because it asked
+  for Segoe Fluent Icons, which only Windows 11 has (#192).
+
+- New option "Match the window colour" in Settings → Appearance, off by default.
+  With the bar always visible and a window maximized on the primary display,
+  the bar takes exactly that window's colour, and its text turns dark or
+  light to stay readable.
+- New option "Island shadow" in Settings → Island, on by default: turn
+  it off to remove the shadow under the notch.
+- New "Island" section in Settings: the indicator style, island shadow,
+  expand on hover and music visualizer moved there from Menu bar.
+- The island can be hidden, and placed on the left, in the middle or on the
+  right of the bar, as a notch or a bubble.
+- AI usage can be separated from the island into its own capsules, on the left,
+  in the middle or on the right, together or one per AI. The percentage can be
+  drawn classic, as a circle or, with one capsule per AI, as a filling border.
+- The space between AIs and between the circle and the percentage can be set by
+  hand. Fixed the equalizer running past the island when AI usage is separate.
+- New options in Settings → Island: "Player design", classic or a compact card,
+  and "Expand as one piece", off by default. With it, opening the panel grows the
+  notch as one piece with the top row, each side shows its own content (player or
+  AI usage) and the music takes the predominant colour of the cover art.
+- AI usage keeps showing the last reading when a quota query is rejected or
+  Muelle restarts, until that period resets or you sign out.
+- An AI indicator only appears while it has a percentage to show; without one
+  the island stands alone.
+- New option "Claude notices" in Settings → Island, off by default: while you
+  are in another application, the bar shows when Claude Code finishes or needs
+  your answer, with a button to open it. Turning it on adds Muelle's hooks to
+  Claude Code's settings (a backup is kept); turning it off removes them.
+
+### Español
+
+- La tarjeta del reproductor muestra una fila para cambiar de fuente cuando
+  hay más de una aplicación reproduciendo.
+- La tarjeta del reproductor tiene una segunda fila con lo que ya tenía el
+  clásico: la biblioteca de música, el volumen (clic en el altavoz para
+  silenciar), aleatorio y repetición (desactivada, todo, una). La biblioteca
+  ahora se abre bajo la tarjeta en vez de cambiar al reproductor clásico.
+- Mejorados los iconos vectoriales de la biblioteca y los controles del
+  reproductor, su alineación en pantalla y la posición del título cuando la
+  pista no tiene artista.
+- Clic derecho sobre el reproductor o el uso de IA de la isla para ocultarlo
+  ahí mismo, o para abrir la página Isla de Ajustes. Desde Ajustes se puede
+  volver a mostrar.
+- Corregido en Windows 10: los iconos de la ventana de búsqueda (la lupa,
+  los resultados de Configuración de Windows, la búsqueda web) salían como
+  cuadros vacíos, porque pedía Segoe Fluent Icons, que solo trae Windows 11
+  (#192).
+
+- Nueva opción «Teñir con el color de la ventana» en Ajustes → Apariencia,
+  desactivada por defecto. Con la barra siempre visible y una ventana
+  maximizada en la pantalla principal, la barra toma exactamente su color,
+  y sus letras se vuelven oscuras o claras para que se lean.
+- Nueva opción «Sombra de la isla» en Ajustes → Isla, activada por defecto:
+  apágala para quitar la sombra bajo el notch.
+- Nuevo apartado «Isla» en Ajustes: el estilo del indicador, la sombra de la
+  isla, expandir al pasar el cursor y el visualizador de música pasan allí
+  desde Barra superior.
+- La isla se puede ocultar y poner a la izquierda, al centro o a la derecha de
+  la barra, como muesca o como burbuja.
+- El uso de IA se puede separar de la isla en sus propias cápsulas, a la
+  izquierda, al centro o a la derecha, todas juntas o una por IA. El porcentaje
+  se puede ver clásico, en círculo o, con una cápsula por IA, como un borde que
+  se va llenando.
+- El espacio entre IAs y entre el círculo y el porcentaje se puede ajustar a
+  mano. Corregido el ecualizador que se salía de la isla al separar la IA.
+- Nuevas opciones en Ajustes → Isla: «Diseño del reproductor», clásico o una
+  tarjeta compacta, y «Expandir en una sola pieza», desactivada por defecto. Con
+  ella, al abrir el panel la muesca crece como una sola pieza con la fila de
+  arriba, cada lado muestra su propio contenido (reproductor o uso de IA) y la
+  música toma el color predominante de la carátula.
+- El uso de IA sigue mostrando la última lectura si se rechaza una consulta o
+  si Muelle se reinicia, hasta que el período se renueve o cierres sesión.
+- Cada indicador de IA aparece solo cuando tiene un porcentaje que mostrar;
+  sin él, la isla queda sola.
+- Nueva opción «Avisos de Claude» en Ajustes → Isla, desactivada por defecto:
+  si estás en otra aplicación, la barra muestra cuando Claude Code termina o
+  necesita tu respuesta, con un botón para abrirlo. Al activarla agrega los
+  avisos de Muelle a la configuración de Claude Code (guarda una copia); al
+  apagarla los quita.
+
+## [0.1.36]
+
+### English
+
+- Native glass backdrop blur on Windows 10 (version 1903 and later) for the
+  dock, menu bar, popups and search window, using Windows' host backdrop
+  composition when transparency effects are on and falling back cleanly to
+  solid panels when off or under Battery Saver.
+- Kept Genie animations stacked below the top menu bar as well as the Dock,
+  ignored repeated clicks on a Dock icon while its animation is still in
+  flight, and waited for stationary strip handover and flushed drawings before
+  releasing the minimize stand-in thumbnail.
+- Fixed Genie effect capture on HDR and Automatic Color Management (ACM)
+  displays by capturing via DXGI Desktop Duplication with per-monitor SDR white
+  level tone mapping and falling back to GDI when unavailable.
+  composition when transparency effects are on (#179).
+- Manual themes (Transparent, Dark, Light, Liquid Glass) now stay locked to the
+  chosen style even when Windows transparency effects are turned off or Battery
+  Saver activates; automatic fallback to solid panels now applies only when the
+  theme is set to Auto.
+- Added Shuffle (2-state) and Repeat (Off / All / One) controls to the menu bar
+  media player popup.
+- Added a built-in local music player in the menu bar popup with automatic music
+  folder discovery, a custom folder picker in Settings → Menu bar, deterministic
+  gradient covers when a track has no embedded artwork, and an "Always show
+  local music" toggle.
+- Added a virtualized local music library drawer with a draggable pill
+  scrollbar, live search with full keyboard and mouse text selection
+  (`Ctrl+A/C/X/V`, drag-select, double-click, arrow navigation), reliable
+  playback and progress for long (>1 hour) audio files, and automatic
+  persistence of the last track, playback position, shuffle, and repeat across
+  restarts when "Always show local music" is enabled.
+- Updated the Music visualizer setting in Settings → Menu bar to display the
+  4-bar preview inline beside the toggle with a clearer description.
+
+### Español
+
 - Cristal translúcido nativo en Windows 10 (versión 1903 y posteriores) para el
   dock, la barra superior, los paneles emergentes y la ventana de búsqueda,
   usando la composición de fondo del sistema cuando los efectos de
   transparencia están activos y volviendo a paneles sólidos cuando se
   desactivan o con el ahorro de batería.
+- La animación Genie ahora se mantiene por debajo de la barra superior además
+  del Dock, ignora clics repetidos en un icono mientras su vuelo sigue en
+  curso y espera la entrega de franjas fijas y el vaciado de dibujo antes de
+  retirar la miniatura de respaldo al minimizar.
+- Se corrigió la captura del efecto Genie en pantallas con HDR y Administración
+  automática del color (ACM) usando DXGI Desktop Duplication con mapeo del
+  nivel blanco SDR por monitor y respaldo a GDI cuando no está disponible.
+  transparencia están activos (#179).
+- Los temas elegidos manualmente (Transparente, Oscuro, Claro, Liquid Glass) ya
+  no cambian solos al desactivar la transparencia de Windows o activar el
+  ahorro de batería; el cambio automático a panel sólido ahora aplica solo en
+  modo Automático.
+- Se añadieron los controles de Aleatorio (2 estados) y Repetición
+  (Desactivado / Todo / Una) al popup del reproductor multimedia en la barra
+  superior.
+- Se integró un reproductor de música local en la barra superior con detección
+  automática de carpetas de música, selector de carpeta en Ajustes → Barra
+  superior, portadas degradadas cuando una canción no tiene carátula incrustada
+  y la opción «Música local siempre visible».
+- Se añadió la biblioteca musical virtualizada con barra de desplazamiento tipo
+  píldora arrastrable, buscador con selección completa de texto con ratón y
+  teclado (`Ctrl+A/C/X/V`, arrastrar, doble clic y flechas), reproducción y
+  progreso fiables para audios largos (>1 hora), y guardado automático de la
+  última canción, su progreso, aleatorio y repetición entre reinicios cuando
+  «Música local siempre visible» está activo.
+- En Ajustes → Barra superior, la vista previa de 4 barras del visualizador de
+  música ahora aparece alineada junto al interruptor con una descripción más
+  clara.
 
 ## [0.1.35]
 

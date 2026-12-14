@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -12,11 +13,12 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Shell::{
-    ILFree, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
-    SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW,
+    ILFree, IShellItem2, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SHCreateItemFromParsingName,
+    SHELLEXECUTEINFOW, SHGetKnownFolderPath, SHOpenFolderAndSelectItems, SHParseDisplayName,
+    ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
+use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, w};
 
 /// A null-terminated UTF-16 copy of `text`.
 pub fn wide(text: &str) -> Vec<u16> {
@@ -65,6 +67,61 @@ pub fn open(target: String) {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOASYNC,
             lpFile: PCWSTR(file.as_ptr()),
+            lpDirectory: directory
+                .as_ref()
+                .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let _ = ShellExecuteExW(&mut info);
+    });
+}
+
+/// The file behind a shortcut or an app in the Start menu's list, when there
+/// is one that can be shown or run. Store apps have none.
+pub fn file_behind(target: &str) -> Option<String> {
+    // SAFETY: A shell item and one of its strings, which is freed here.
+    let path = unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(target), None).ok()?;
+        take_string(item.GetString(&PKEY_Link_TargetParsingPath).ok()?)
+    };
+    std::path::Path::new(&path).is_file().then_some(path)
+}
+
+/// Starts a program as administrator; Windows asks the user first.
+pub fn run_as_admin(path: String) {
+    on_shell_thread(move || unsafe {
+        let file = HSTRING::from(path.as_str());
+        let directory = std::path::Path::new(&path)
+            .parent()
+            .map(|p| HSTRING::from(p.as_os_str()));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpDirectory: directory
+                .as_ref()
+                .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let _ = ShellExecuteExW(&mut info);
+    });
+}
+
+/// Runs a program with arguments, as Windows does an uninstaller.
+pub fn run(file: String, arguments: String) {
+    on_shell_thread(move || unsafe {
+        // Programs expect to start in their own folder, not in ours.
+        let directory = muelle_shell::launcher::start_folder(&file);
+        let file = HSTRING::from(file);
+        let arguments = HSTRING::from(arguments);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(arguments.as_ptr()),
             lpDirectory: directory
                 .as_ref()
                 .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),

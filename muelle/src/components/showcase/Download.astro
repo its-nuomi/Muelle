@@ -4,17 +4,21 @@ import appIcon from "@/assets/brand/muelle-app.webp";
 import Crab from "@/components/crab/Crab.astro";
 import Section from "@/components/layout/Section.astro";
 import Button from "@/components/ui/Button.astro";
+import DownloadCount from "@/components/ui/DownloadCount.astro";
 import Icon from "@/components/ui/Icon.astro";
 import { download } from "@/data/showcase";
 import { signingCredit } from "@/data/policies";
 import { site } from "@/data/site";
+import { getBuildDownloadCount } from "@/lib/downloads";
 import "@/styles/showcase.css";
+
+const hasSeed = (await getBuildDownloadCount()) !== null;
 ---
 
 <Section id="download" class="pb-10">
   <div class="get" data-r>
     <span class="get-perch">
-      <Image src={appIcon} alt="" class="get-icon" width={160} height={160} />
+      <Image src={appIcon} alt="Muelle app icon" class="get-icon" width={160} height={160} />
       <Crab cell={2.5} class="get-crab" interactive label="The crab, waiting for you. Click it." data-download-crab />
     </span>
     <h2 class="get-name">{download.name}</h2>
@@ -22,11 +26,15 @@ import "@/styles/showcase.css";
 
     <ul class="get-meta" aria-label="About this download">
       {download.meta.map((item) => <li>{item}</li>)}
+      <li data-download-container hidden={!hasSeed}>
+        <DownloadCount variant="inline" format="compact-plus" suffix=" downloads" />
+      </li>
     </ul>
 
     <div class="get-actions">
       <Button href={site.download}>
         {download.cta}
+        <DownloadCount />
         <Icon name="arrow-right" size={18} />
       </Button>
       <a class="get-link" href={site.releases} target="_blank" rel="noopener noreferrer">

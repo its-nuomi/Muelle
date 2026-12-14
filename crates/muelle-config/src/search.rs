@@ -150,6 +150,22 @@ pub enum SearchTheme {
     Dock,
 }
 
+/// What the search offers: the search window, the full-screen launcher, or
+/// both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchStyle {
+    /// The launcher alone, which the shortcut opens too.
+    Launchpad,
+    /// The shortcut opens the search window; the dock's icon the launcher.
+    Both,
+    /// The search window alone. Also what an unknown value from a newer
+    /// version reads as (serde needs this fallback last).
+    #[default]
+    #[serde(other)]
+    Spotlight,
+}
+
 /// Only web addresses with a place for the search words, so that a search row
 /// can never run a program.
 #[must_use]
@@ -252,6 +268,13 @@ pub struct SearchConfig {
     pub keep_query: bool,
     pub close_on_blur: bool,
 
+    pub style: SearchStyle,
+    /// Whether a tap of the Windows key opens the launcher instead of Start.
+    pub windows_key: bool,
+    /// Whether the wallpaper behind the launcher is blurred.
+    pub launch_blur: bool,
+    /// How much that wallpaper is dimmed, per cent.
+    pub launch_dim: u32,
     pub theme: SearchTheme,
     /// Whether the blurred desktop shows through. Windows' transparency
     /// setting can still turn it off.
@@ -304,6 +327,10 @@ impl Default for SearchConfig {
             monitor: SearchMonitor::Mouse,
             keep_query: true,
             close_on_blur: true,
+            style: SearchStyle::Spotlight,
+            windows_key: false,
+            launch_blur: true,
+            launch_dim: 30,
             theme: SearchTheme::Dock,
             glass: true,
             opacity: 80,
@@ -346,6 +373,12 @@ fn tidy_folders(folders: Vec<String>) -> Vec<String> {
 }
 
 impl SearchConfig {
+    /// Whether the launcher, and so its icon in the dock, is available.
+    #[must_use]
+    pub fn launchpad(&self) -> bool {
+        self.enabled && self.style != SearchStyle::Spotlight
+    }
+
     /// The shortcut asked for, or the default if the text is not a safe one.
     #[must_use]
     pub fn shortcut(&self) -> Hotkey {

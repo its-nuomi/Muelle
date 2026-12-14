@@ -41,9 +41,13 @@ const schema = [
     },
   },
 ];
+const breadcrumbs = [
+  { name: "Home", href: "/" },
+  { name: "Changelog", href: "/changelog" },
+];
 ---
 
-<BaseLayout title="Changelog - Muelle, the macOS-style dock for Windows" {description} product={false} {schema}>
+<BaseLayout title="Changelog — Muelle macOS Dock for Windows Releases" {description} product={false} {breadcrumbs} {schema}>
   <SiteHeader />
 
   <main id="main" class="changelog pt-24 pb-10" data-changelog>

@@ -20,8 +20,8 @@ use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::SetTimer};
 use crate::scene::{Drag, Frame, Scene, SceneInput, SlotContent, Theme};
 
 use super::{
-    App, BADGE_CORNER, BOUNCE_HEIGHT, ENTER_HALO, Entry, FLOAT_MARGIN, LABEL_ROOM, LEAVE_HALO,
-    RANGE_IN_ICONS, REORDER_DURATION, REVEAL_STRIP, ReorderMotion, Role, SHADOW_ROOM,
+    App, BADGE_CORNER, BOUNCE_HEIGHT, ENTER_HALO, Entry, FLOAT_MARGIN, LABEL_ROOM, LAUNCHPAD_ID,
+    LEAVE_HALO, RANGE_IN_ICONS, REORDER_DURATION, REVEAL_STRIP, ReorderMotion, Role, SHADOW_ROOM,
     SIDE_LABEL_MAX, START_ID, Stage, StageKey, TRIM_DELAY_MS, TRIM_TIMER, place, window_id,
     window_of,
 };
@@ -125,6 +125,9 @@ impl App {
         ) {
             entries.insert(at, separator());
         }
+        if self.config.search.launchpad() {
+            entries.insert(0, icon(LAUNCHPAD_ID, Role::Launchpad, false));
+        }
         if self.config.show_start {
             entries.insert(0, icon(START_ID, Role::Start, false));
         }
@@ -149,6 +152,9 @@ impl App {
         }
         if let Some(folder) = &self.config.shortcuts_folder {
             entries.push(icon(folder, Role::Shortcuts, false));
+        }
+        for folder in &self.config.pinned_folders {
+            entries.push(icon(&folder.path, Role::PinnedFolder, false));
         }
         if self.config.show_downloads
             && let Some(downloads) = &self.downloads
@@ -182,6 +188,7 @@ impl App {
     /// windows back in place: after the displays change (see `events`).
     pub(super) fn rebuild(&mut self) -> Result<()> {
         self.close_group_view();
+        self.close_folder_stack();
         self.display_apps = super::display_apps::DisplayApps::default();
         self.stage = None;
         for mirror in &mut self.dock_mirrors {
@@ -208,7 +215,16 @@ impl App {
         let monitor = self
             .dock_monitor()
             .context("no se pudo consultar el monitor del dock")?;
-        let edge = self.position();
+        if self.config.dock_all_displays
+            && !self.config.dock_position_by_display.is_empty()
+            && !self
+                .display_ids
+                .iter()
+                .any(|(rect, _)| *rect == monitor.screen)
+        {
+            self.refresh_display_ids();
+        }
+        let edge = self.position_on(monitor.screen);
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             window_gap: self.config.dock_window_gap,
@@ -225,6 +241,8 @@ impl App {
             max_scale: self.config.max_scale(),
             indicators: self.config.show_indicators,
             widgets: self.config.dock_widgets(),
+            weather_compact: self.config.weather_compact,
+            tiles: self.icon_tiles(),
             entries: self.entries_on_display(monitor.screen),
         };
         if self.stage.as_ref().is_some_and(|stage| stage.key == key) {
@@ -248,6 +266,13 @@ impl App {
                     .is_none_or(|group| group.apps.as_slice() != view.apps()))
         {
             self.close_group_view();
+        }
+        if let Some(view) = &self.folder_stack
+            && (popup_context_changed
+                || !view.matches_context(Theme::new(key.look), key.scale, key.edge)
+                || self.pinned_folder(&view.root_folder).is_none())
+        {
+            self.close_folder_stack();
         }
 
         let scale = monitor.scale;
@@ -276,7 +301,13 @@ impl App {
         let kinds: Vec<ItemKind> = key.entries.iter().map(|entry| entry.kind).collect();
         let make_layout = |metrics: &Metrics| {
             let mut dock = layout(&kinds, metrics);
-            crate::weather::reserve_cards(&mut dock, metrics, edge, &key.widgets);
+            crate::weather::reserve_cards(
+                &mut dock,
+                metrics,
+                edge,
+                &key.widgets,
+                key.weather_compact,
+            );
             dock
         };
         let mut dock = make_layout(&metrics);
@@ -593,6 +624,7 @@ impl App {
                 crate::recovery::graphics_error(&error);
                 muelle_shell::log::line(&format!("liberación gráfica del clima: {error:#}"));
             }
+            muelle_shell::screen::release_capture_cache();
             power::trim_memory();
         }
     }
@@ -669,12 +701,23 @@ impl App {
         if drag.is_some() {
             self.hovered = None;
         }
-        // The open group's name would cover its unfolded apps.
-        let open_group = self.group_view.as_ref().and_then(|view| {
-            self.entries
-                .iter()
-                .position(|entry| entry.id.as_deref() == Some(view.group_id.as_str()))
-        });
+        // The open group's or folder stack's name would cover its unfolded popup.
+        let open_group = self
+            .group_view
+            .as_ref()
+            .and_then(|view| {
+                self.entries
+                    .iter()
+                    .position(|entry| entry.id.as_deref() == Some(view.group_id.as_str()))
+            })
+            .or_else(|| {
+                self.folder_stack.as_ref().and_then(|view| {
+                    self.entries.iter().position(|entry| {
+                        entry.role == Role::PinnedFolder
+                            && entry.id.as_deref() == Some(view.root_folder.as_str())
+                    })
+                })
+            });
         let at_rest = self.amount.value == 0.0
             && self.bounces.is_empty()
             && self.slide.is_settled()

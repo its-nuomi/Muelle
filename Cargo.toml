@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/dock", "apps/settings/src-tauri", "spikes"]
 
 [workspace.package]
-version = "0.1.35"
+version = "0.1.38"
 edition = "2024"
 license = "MIT"
 

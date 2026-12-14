@@ -23,10 +23,10 @@ use super::{
     ACCESSORIES_CHANGED, AUDIO_CHANGED, AUDIO_TICK, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
     DISMISS_ISLAND, HIDE_ANIMATION_DONE, HIDE_ANIMATION_TIMER, INPUT_TIMER, ISLAND_HOVER_TIMER,
     MEDIA_CHANGED, MONITOR_TIMER, MUSIC_FOCUS_LOST, MUSIC_LEVELS_CHANGED, MirrorEvent,
-    PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER, POINTER_TIMER, PROGRESS_TIMER, REGISTRY_CHANGED,
-    SPI_SETWORKAREA, STATUS_CHANGED, TICK, TICK_PENDING, TRACK_GAP_TIMER, TRAY_CHANGED,
-    TRAY_REGISTRY_CHANGED, USAGE_CHANGED, VOLUME_CAPTURE_LOST, VOLUME_TIMER, WM_MOUSELEAVE,
-    WM_POWERBROADCAST,
+    NOTICE_TIMER, PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER, POINTER_TIMER, PROGRESS_TIMER,
+    REGISTRY_CHANGED, SECONDS_TIMER, SPI_SETWORKAREA, STATUS_CHANGED, TICK, TICK_PENDING,
+    TRACK_GAP_TIMER, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, VOLUME_CAPTURE_LOST,
+    VOLUME_TIMER, WIFI_CHANGED, WM_MOUSELEAVE, WM_POWERBROADCAST,
 };
 
 /// Where a bar's window takes the pointer and where its popup's hook sees a
@@ -37,6 +37,8 @@ pub(super) struct HitZones {
     pub(super) bar_bottom: i32,
     /// The island, from left to right.
     pub(super) triggers: (i32, i32),
+    /// AI capsules apart from the island, else empty.
+    pub(super) usage: (i32, i32),
     /// The popup under it, with its bottom edge.
     pub(super) panel: (i32, i32),
     pub(super) panel_bottom: i32,
@@ -50,7 +52,7 @@ impl HitZones {
         let within = |(left, right): (i32, i32)| point.x >= left && point.x < right;
         let in_bar = point.y >= self.bar_top && point.y < self.bar_bottom;
         let in_panel = point.y >= self.bar_bottom && point.y < self.panel_bottom;
-        (in_bar && (within(self.triggers) || within(self.speaker)))
+        (in_bar && (within(self.triggers) || within(self.usage) || within(self.speaker)))
             || (in_panel && within(self.panel))
     }
 
@@ -191,7 +193,10 @@ pub(super) unsafe extern "system" fn bar_proc(
             app::menu_bar_music_key(w.0 as u16, l.0 as usize & (1 << 30) != 0);
             return LRESULT(0);
         }
-        WM_CHAR if w.0 == 0x20 || w.0 == 0x1b => return LRESULT(0),
+        WM_CHAR => {
+            app::menu_bar_music_char(w.0 as u16);
+            return LRESULT(0);
+        }
         WM_ACTIVATE if w.0 & 0xffff == 0 => {
             // Activation messages can arrive inside our own focus changes.
             // Defer the app borrow until SetForegroundWindow has returned.
@@ -239,6 +244,8 @@ pub(super) unsafe extern "system" fn bar_proc(
         WM_TIMER if w.0 == PROGRESS_TIMER => app::menu_bar_progress_tick(),
         WM_TIMER if w.0 == MONITOR_TIMER => app::menu_bar_monitor_tick(),
         WM_TIMER if w.0 == INPUT_TIMER => app::menu_bar_input_tick(),
+        WM_TIMER if w.0 == SECONDS_TIMER => app::menu_bar_seconds_tick(),
+        WM_TIMER if w.0 == NOTICE_TIMER => app::menu_bar_claude_changed(),
         WM_TIMER if w.0 == TRACK_GAP_TIMER => app::menu_bar_media_changed(),
         WM_CAPTURECHANGED => {
             // Avoid reentering the app borrow inside Set/ReleaseCapture.
@@ -268,6 +275,7 @@ pub(super) unsafe extern "system" fn bar_proc(
                 }
             }
         }
+        WIFI_CHANGED => app::menu_bar_wifi_changed(),
         MUSIC_LEVELS_CHANGED => {
             app::menu_bar_music_levels_changed();
         }

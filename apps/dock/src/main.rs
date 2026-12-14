@@ -17,11 +17,13 @@ mod app;
 mod appearance;
 mod assets;
 mod bluetooth;
+mod claude;
 mod clock;
 mod drop;
 mod edge_watch;
 mod flight;
 mod folder_menu;
+mod folder_stack_view;
 mod gfx;
 mod group_view;
 mod guard;
@@ -38,6 +40,7 @@ mod search_worker;
 mod shell_work;
 mod strings;
 mod thumbnails;
+use muelle_shell::tiles;
 mod tray;
 mod usage;
 mod weather;
@@ -68,6 +71,7 @@ fn main() -> Result<()> {
     unsafe {
         let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
     }
+    leave_working_folder();
     let args: Vec<String> = env::args().skip(1).collect();
     match args
         .iter()
@@ -76,6 +80,14 @@ fn main() -> Result<()> {
         .as_slice()
     {
         [] => run_dock(false),
+        [claude::REMOVE_FLAG] => {
+            claude::remove_settings();
+            Ok(())
+        }
+        [claude::FLAG] => {
+            claude::hook_main();
+            Ok(())
+        }
         [recovery::RECOVERED_FLAG] => run_dock(true),
         ["--quit"] => {
             app::request_quit();
@@ -133,6 +145,32 @@ fn run_dock(recovered: bool) -> Result<()> {
         env!("CARGO_PKG_VERSION"),
         launch_delay_ms().map_or_else(|| "?".to_owned(), |ms| ms.to_string())
     ));
+    // Wait for Explorer (`Local\ShellReadyEvent`, `Progman`, `Shell_TrayWnd`)
+    // before spawning the watchdog, allocating D3D/D2D/Compositor resources or
+    // touching the taskbar. Uses 0% CPU during logon and returns immediately on
+    // warm launches (issue #189).
+    let (shell_state, shell_wait) = muelle_shell::system::wait_for_shell_ready();
+    match shell_state {
+        muelle_shell::system::ShellWaitOutcome::ShuttingDown => {
+            muelle_shell::log::line("sesión cerrándose durante la espera al shell; salida limpia");
+            muelle_shell::log::flush();
+            return Ok(());
+        }
+        muelle_shell::system::ShellWaitOutcome::Ready => {
+            if shell_wait.as_millis() >= 20 {
+                muelle_shell::log::line(&format!(
+                    "inicio: shell de Windows listo tras {} ms",
+                    shell_wait.as_millis()
+                ));
+            }
+        }
+        muelle_shell::system::ShellWaitOutcome::TimedOut => {
+            muelle_shell::log::line(&format!(
+                "inicio: espera al shell agotada tras {} ms; se continúa",
+                shell_wait.as_millis()
+            ));
+        }
+    }
     // Keep the recovery channel alive through startup errors and final cleanup.
     let _recovery_event = guard::spawn(recovered)?;
     let result = initialize_dock();
@@ -146,6 +184,19 @@ fn run_dock(recovered: bool) -> Result<()> {
     taskbar::give_back_on_exit();
     muelle_shell::log::flush();
     result
+}
+
+/// Moves to the user's folder, as programs Explorer starts without a folder
+/// of their own do. Whatever Muelle starts without a folder of its own (a folder, a document, a jump list
+/// item, its own helpers) starts in Muelle's working folder. That was the
+/// folder Muelle was started from: its install folder from the Start menu,
+/// or a repository from a terminal, which then stayed in use and could not
+/// be moved or removed while those programs ran. On failure Muelle keeps the
+/// folder it has.
+fn leave_working_folder() {
+    if let Some(home) = env::var_os("USERPROFILE") {
+        let _ = env::set_current_dir(home);
+    }
 }
 
 /// Time between Windows creating this process and its first line of code.

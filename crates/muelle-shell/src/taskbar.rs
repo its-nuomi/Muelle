@@ -139,10 +139,11 @@ pub fn needs_visibility_repair() -> bool {
 }
 
 fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
-    // A logon task can run before Explorer creates Shell_TrayWnd. Saving
-    // an absent shell's state would lose the user's original preference.
-    // SAFETY: Read-only lookup; a secondary bar alone cannot supply GETSTATE.
-    if bars.is_empty() || explorer_taskbar().is_none() {
+    // A logon task or mid-restart Explorer can expose Shell_TrayWnd before the
+    // desktop shell (Progman / GetShellWindow) finishes initializing. Saving an
+    // absent shell's state would lose the user's original preference, and
+    // mutating Shell_TrayWnd early can race Explorer's own logon bootstrap.
+    if bars.is_empty() || !crate::system::shell_windows_ready() {
         return false;
     }
     let Some(autohide) = autohide_enabled() else {

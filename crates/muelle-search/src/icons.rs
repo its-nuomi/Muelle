@@ -1,28 +1,55 @@
-//! Loads shell icons on a background thread.
+//! Loads icons on a background thread, as the dock loads its own.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDIBits, GetObjectW, HBITMAP,
-};
+use muelle_shell::icons::load_icon;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
-};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::HSTRING;
 
 /// Icons are requested at this size and scaled down when drawn, which stays
 /// sharp up to 200% display scaling.
-const ICON_PIXELS: i32 = 64;
+const ICON_PIXELS: u32 = 64;
+/// What Windows gives without a frame for an app that has only a small icon.
+const SMALL_PIXELS: u32 = 48;
 
 pub struct Icon {
     pub width: u32,
     pub height: u32,
     /// Top-down, premultiplied BGRA.
     pub pixels: Vec<u8>,
+}
+
+/// Whether this is a small icon set in the thin square Windows draws for apps
+/// that have no larger one.
+fn framed(width: u32, height: u32, pixels: &[u8]) -> bool {
+    if width < 64 || width != height {
+        return false;
+    }
+    let drawn = |x: u32, y: u32| pixels[((y * width + x) * 4 + 3) as usize] > 8;
+    // Nothing between the frame and the middle.
+    let ring = width / 6;
+    let empty = (ring..width - ring).all(|i| {
+        !drawn(i, ring)
+            && !drawn(i, width - 1 - ring)
+            && !drawn(ring, i)
+            && !drawn(width - 1 - ring, i)
+    });
+    // Something along all four sides.
+    let edge = |side: u32| {
+        let hits = (width / 4..width * 3 / 4)
+            .filter(|&i| {
+                (0..4).any(|d| match side {
+                    0 => drawn(i, d),
+                    1 => drawn(i, width - 1 - d),
+                    2 => drawn(d, i),
+                    _ => drawn(width - 1 - d, i),
+                })
+            })
+            .count();
+        hits as u32 * 10 >= width / 2 * 9
+    };
+    empty && (0..4).all(edge)
 }
 
 pub struct Loaded {
@@ -41,7 +68,7 @@ pub fn spawn(window: HWND, message: u32) -> (Sender<String>, Receiver<Loaded>) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         for target in incoming {
-            let icon = unsafe { load(&target) };
+            let icon = load(&target);
             if outgoing.send(Loaded { target, icon }).is_err() {
                 break;
             }
@@ -53,72 +80,19 @@ pub fn spawn(window: HWND, message: u32) -> (Sender<String>, Receiver<Loaded>) {
     (requests, results)
 }
 
-unsafe fn load(target: &str) -> Option<Icon> {
-    unsafe {
-        let factory: IShellItemImageFactory =
-            SHCreateItemFromParsingName(&HSTRING::from(target), None).ok()?;
-        let size = SIZE {
-            cx: ICON_PIXELS,
-            cy: ICON_PIXELS,
-        };
-        let bitmap = factory.GetImage(size, SIIGBF_ICONONLY).ok()?;
-        let icon = read_pixels(bitmap);
-        let _ = DeleteObject(bitmap.into());
-        icon
+fn load(key: &str) -> Option<Icon> {
+    // The launcher draws its icons larger.
+    let (target, pixels) = match key.strip_prefix(crate::launchpad::LARGE) {
+        Some(target) => (target, 2 * ICON_PIXELS),
+        None => (key, ICON_PIXELS),
+    };
+    let mut image = load_icon(target, pixels).ok()?;
+    if framed(image.width, image.height, &image.bgra) {
+        image = load_icon(target, SMALL_PIXELS).ok()?;
     }
-}
-
-unsafe fn read_pixels(bitmap: HBITMAP) -> Option<Icon> {
-    unsafe {
-        let mut info = BITMAP::default();
-        let size = size_of::<BITMAP>() as i32;
-        if GetObjectW(bitmap.into(), size, Some(&mut info as *mut _ as *mut _)) == 0 {
-            return None;
-        }
-        let (width, height) = (info.bmWidth, info.bmHeight);
-        if width <= 0 || height <= 0 || width > 1024 || height > 1024 {
-            return None;
-        }
-        let mut header = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                // Negative height asks for rows from the top down.
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        let dc = CreateCompatibleDC(None);
-        let lines = GetDIBits(
-            dc,
-            bitmap,
-            0,
-            height as u32,
-            Some(pixels.as_mut_ptr() as *mut _),
-            &mut header,
-            DIB_RGB_COLORS,
-        );
-        let _ = DeleteDC(dc);
-        if lines == 0 {
-            return None;
-        }
-        // Old-style bitmaps carry no alpha channel at all.
-        if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-            pixels
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .for_each(|p| p[3] = 255);
-        }
-        Some(Icon {
-            width: width as u32,
-            height: height as u32,
-            pixels,
-        })
-    }
+    Some(Icon {
+        width: image.width,
+        height: image.height,
+        pixels: image.bgra,
+    })
 }

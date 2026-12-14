@@ -28,6 +28,8 @@ pub const REBUILD_INDEX: u32 = WM_APP + 22;
 pub const CLEAR_HISTORY: u32 = WM_APP + 23;
 /// Replies with the shortcut in effect, as `encode_hotkey`.
 pub const STATUS: u32 = WM_APP + 24;
+/// Open the full-screen launcher, or close it if it is open.
+pub const SHOW_LAUNCHPAD: u32 = WM_APP + 25;
 
 /// The running search process's window, if any.
 fn window() -> Option<HWND> {
@@ -50,6 +52,16 @@ fn post(message: u32) -> bool {
 /// Opens the search window. `false` if search is not running.
 #[must_use]
 pub fn show() -> bool {
+    open(SHOW)
+}
+
+/// Opens or closes the launcher. `false` if search is not running.
+#[must_use]
+pub fn show_launchpad() -> bool {
+    open(SHOW_LAUNCHPAD)
+}
+
+fn open(message: u32) -> bool {
     let Some(window) = window() else {
         return false;
     };
@@ -60,7 +72,7 @@ pub fn show() -> bool {
         GetWindowThreadProcessId(window, Some(&mut process));
         let _ = AllowSetForegroundWindow(process);
     }
-    post(SHOW)
+    post(message)
 }
 
 /// Asks the search process to apply the saved settings, without waiting.

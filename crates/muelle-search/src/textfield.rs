@@ -2,7 +2,7 @@
 
 const MAX_CHARS: usize = 256;
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct TextField {
     chars: Vec<char>,
     caret: usize,
@@ -145,6 +145,21 @@ impl TextField {
 
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Places the caret at the character boundary closest to `utf16_pos`
+    /// (as returned by DirectWrite `HitTestPoint`), optionally extending the selection.
+    pub fn set_caret_utf16(&mut self, utf16_pos: u32, select: bool) {
+        let mut units = 0u32;
+        let mut index = self.chars.len();
+        for (i, ch) in self.chars.iter().enumerate() {
+            if units >= utf16_pos {
+                index = i;
+                break;
+            }
+            units = units.saturating_add(ch.len_utf16() as u32);
+        }
+        self.move_to(index, select);
     }
 
     fn move_to(&mut self, index: usize, select: bool) {

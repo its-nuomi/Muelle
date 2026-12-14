@@ -8,12 +8,13 @@ use serde::Serialize;
 /// The argument that opens Settings at a section, followed by its name.
 pub const SECTION_ARG: &str = "--section";
 
-/// The section asked for on a command line, if it is one the window has.
+/// The section asked for on a command line, if it is one others open:
+/// the search window opens Search, the island's menu opens Island.
 pub fn section_from(args: impl IntoIterator<Item = String>) -> Option<String> {
     args.into_iter()
         .skip_while(|arg| arg != SECTION_ARG)
         .nth(1)
-        .filter(|section| section == "search")
+        .filter(|section| matches!(section.as_str(), "search" | "island"))
 }
 
 #[derive(Serialize)]
@@ -99,10 +100,12 @@ mod tests {
     #[test]
     fn only_a_known_section_can_be_asked_for() {
         let args = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        assert_eq!(
-            section_from(args("app --section search")).as_deref(),
-            Some("search")
-        );
+        for section in ["search", "island"] {
+            assert_eq!(
+                section_from(args(&format!("app --section {section}"))).as_deref(),
+                Some(section)
+            );
+        }
         for other in ["app", "app --section", "app --section other", "app search"] {
             assert_eq!(section_from(args(other)), None, "{other}");
         }

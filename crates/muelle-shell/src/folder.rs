@@ -1,27 +1,38 @@
 //! A folder's contents as Explorer lists them, for the dock's folder menu,
 //! and the standard dialog to choose that folder.
 
-use std::{cmp::Ordering, fs, io, os::windows::fs::MetadataExt};
+use std::{cmp::Ordering, fs, io, os::windows::fs::MetadataExt, path::Path};
 
+use muelle_config::FolderSort;
 use windows::{
     Win32::{
-        Foundation::{E_FAIL, HWND},
+        Foundation::{
+            DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_FAIL, HWND, S_OK,
+        },
         Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoTaskMemFree, CoUninitialize,
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize, IDataObject,
+            },
+            Ole::{
+                DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DoDragDrop,
+                IDropSource, IDropSource_Impl,
+            },
+            SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         },
         UI::{
             Shell::{
-                Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+                BHID_DataObject, Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
                 FOS_NODEREFERENCELINKS, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
                 IShellItem, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_DISPLAYNAME,
-                SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW, SIGDN_FILESYSPATH, StrCmpLogicalW,
+                SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGetFileInfoW, SIGDN_FILESYSPATH,
+                StrCmpLogicalW,
             },
             WindowsAndMessaging::DestroyIcon,
         },
     },
-    core::{HSTRING, PCWSTR, w},
+    core::{BOOL, HRESULT, HSTRING, PCWSTR, implement, w},
 };
 
 use crate::icons::{IconImage, icon_image};
@@ -39,6 +50,201 @@ pub struct FolderItem {
     pub is_folder: bool,
     /// Explorer's small icon, `None` if the shell has none.
     pub icon: Option<IconImage>,
+}
+
+/// Lightweight metadata for one item in a folder stack. Icons are loaded
+/// lazily only for visible cells so large folders open instantaneously.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackEntry {
+    pub path: String,
+    pub name: String,
+    pub is_folder: bool,
+    pub kind: String,
+    pub modified: u64,
+    pub created: u64,
+}
+
+/// Lists up to `limit` non-hidden items of `folder` sorted by `sort` without
+/// extracting shell icons. Returns `(entries, truncated)`.
+pub fn list_stack(
+    folder: &str,
+    sort: FolderSort,
+    limit: usize,
+) -> io::Result<(Vec<StackEntry>, bool)> {
+    let mut entries: Vec<StackEntry> = fs::read_dir(folder)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            if meta.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+                return None;
+            }
+            let path = entry.path();
+            let resolved = fs::metadata(&path).unwrap_or(meta);
+            let is_folder = resolved.is_dir();
+            let raw_name = entry.file_name().to_string_lossy().into_owned();
+            let name = strip_shortcut_extension(&raw_name);
+            let kind = if is_folder {
+                String::new()
+            } else {
+                Path::new(&raw_name)
+                    .extension()
+                    .map(|ext| ext.to_string_lossy().to_lowercase())
+                    .unwrap_or_default()
+            };
+            Some(StackEntry {
+                path: path.to_string_lossy().into_owned(),
+                name,
+                is_folder,
+                kind,
+                modified: resolved.last_write_time(),
+                created: resolved.creation_time(),
+            })
+        })
+        .collect();
+    sort_stack(&mut entries, sort);
+    let truncated = entries.len() > limit;
+    entries.truncate(limit);
+    Ok((entries, truncated))
+}
+
+fn strip_shortcut_extension(name: &str) -> String {
+    if let Some(stem) = name
+        .strip_suffix(".lnk")
+        .or_else(|| name.strip_suffix(".LNK"))
+        .or_else(|| name.strip_suffix(".url"))
+        .or_else(|| name.strip_suffix(".URL"))
+        && !stem.is_empty()
+    {
+        return stem.to_owned();
+    }
+    name.to_owned()
+}
+
+fn logical_cmp(a: &str, b: &str) -> Ordering {
+    // SAFETY: Both HSTRING values live for the duration of StrCmpLogicalW.
+    unsafe { StrCmpLogicalW(&HSTRING::from(a), &HSTRING::from(b)) }.cmp(&0)
+}
+
+fn sort_stack(entries: &mut [StackEntry], sort: FolderSort) {
+    entries.sort_by(|a, b| match sort {
+        FolderSort::Name => b
+            .is_folder
+            .cmp(&a.is_folder)
+            .then_with(|| logical_cmp(&a.name, &b.name)),
+        FolderSort::DateAdded => {
+            let a_time = if a.created != 0 {
+                a.created
+            } else {
+                a.modified
+            };
+            let b_time = if b.created != 0 {
+                b.created
+            } else {
+                b.modified
+            };
+            b_time
+                .cmp(&a_time)
+                .then_with(|| logical_cmp(&a.name, &b.name))
+        }
+        FolderSort::DateModified => b
+            .modified
+            .cmp(&a.modified)
+            .then_with(|| logical_cmp(&a.name, &b.name)),
+        FolderSort::Kind => b
+            .is_folder
+            .cmp(&a.is_folder)
+            .then_with(|| a.kind.cmp(&b.kind))
+            .then_with(|| logical_cmp(&a.name, &b.name)),
+    });
+}
+
+/// Loads a large icon for a single stack cell on demand.
+#[must_use]
+pub fn load_stack_icon(path: &str, size: u32) -> Option<IconImage> {
+    if let Ok(icon) = crate::icons::load_icon(path, size) {
+        return Some(icon);
+    }
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: `info` is sized to SHFILEINFOW; any returned HICON is destroyed below.
+    let found = unsafe {
+        SHGetFileInfoW(
+            &HSTRING::from(path),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&raw mut info),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if found == 0 || info.hIcon.is_invalid() {
+        return None;
+    }
+    let image = icon_image(info.hIcon);
+    // SAFETY: HICON returned by SHGetFileInfoW belongs to us.
+    unsafe {
+        let _ = DestroyIcon(info.hIcon);
+    }
+    image
+}
+
+/// Lists `folder` with small shell icons for the native menu view, honoring `sort`.
+pub fn list_sorted(folder: &str, sort: FolderSort) -> io::Result<Vec<FolderItem>> {
+    let (entries, _) = list_stack(folder, sort, usize::MAX)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| {
+            let (name, icon) = shell_info(&entry.path);
+            FolderItem {
+                name: name.unwrap_or(entry.name),
+                path: entry.path,
+                is_folder: entry.is_folder,
+                icon,
+            }
+        })
+        .collect())
+}
+
+#[implement(IDropSource)]
+struct FileDropSource;
+
+impl IDropSource_Impl for FileDropSource_Impl {
+    fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if fescapepressed.as_bool() {
+            DRAGDROP_S_CANCEL
+        } else if (grfkeystate.0 & MK_LBUTTON.0) == 0 {
+            DRAGDROP_S_DROP
+        } else {
+            S_OK
+        }
+    }
+
+    fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+/// Starts a native OLE drag operation for `path` so the user can drop it onto
+/// Desktop, Explorer, or any other application. Runs a modal OLE loop; never
+/// call while holding dock state borrows.
+pub fn drag_file(path: &str) -> windows::core::Result<()> {
+    // SAFETY: OLE/COM is initialized on the dock UI thread; the COM objects
+    // stay alive for the duration of DoDragDrop.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+        let source: IDropSource = FileDropSource.into();
+        let mut effect = DROPEFFECT::default();
+        let hr = DoDragDrop(
+            &data,
+            &source,
+            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+            &mut effect,
+        );
+        if hr.is_ok() || hr == DRAGDROP_S_DROP || hr == DRAGDROP_S_CANCEL {
+            Ok(())
+        } else {
+            Err(windows::core::Error::from(hr))
+        }
+    }
 }
 
 /// The items of `folder`: folders first, then files, each in Explorer's
@@ -303,5 +509,66 @@ mod tests {
             .collect();
         assert_eq!(found, [(true, false), (false, true)]);
         Ok(())
+    }
+
+    #[test]
+    fn stack_sorting_supports_name_dates_kind_and_limit() {
+        let base = vec![
+            StackEntry {
+                path: "b.txt".into(),
+                name: "b.txt".into(),
+                is_folder: false,
+                kind: "txt".into(),
+                modified: 100,
+                created: 300,
+            },
+            StackEntry {
+                path: "a.png".into(),
+                name: "a.png".into(),
+                is_folder: false,
+                kind: "png".into(),
+                modified: 500,
+                created: 100,
+            },
+            StackEntry {
+                path: "Docs".into(),
+                name: "Docs".into(),
+                is_folder: true,
+                kind: String::new(),
+                modified: 200,
+                created: 200,
+            },
+        ];
+
+        let mut by_name = base.clone();
+        sort_stack(&mut by_name, FolderSort::Name);
+        assert_eq!(
+            by_name.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["Docs", "a.png", "b.txt"]
+        );
+
+        let mut by_modified = base.clone();
+        sort_stack(&mut by_modified, FolderSort::DateModified);
+        assert_eq!(
+            by_modified
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["a.png", "Docs", "b.txt"]
+        );
+
+        let mut by_added = base.clone();
+        sort_stack(&mut by_added, FolderSort::DateAdded);
+        assert_eq!(
+            by_added.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["b.txt", "Docs", "a.png"]
+        );
+
+        let mut by_kind = base;
+        sort_stack(&mut by_kind, FolderSort::Kind);
+        assert_eq!(
+            by_kind.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["Docs", "a.png", "b.txt"]
+        );
     }
 }

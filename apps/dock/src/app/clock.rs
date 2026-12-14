@@ -51,10 +51,10 @@ pub(super) fn card_places(
     slide: f32,
 ) -> (Option<Placement>, Option<Placement>) {
     let order = drag.map_or(&stage.key.widgets, |drag| &drag.order);
-    let edge = stage.frame.edge;
-    let run = cards_length(order, stage.icon, edge);
+    let (edge, compact) = (stage.frame.edge, stage.key.weather_compact);
+    let run = cards_length(order, stage.icon, edge, compact);
     let (mut weather, mut clock) = (None, None);
-    for (widget, start, length) in card_spans(order, stage.icon, edge) {
+    for (widget, start, length) in card_spans(order, stage.icon, edge, compact) {
         let start = match drag {
             Some(drag) if drag.widget == widget => drag.at,
             _ => start,
@@ -68,7 +68,12 @@ pub(super) fn card_places(
             (run, start, length),
         );
         match widget {
-            DockWidget::Weather => weather = place,
+            DockWidget::Weather => {
+                weather = place.map(|place| Placement {
+                    compact: place.compact || compact,
+                    ..place
+                })
+            }
             DockWidget::Clock => clock = place,
             DockWidget::Unknown => {}
         }
@@ -84,6 +89,7 @@ fn order_for(
     at: f32,
     icon: f32,
     edge: muelle_core::frame::DockEdge,
+    compact: bool,
 ) -> Vec<DockWidget> {
     let others: Vec<DockWidget> = cards.iter().copied().filter(|&w| w != widget).collect();
     (0..=others.len())
@@ -94,7 +100,7 @@ fn order_for(
         })
         .min_by(|a, b| {
             let distance = |order: &[DockWidget]| {
-                card_spans(order, icon, edge)
+                card_spans(order, icon, edge, compact)
                     .find(|&(w, _, _)| w == widget)
                     .map_or(f32::MAX, |(_, start, _)| (start - at).abs())
             };
@@ -158,6 +164,11 @@ impl App {
             card.refresh_backdrops(&self.gfx)?;
         }
         Ok(())
+    }
+
+    pub(super) fn drop_clock_card(&mut self) {
+        self.clock.card = None;
+        self.clock.failed = None;
     }
 
     pub(super) fn clock_resumed(&mut self) {
@@ -319,7 +330,7 @@ impl App {
                         },
                     )
                     .is_ok() => {}
-                _ => launcher::open_notifications(),
+                _ => launcher::open_calendar(),
             }
             return Ok(None);
         }
@@ -364,12 +375,12 @@ impl App {
             return Ok(());
         };
         let along = stage.to_dock(pointer()).0;
-        let edge = stage.frame.edge;
+        let (edge, compact) = (stage.frame.edge, stage.key.weather_compact);
         match event {
             event::DRAG_START if !(self.drag.is_some() || self.drag_over || self.switching) => {
                 let order = stage.key.widgets.clone();
                 let Some((_, start, _)) =
-                    card_spans(&order, stage.icon, edge).find(|&(w, _, _)| w == widget)
+                    card_spans(&order, stage.icon, edge, compact).find(|&(w, _, _)| w == widget)
                 else {
                     return Ok(());
                 };
@@ -396,12 +407,12 @@ impl App {
                 else {
                     return Ok(());
                 };
-                let length = crate::weather::card_spans(&[widget], stage.icon, edge)
+                let length = crate::weather::card_spans(&[widget], stage.icon, edge, compact)
                     .next()
                     .map_or(0.0, |(_, _, length)| length);
-                let room = (cards_length(&drag.order, stage.icon, edge) - length).max(0.0);
+                let room = (cards_length(&drag.order, stage.icon, edge, compact) - length).max(0.0);
                 drag.at = (drag.from.0 + along - drag.from.1).clamp(0.0, room);
-                drag.order = order_for(&drag.order, widget, drag.at, stage.icon, edge);
+                drag.order = order_for(&drag.order, widget, drag.at, stage.icon, edge, compact);
             }
             event::DROP => {
                 let Some(drag) = self.clock.drag.take() else {
@@ -456,21 +467,24 @@ mod tests {
             let cards = [Weather, Clock];
             // Pulled to the very start, the clock goes first; barely moved,
             // it stays; the weather pulled to the end goes last.
-            assert_eq!(order_for(&cards, Clock, 0.0, icon, edge), [Clock, Weather]);
-            let clock_start = crate::weather::card_spans(&cards, icon, edge)
+            assert_eq!(
+                order_for(&cards, Clock, 0.0, icon, edge, false),
+                [Clock, Weather]
+            );
+            let clock_start = crate::weather::card_spans(&cards, icon, edge, false)
                 .nth(1)
                 .map_or(0.0, |(_, start, _)| start);
             assert_eq!(
-                order_for(&cards, Clock, clock_start - 4.0, icon, edge),
+                order_for(&cards, Clock, clock_start - 4.0, icon, edge, false),
                 [Weather, Clock]
             );
             assert_eq!(
-                order_for(&[Clock, Weather], Weather, 0.0, icon, edge),
+                order_for(&[Clock, Weather], Weather, 0.0, icon, edge, false),
                 [Weather, Clock]
             );
-            let end = crate::weather::cards_length(&cards, icon, edge);
+            let end = crate::weather::cards_length(&cards, icon, edge, false);
             assert_eq!(
-                order_for(&cards, Weather, end, icon, edge),
+                order_for(&cards, Weather, end, icon, edge, false),
                 [Clock, Weather]
             );
         }

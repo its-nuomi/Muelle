@@ -16,13 +16,18 @@ mod history;
 mod hotkey;
 mod icons;
 mod index;
-mod input;
+pub mod input;
+mod launchpad;
+mod mirror;
 mod render;
 mod search;
 mod shell;
+mod state;
 mod strings;
 mod surface;
-mod textfield;
+pub mod textfield;
+mod uninstall;
+mod winkey;
 
 pub use app::run;
 

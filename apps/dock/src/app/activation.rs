@@ -16,7 +16,7 @@ use windows::Win32::{
             GetAsyncKeyState, VIRTUAL_KEY, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU,
             VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
         },
-        WindowsAndMessaging::{KillTimer, SetTimer},
+        WindowsAndMessaging::{GW_HWNDNEXT, GetWindow, KillTimer, SetTimer},
     },
 };
 
@@ -29,6 +29,10 @@ use super::{
     preferences::{explorer_id, save_settings},
     window_id,
 };
+
+/// How long a dock that came out for a minimize stays after the genie has
+/// landed, so the window is seen arriving in it.
+const MINIMIZE_PEEK_HOLD: f32 = 0.8;
 
 fn record_created_window(pending: &mut Vec<isize>, hwnd: isize) {
     if hwnd == 0 || pending.len() >= MAX_PENDING_CREATED || pending.contains(&hwnd) {
@@ -198,6 +202,28 @@ struct FlightTarget {
     behind: Option<HWND>,
 }
 
+/// Returns whichever live window is lower in Z-order so full-screen overlays
+/// inserted after it sit strictly below both the Dock and the top menu bar.
+fn lowest_z_order(a: Option<HWND>, b: Option<HWND>) -> Option<HWND> {
+    match (a, b) {
+        (Some(first), Some(second)) if first != second => {
+            let mut cur = first;
+            for _ in 0..128 {
+                // SAFETY: Read-only Z-order walk between live windows.
+                let Ok(next) = (unsafe { GetWindow(cur, GW_HWNDNEXT) }) else {
+                    break;
+                };
+                if next == second {
+                    return Some(second);
+                }
+                cur = next;
+            }
+            Some(first)
+        }
+        (first, second) => first.or(second),
+    }
+}
+
 impl App {
     fn stage_slot_for(
         stage: &super::Stage,
@@ -229,18 +255,24 @@ impl App {
         }
     }
 
+    fn menubar_hwnd_for(&self, screen: RECT) -> Option<HWND> {
+        self.menubar.as_ref().and_then(|bar| bar.window_on(screen))
+    }
+
     fn flight_behind_for(&self, screen: RECT, allow_over_thumbnails: bool) -> Option<HWND> {
-        if self
+        let dock = if self
             .stage
             .as_ref()
             .is_some_and(|stage| stage.key.screen == screen)
         {
-            return (!(allow_over_thumbnails && self.config.show_minimized)).then_some(self.visual);
-        }
-        self.dock_mirrors
-            .iter()
-            .find(|mirror| mirror.screen == screen)
-            .map(|mirror| mirror.visual)
+            (!(allow_over_thumbnails && self.config.show_minimized)).then_some(self.visual)
+        } else {
+            self.dock_mirrors
+                .iter()
+                .find(|mirror| mirror.screen == screen)
+                .map(|mirror| mirror.visual)
+        };
+        lowest_z_order(dock, self.menubar_hwnd_for(screen))
     }
 
     fn screen_is_fullscreen(&self, screen: RECT) -> bool {
@@ -261,6 +293,7 @@ impl App {
     /// minimized window flies on `screen`, plus the Dock window it should pass
     /// behind (if a Dock lives on `screen`).
     fn flight_target(&self, screen: RECT, hwnd: isize, aspect: f32) -> Option<FlightTarget> {
+        let bar = self.menubar_hwnd_for(screen);
         if let Some(stage) = self
             .stage
             .as_ref()
@@ -268,8 +301,11 @@ impl App {
         {
             let id = self.flight_app_id(hwnd, true)?;
             let slot = Self::stage_slot_for(stage, &self.entries, &id, aspect)?;
-            let behind = (!self.config.show_minimized).then_some(self.visual);
-            return Some(FlightTarget { slot, behind });
+            let dock = (!self.config.show_minimized).then_some(self.visual);
+            return Some(FlightTarget {
+                slot,
+                behind: lowest_z_order(dock, bar),
+            });
         }
         if let Some(mirror) = self.dock_mirrors.iter().find(|m| m.screen == screen)
             && let Some(stage) = &mirror.stage
@@ -278,7 +314,7 @@ impl App {
         {
             return Some(FlightTarget {
                 slot,
-                behind: Some(mirror.visual),
+                behind: lowest_z_order(Some(mirror.visual), bar),
             });
         }
         let scale = monitor_at(rect_center(screen)).map_or_else(
@@ -287,8 +323,8 @@ impl App {
         );
         let icon_px = self.config.icon_size as f32 * scale;
         Some(FlightTarget {
-            slot: edge_fallback_slot(screen, self.position(), icon_px, aspect),
-            behind: None,
+            slot: edge_fallback_slot(screen, self.position_on(screen), icon_px, aspect),
+            behind: bar,
         })
     }
 
@@ -308,7 +344,27 @@ impl App {
         // here held the genie on its stand-in (issue #120).
         self.refresh_dock()?;
         self.aim_flights();
-        Ok(())
+        self.peek_for_minimize(hwnd)
+    }
+
+    /// As on macOS, a hidden dock comes out to take in a window minimized on
+    /// its display, then hides again once the genie has landed.
+    fn peek_for_minimize(&mut self, hwnd: isize) -> Result<()> {
+        let flight = self.flights.iter().find(|flight| flight.hwnd == hwnd);
+        let screen = flight.map(Flight::screen).or_else(|| window_screen(hwnd));
+        let on_dock_display = self
+            .stage
+            .as_ref()
+            .is_some_and(|stage| Some(stage.key.screen) == screen);
+        if !on_dock_display {
+            return Ok(());
+        }
+        let landing = if flight.is_some() {
+            self.config.genie_speed.seconds()
+        } else {
+            0.0
+        };
+        self.peek_for_attention(landing + MINIMIZE_PEEK_HOLD)
     }
 
     /// Live thumbnails exist only for minimized windows shown in the dock:
@@ -370,8 +426,14 @@ impl App {
     /// restore. `false` if the genie does not apply and the caller must
     /// restore it directly.
     pub(super) fn start_restore_flight(&mut self, windows: &[isize]) -> bool {
-        if !self.config.genie || !animations_enabled() || !self.flights.is_empty() {
+        if !self.config.genie
+            || !animations_enabled()
+            || self.flights.iter().any(|flight| !flight.is_settling())
+        {
             return false;
+        }
+        if !self.flights.is_empty() {
+            self.flights.clear();
         }
         // Activation restores a window only when all of them are minimized,
         // and then only the first.
@@ -411,7 +473,7 @@ impl App {
                 slot,
                 FlightPlacement {
                     screen,
-                    edge: self.position(),
+                    edge: self.position_on(screen),
                     behind,
                 },
                 self.config.genie_speed.seconds(),
@@ -461,7 +523,10 @@ impl App {
         // Respect "Animation effects" being turned off in Windows settings.
         // One genie at a time: minimizing everything at once (Win+D) would
         // otherwise take a screen snapshot per window.
-        if !self.config.genie || !animations_enabled() || !self.flights.is_empty() {
+        if !self.config.genie
+            || !animations_enabled()
+            || self.flights.iter().any(|flight| !flight.is_settling())
+        {
             return;
         }
         let Some(primary_screen) = self.stage.as_ref().map(|stage| stage.key.screen) else {
@@ -489,11 +554,12 @@ impl App {
                 frame,
                 FlightPlacement {
                     screen,
-                    edge: self.position(),
+                    edge: self.position_on(screen),
                     behind,
                 },
                 self.config.genie_speed.seconds(),
             ) {
+                self.flights.retain(|existing| !existing.is_settling());
                 self.flights.push(flight);
                 self.last_frame = Instant::now();
                 break;
@@ -524,6 +590,7 @@ impl App {
         self.sync_companion();
         self.close_preview();
         self.close_group_view();
+        self.close_folder_stack();
         self.flights.clear();
         self.switch_started = Instant::now();
         // SAFETY: Timers on our own window.
@@ -800,10 +867,29 @@ impl App {
                 refined |= self.roster.refine_pin(&profile.executable, &window.app_id);
             }
         }
+        let now = Instant::now();
+        self.recent_dedup.observe(
+            self.windows.iter().map(|window| window.app_id.as_str()),
+            now,
+        );
+        let explorer = explorer_id();
+        let pin_explorer = self.config.pin_explorer;
+        let icons = &self.icons;
+        let names = &self.names;
         let mut changed = refined
-            | self
-                .roster
-                .sync(self.windows.iter().map(|window| window.app_id.as_str()));
+            | self.roster.sync_with_recent(
+                self.windows.iter().map(|window| window.app_id.as_str()),
+                |closed_id| {
+                    if !pin_explorer && closed_id == explorer {
+                        return false;
+                    }
+                    let name = icons
+                        .peek(closed_id, "")
+                        .map(|visual| visual.name.as_str())
+                        .or_else(|| names.get(closed_id).map(String::as_str));
+                    super::recent_dedup::should_remember_recent(closed_id, name)
+                },
+            );
         // A window first seen before its profile properties were ready must
         // not leave a second, generic browser icon in the recent-app section.
         for window in &self.windows {
@@ -811,15 +897,15 @@ impl App {
                 changed |= self.roster.forget_recent(&profile.executable);
             }
         }
+        changed |= self.prune_duplicate_recent(now);
         if !self.config.pin_explorer {
-            self.roster.forget_recent(&explorer_id());
+            changed |= self.roster.forget_recent(&explorer);
         }
         if refined || self.roster.recent() != recent_before.as_slice() {
             save_settings(&self.roster, &self.config);
         }
 
         // The launching app has opened a window, so finish its current bounce.
-        let now = Instant::now();
         for (id, bounce) in &mut self.bounces {
             if bounce.until.is_none() && self.roster.is_running(id) {
                 let elapsed = now.duration_since(bounce.start).as_secs_f32();

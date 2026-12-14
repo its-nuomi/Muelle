@@ -798,9 +798,14 @@ fn open_item(id_list: &[u8], program: Option<&str>) -> windows::core::Result<()>
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
+    // The program opening the item starts in its own folder, not in Muelle's.
+    let directory = program.and_then(crate::launcher::start_folder);
     if let (Some(file_name), Some(parameters)) = (&file_name, &parameters) {
         request.lpFile = PCWSTR(file_name.as_ptr());
         request.lpParameters = PCWSTR(parameters.as_ptr());
+        if let Some(directory) = &directory {
+            request.lpDirectory = PCWSTR(directory.as_ptr());
+        }
     } else {
         request.fMask |= SEE_MASK_IDLIST;
         request.lpVerb = PCWSTR::null();

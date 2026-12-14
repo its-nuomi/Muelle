@@ -1,0 +1,299 @@
+---
+import Container from "@/components/layout/Container.astro";
+import SiteFooter from "@/components/layout/SiteFooter.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import Button from "@/components/ui/Button.astro";
+import DownloadCount from "@/components/ui/DownloadCount.astro";
+import Icon from "@/components/ui/Icon.astro";
+import StatStrip from "@/components/ui/StatStrip.astro";
+import { site } from "@/data/site";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import "@/styles/showcase.css";
+
+const title = "Features — Muelle macOS Dock, Menu Bar & Search (Windows)";
+const description =
+  "Explore every Muelle feature for Windows 11 & 10: native Rust dock, Genie minimize effect, top menu bar, Dynamic Island, Alt+Space search, and multi-monitor.";
+const canonical = new URL("/features", site.url).href;
+
+const sections = [
+  {
+    eyebrow: "Glass Dock",
+    heading: "Translucent macOS Dock with Hover Magnification & Liquid Glass",
+    summary:
+      "Muelle replaces the Windows taskbar with a hardware-accelerated glass dock built on Windows DirectComposition and Direct2D.",
+    bullets: [
+      "Smooth cursor-driven magnification with customizable icon size (24–96 px), magnified scale, and Compact, Normal, or Spacious density.",
+      "Adaptive visual themes including Liquid Glass, Frosted, Dark, and Light presets that follow your Windows theme automatically.",
+      "Pin apps, group apps into expandable folders, keep up to three real Recent Apps (automatically filtering out one-shot installers and updaters), and drag files directly onto apps, Downloads, or the Recycle Bin.",
+      "Position along the Bottom, Left, or Right edge with configurable screen edge margin and maximized-window distance.",
+    ],
+  },
+  {
+    eyebrow: "Window Management",
+    heading: "Genie Minimize Effect & Live Window Previews",
+    summary:
+      "Minimizing and switching windows feels tactile and immediate, without sluggish overlays or visual flicker.",
+    bullets: [
+      "GPU-accelerated Genie minimize and restore animation folds windows smoothly into their Dock icon at configurable speeds.",
+      "Optional live minimized-window thumbnails right beside the Recycle Bin, plus multi-window hover preview cards with quick close buttons.",
+      "Native tracking for Win32 programs, Microsoft Store (UWP) apps, Progressive Web Apps, and multi-profile browser windows.",
+      "Alt+Tab and Task Switcher integration keeps focus tracking responsive even when the Dock is auto-hidden.",
+    ],
+  },
+  {
+    eyebrow: "Top Menu Bar & Island",
+    heading: "macOS Top Menu Bar, Dynamic Island & AI Usage Tracker",
+    summary:
+      "Add a sleek top menu bar to Windows 11 and 10 with system controls, a Dynamic Island media player, and real-time developer AI quotas.",
+    bullets: [
+      "Active application title, customizable system menu icon (Ring, Windows, macOS, or custom image), system tray indicators (Wi-Fi, Bluetooth, battery, volume, input language), and microphone/camera privacy dots.",
+      "Center Dynamic Island in Notch or Bubble style with live album art, playback controls, and a real-time WASAPI music visualizer.",
+      "Optional AI coding quota display for Claude Code (plus local Claude Desktop fallback), Codex, OpenCode Go, Gemini CLI (separate Pro & Flash windows), and Antigravity — only active when a supported client is open.",
+      "Independent light/dark theme matching and automatic hiding in fullscreen apps.",
+    ],
+  },
+  {
+    eyebrow: "Quick Launcher",
+    heading: "Spotlight-Style Search for Windows (Alt+Space)",
+    summary:
+      "Find apps, folders, and files instantly from anywhere on Windows without touching the mouse.",
+    bullets: [
+      "Press Alt+Space (or record your own global shortcut) to open a low-latency Spotlight-style search bar.",
+      "Search installed Start Menu apps, UWP apps, custom folders, and user-defined keywords with instant keyboard navigation.",
+      "Engineered for zero input lag during fast typing and deletion.",
+    ],
+  },
+  {
+    eyebrow: "Multi-Monitor & Gaming",
+    heading: "Multi-Monitor Placement, Intelligent Auto-Hide & Gaming Mode",
+    summary:
+      "Designed for multi-display desks and full-screen gaming without costing frames per second.",
+    bullets: [
+      "Place the Dock on your primary screen, a specific display, automatically follow your active monitor, or mirror it across all displays.",
+      "Three visibility modes: Always Visible, Automatic Auto-Hide, and Intelligent Auto-Hide (hides only when an open window overlaps the Dock).",
+      "Automatic fullscreen detection hides both the Dock and Menu Bar during fullscreen games and videos, with 0% idle CPU and ~3.1 MB RAM.",
+      "Per-display app filtering lets multi-monitor users show either all apps or only windows open on that screen.",
+    ],
+  },
+  {
+    eyebrow: "Widgets, Stacks & Safety",
+    heading: "Folder Stacks, Weather, Clock, Mascots & Reversible Safety",
+    summary:
+      "Everyday macOS conveniences paired with a strictly non-destructive Windows integration.",
+    bullets: [
+      "Pin any folder to open it as a responsive stack with sorting and drag-and-drop support, plus optional Dock weather (Open-Meteo) and clock pills.",
+      "Optional event-driven pixel-art mascots (Santa, Crab, Cat, Fox, Capybara, Mochi, Girl) perched on the Dock.",
+      "Zero system file modifications: a lightweight guardian process restores your native Windows taskbar immediately on exit or crash.",
+      "100% MIT open source, zero telemetry, 8+ interface languages, and a ~2.4 MB per-user installer requiring no administrator rights.",
+    ],
+  },
+] as const;
+
+const breadcrumbs = [
+  { name: "Home", href: "/" },
+  { name: "Features", href: "/features" },
+];
+
+const schema = [
+  {
+    "@type": "WebPage",
+    "@id": `${canonical}#page`,
+    name: title,
+    url: canonical,
+    description,
+    isPartOf: { "@id": new URL("/#website", site.url).href },
+    about: { "@id": new URL("/#app", site.url).href },
+    inLanguage: "en",
+    speakable: {
+      "@type": "SpeakableSpecification",
+      cssSelector: ["h1", ".intro-lead", ".feat-summary"],
+    },
+  },
+];
+---
+
+<BaseLayout {title} {description} product={false} {breadcrumbs} {schema}>
+  <SiteHeader />
+
+  <main id="main" class="feat pt-24 pb-10" data-features>
+    <Container>
+      <header class="intro" data-r>
+        <p class="intro-eyebrow">Features</p>
+        <h1 class="intro-title">A native macOS Dock and Menu Bar for Windows.</h1>
+        <p class="intro-lead">
+          Muelle brings hover magnification, the Genie minimize effect, a translucent top menu bar, Dynamic Island media
+          controls, and Spotlight-style search to Windows 11 and 10 — written in native Rust for minimal memory and zero
+          idle CPU.
+        </p>
+      </header>
+
+      <StatStrip class="mt-12" />
+
+      <div class="feat-grid">
+        {
+          sections.map((section) => (
+            <article class="feat-card" data-r>
+              <p class="feat-eyebrow">{section.eyebrow}</p>
+              <h2>{section.heading}</h2>
+              <p class="feat-summary">{section.summary}</p>
+              <ul class="feat-list">
+                {section.bullets.map((bullet) => (
+                  <li>{bullet}</li>
+                ))}
+              </ul>
+            </article>
+          ))
+        }
+      </div>
+
+      <section class="feat-cta" data-r>
+        <div>
+          <p class="feat-eyebrow">Ready in 30 seconds</p>
+          <h2>Try Muelle on Windows 11 or 10.</h2>
+          <p>
+            Free, MIT open source, ~2.4 MB per-user installer, and 100% reversible. See how Muelle stacks up in our{" "}
+            <a href="/compare">Windows dock comparison</a> or check every release in the{" "}
+            <a href="/changelog">changelog</a>.
+          </p>
+        </div>
+        <div class="feat-cta-actions">
+          <Button href={site.download}>
+            Download for Windows
+            <DownloadCount />
+            <Icon name="arrow-right" size={18} />
+          </Button>
+          <a class="feat-secondary" href={site.repository} target="_blank" rel="noopener noreferrer">
+            View source on GitHub
+            <Icon name="arrow-up-right" size={14} />
+          </a>
+        </div>
+      </section>
+    </Container>
+  </main>
+
+  <SiteFooter />
+</BaseLayout>
+
+<style>
+  .feat-grid {
+    display: grid;
+    gap: 20px;
+    margin-top: 64px;
+  }
+
+  @media (min-width: 900px) {
+    .feat-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .feat-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 32px;
+    border: 1px solid var(--color-line);
+    border-radius: 26px;
+    corner-shape: squircle;
+    background: var(--color-card);
+  }
+
+  .feat-eyebrow {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-signal);
+  }
+
+  .feat-card h2 {
+    font-size: clamp(1.35rem, 2.2vw, 1.7rem);
+    line-height: 1.14;
+  }
+
+  .feat-summary {
+    color: var(--color-fg);
+    line-height: 1.6;
+  }
+
+  .feat-list {
+    display: grid;
+    gap: 10px;
+    margin-top: 4px;
+    padding-left: 1.15rem;
+    list-style: disc;
+    color: var(--color-mute);
+    line-height: 1.58;
+    font-size: 0.94rem;
+  }
+
+  .feat-list li::marker {
+    color: var(--color-primary);
+  }
+
+  .feat-cta {
+    display: grid;
+    gap: 24px;
+    align-items: center;
+    margin-top: 32px;
+    padding: 36px;
+    border: 1px solid var(--color-line);
+    border-radius: 28px;
+    corner-shape: squircle;
+    background: var(--color-card);
+  }
+
+  @media (min-width: 900px) {
+    .feat-cta {
+      grid-template-columns: minmax(0, 1.4fr) auto;
+    }
+  }
+
+  .feat-cta h2 {
+    margin-top: 8px;
+    font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+    line-height: 1.1;
+  }
+
+  .feat-cta p:last-child {
+    margin-top: 12px;
+    color: var(--color-mute);
+    line-height: 1.6;
+    max-width: 58ch;
+  }
+
+  .feat-cta a:not([class]) {
+    color: var(--color-fg);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .feat-cta a:not([class]):hover {
+    color: var(--color-signal);
+  }
+
+  .feat-cta-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+  }
+
+  .feat-secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+  }
+
+  .feat-secondary:hover {
+    color: var(--color-signal);
+  }
+</style>
+
+<script>
+  import { initReveal } from "@/scripts/reveal";
+
+  const root = document.querySelector<HTMLElement>("[data-features]");
+  if (root) initReveal(root);
+</script>

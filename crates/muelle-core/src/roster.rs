@@ -109,6 +109,17 @@ impl Roster {
 
     /// Updates open apps and returns `true` if the dock's displayed items change.
     pub fn sync<'a>(&mut self, running: impl IntoIterator<Item = &'a str>) -> bool {
+        self.sync_with_recent(running, |_| true)
+    }
+
+    /// Like [`Self::sync`], but moves a closed unpinned app into `recent` only
+    /// when `remember_recent(id)` returns `true` so transient installers or
+    /// updaters never evict real apps from the recent slots (issue #203).
+    pub fn sync_with_recent<'a>(
+        &mut self,
+        running: impl IntoIterator<Item = &'a str>,
+        mut remember_recent: impl FnMut(&str) -> bool,
+    ) -> bool {
         let before = (self.apps(), self.recent.clone());
 
         let mut now: Vec<String> = Vec::new();
@@ -133,7 +144,9 @@ impl Roster {
         // Reopened apps are no longer recent; closed apps become recent.
         self.recent.retain(|id| !now.contains(id));
         for id in closed {
-            self.remember(id);
+            if remember_recent(&id) {
+                self.remember(id);
+            }
         }
         self.running = now;
 
@@ -683,6 +696,19 @@ mod tests {
         roster.sync(["editor"]);
         roster.sync([]);
         assert_eq!(roster.recent(), ["editor"]);
+    }
+
+    #[test]
+    fn skipped_transient_app_closes_without_evicting_existing_recent_apps() {
+        let mut roster = roster();
+        for app in ["a", "b", "c"] {
+            roster.sync([app]);
+            roster.sync([]);
+        }
+        assert_eq!(roster.recent(), ["c", "b", "a"]);
+        roster.sync(["setup.exe"]);
+        assert!(roster.sync_with_recent([], |id| id != "setup.exe"));
+        assert_eq!(roster.recent(), ["c", "b", "a"]);
     }
 
     #[test]

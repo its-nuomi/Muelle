@@ -1,0 +1,85 @@
+name: Bug report / Reportar un error
+description: Something in Muelle does not work as it should. / Algo de Muelle no funciona como debería.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please search [existing issues](https://github.com/crafter-station/Muelle/issues) first. You can write in English or Spanish.
+
+        ¡Gracias por reportarlo! Busca primero en los [issues existentes](https://github.com/crafter-station/Muelle/issues). Puedes escribir en inglés o en español.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happens / Qué pasa
+      description: What you see, and what you expected instead. / Lo que ves y lo que esperabas.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Pasos para reproducirlo
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Muelle version / Versión de Muelle
+      description: Shown in Settings under Updates, e.g. 0.1.38. / Aparece en Ajustes, en Actualizaciones, p. ej. 0.1.38.
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build / Versión y compilación de Windows
+      description: Run `winver`, e.g. Windows 11 25H2 (26200.1234). / Ejecuta `winver`.
+    validations:
+      required: true
+
+  - type: textarea
+    id: displays
+    attributes:
+      label: Displays / Pantallas
+      description: How many, their resolution and scaling, and which one is the primary. / Cuántas, su resolución y escala, y cuál es la principal.
+      placeholder: 2 × 3840×2160 at 150%, primary on the left
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Diagnostics or config.json / Diagnóstico o config.json
+      description: |
+        Your Muelle settings let us reproduce the bug with the same setup.
+
+        **Easiest:** in Muelle's Settings, click **Copy diagnostics** (next to Updates) and paste here. It includes your version, Windows build, displays and settings, with your location and user name already removed.
+
+        **Without that button** (older versions): open `%APPDATA%\Muelle\config.json` (paste that path into the Explorer address bar) and paste its contents here. First delete the values of `weatherLocation`, `weatherAutoCity` and `weatherCity` (they hold your location), and replace your Windows user name in file paths (`pinned`, `recent`, `taskbarPins`, `pinnedFolders`, `menuBarIconFile`) with `USER`.
+
+        Tus ajustes de Muelle nos permiten reproducir el error con la misma configuración.
+
+        **Lo más fácil:** en Ajustes de Muelle, pulsa **Copiar diagnóstico** (junto a Actualizaciones) y pégalo aquí. Incluye tu versión, la compilación de Windows, tus pantallas y tus ajustes, ya sin tu ubicación ni tu nombre de usuario.
+
+        **Sin ese botón** (versiones anteriores): abre `%APPDATA%\Muelle\config.json` (pega esa ruta en la barra de direcciones del Explorador) y pega aquí su contenido. Antes, borra los valores de `weatherLocation`, `weatherAutoCity` y `weatherCity` (contienen tu ubicación) y cambia tu nombre de usuario de Windows en las rutas de archivos (`pinned`, `recent`, `taskbarPins`, `pinnedFolders`, `menuBarIconFile`) por `USER`.
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (optional) / Registro (opcional)
+      description: |
+        The end of `%LOCALAPPDATA%\Muelle\muelle.log`, from around when the bug happened. Remove your user name from paths.
+
+        El final de `%LOCALAPPDATA%\Muelle\muelle.log`, de cuando ocurrió el error. Quita tu nombre de usuario de las rutas.
+      render: text
+
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots or video (optional) / Capturas o video (opcional)
+      description: A short video helps a lot for hover, dragging or animation problems. / Un video corto ayuda mucho con problemas de hover, arrastre o animaciones.

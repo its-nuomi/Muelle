@@ -221,7 +221,12 @@ impl App {
         {
             self.prepare_assets(wanted, scale, look, edge);
         }
-        let others: Vec<Monitor> = system::displays::connected()
+        let connected = system::displays::connected();
+        self.display_ids = connected
+            .iter()
+            .map(|d| (d.monitor.screen, d.id.clone()))
+            .collect();
+        let others: Vec<Monitor> = connected
             .into_iter()
             .map(|d| d.monitor)
             .filter(|m| m.screen != primary_screen)
@@ -248,7 +253,7 @@ impl App {
     }
 
     fn refresh_dock_mirror(&mut self, index: usize, monitor: Monitor) -> Result<()> {
-        let edge = self.position();
+        let edge = self.position_on(monitor.screen);
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             window_gap: self.config.dock_window_gap,
@@ -265,6 +270,8 @@ impl App {
             max_scale: self.config.max_scale(),
             indicators: self.config.show_indicators,
             widgets: Vec::new(),
+            weather_compact: false,
+            tiles: self.icon_tiles(),
             entries: self.entries_on_display(monitor.screen),
         };
         if self.dock_mirrors[index]
@@ -380,11 +387,38 @@ impl App {
             ),
             dock.height,
         );
+        let primary_matches = self
+            .assets_for
+            .is_some_and(|(asset_scale, _, _, asset_edge)| {
+                asset_edge == edge && (asset_scale - scale).abs() < 0.01
+            });
+        let custom_labels: Vec<Option<crate::gfx::LabelBrush>> = if primary_matches {
+            Vec::new()
+        } else {
+            key.entries
+                .iter()
+                .map(|entry| {
+                    let asset = entry.id.as_ref().and_then(|id| self.assets.get(id))?;
+                    if asset.label_text.is_empty() {
+                        return None;
+                    }
+                    self.gfx
+                        .label_brush(&asset.label_text, scale, key.look.light, edge)
+                        .ok()
+                })
+                .collect()
+        };
         let contents: Vec<SlotContent<'_>> = key
             .entries
             .iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(i, entry)| {
                 let asset = entry.id.as_ref().and_then(|id| self.assets.get(id));
+                let label = if primary_matches {
+                    asset.and_then(|asset| asset.label.as_ref())
+                } else {
+                    custom_labels.get(i).and_then(Option::as_ref)
+                };
                 let badge = entry
                     .id
                     .as_deref()
@@ -394,7 +428,7 @@ impl App {
                     .and_then(|asset| asset.icon.as_ref());
                 SlotContent {
                     icon: asset.and_then(|asset| asset.icon.as_ref()),
-                    label: asset.and_then(|asset| asset.label.as_ref()),
+                    label,
                     running: entry.running && self.config.show_indicators,
                     badge,
                 }
@@ -598,8 +632,11 @@ impl App {
         Ok(match role {
             Role::App => self.click_app_on(id, Some(screen)),
             Role::Start => Some(Outside::OpenStart),
+            Role::Launchpad => Some(Outside::OpenLaunchpad),
             Role::Window => window_of(&id).and_then(|w| self.activating(vec![w])),
-            Role::Folder | Role::Trash | Role::Shortcuts => Some(Outside::Open(id)),
+            Role::Folder | Role::PinnedFolder | Role::Trash | Role::Shortcuts => {
+                Some(Outside::Open(id))
+            }
             Role::Separator => None,
             Role::Group => {
                 let member = entry
