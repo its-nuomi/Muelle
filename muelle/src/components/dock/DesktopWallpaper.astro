@@ -11,12 +11,32 @@ const urls = await Promise.all(
 );
 ---
 
-<div class="desk-wallpaper" data-wallpaper data-wallpaper-urls={JSON.stringify(urls)} aria-hidden="true">
-  <div class="desk-wallpaper-layer" data-wallpaper-layer></div>
-  <div class="desk-wallpaper-layer" data-wallpaper-layer></div>
+<div
+  class="desk-wallpaper"
+  data-wallpaper
+  data-wallpaper-urls={JSON.stringify(urls)}
+  aria-hidden="true"
+>
+  <img-auto-parallax
+    class="desk-wallpaper-layer"
+    data-wallpaper-layer
+    alt=""
+    width="1920"
+    height="1080"
+    trigger-hover-target="document"
+  ></img-auto-parallax>
+  <img-auto-parallax
+    class="desk-wallpaper-layer"
+    data-wallpaper-layer
+    alt=""
+    width="1920"
+    height="1080"
+    trigger-hover-target="document"
+  ></img-auto-parallax>
 </div>
 
 <script>
+  import "img-auto-parallax/define";
   import { prefersReducedMotion } from "@/lib/motion";
   import { initWallpaper } from "@/scripts/wallpaper";
 

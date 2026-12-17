@@ -139,6 +139,11 @@ impl Mirror {
         }
     }
 
+    /// Underlying window handle for atomic Z-order placement with the launcher.
+    pub fn hwnd(&self) -> HWND {
+        self.window
+    }
+
     pub fn set_alpha(&self, alpha: u8) {
         // SAFETY: Our own layered window.
         unsafe {

@@ -137,7 +137,7 @@ impl MenuBar {
                 usage,
                 *accent,
                 scale,
-                look.light,
+                geometry.light,
                 island_width,
                 y,
             )?;

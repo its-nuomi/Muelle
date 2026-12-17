@@ -36,8 +36,8 @@ const base = {
   menuBarIslandStyle: "notch", checkUpdates: false, appearance: "auto",
   pinned: [], recent: [], shortcutsFolder: null,
   search: {
-    enabled: true, hotkey: "Alt+Space", monitor: "mouse", keepQuery: true, closeOnBlur: true,
-    width: 680, position: 17, maxRows: 10, compact: false, headers: false, style: "spotlight", windowsKey: false, launchBlur: true, launchDim: 30, theme: "dock", glass: true, opacity: 80, corners: 20,
+    enabled: true, hotkey: "Win+S", monitor: "mouse", keepQuery: true, closeOnBlur: true,
+    width: 680, position: 17, maxRows: 10, compact: false, headers: false, style: "spotlight", launchBlur: true, launchDim: 30, theme: "dock", glass: true, opacity: 80, corners: 20,
     showApps: true, showSystemSettings: true, showFolders: true, showFiles: true, showContents: true,
     showDefinitions: true, showCalculator: true, showAddresses: true, showWebSearch: true,
     contentResults: 3, learn: true,
@@ -506,7 +506,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
       });
       assert.deepEqual([...elements(island.body())].filter((node) => "checked" in node.props).map((node) => node.props.label),
         [texts[language].islandShow, texts[language].menuBarIslandAiNotices, texts[language].menuBarUsageSeparate, texts[language].islandHoverExpand,
-        texts[language].musicVisualizer, texts[language].menuBarIslandMerged, texts[language].menuBarIslandCoverTint, texts[language].menuBarUsagePercent, texts[language].menuBarUsageWeekly, texts[language].menuBarUsageManualSpacing]);
+        texts[language].musicVisualizer, texts[language].menuBarIslandMerged, texts[language].menuBarIslandCoverTint, texts[language].menuBarIslandDarkPopups, texts[language].menuBarUsagePercent, texts[language].menuBarUsageWeekly, texts[language].menuBarUsageManualSpacing]);
       view.fire(32);
       await settle();
       assert.deepEqual(view.calls, []);
@@ -710,8 +710,10 @@ test("the player design and the merged island show only where they apply, and ea
         const view = fixture("island", config);
         const player = menuBar && menuBarMusic && menuBarIsland;
         const islandShown = menuBar && (menuBarMusic || aiUsage) && menuBarIsland;
+        const usageSeparate = menuBar && aiUsage && menuBarUsageSeparate;
         assert.equal(Boolean(row(view, t.menuBarPlayerStyle)?.props.open), player, state);
         assert.equal(Boolean(row(view, t.menuBarIslandMerged)?.props.open), islandShown && menuBarIslandStyle !== "bubble", state);
+        assert.equal(Boolean(row(view, t.menuBarIslandDarkPopups)?.props.open), islandShown || usageSeparate, state);
       }
   const view = fixture("island", { menuBarMusic: true, aiUsage: true });
   const unmount = await view.mount();
@@ -721,10 +723,12 @@ test("the player design and the merged island show only where they apply, and ea
     assert.equal(control(t.menuBarPlayerStyle).props.value, "classic");
     assert.deepEqual(control(t.menuBarPlayerStyle).props.options.map((option) => option.value), ["classic", "card"]);
     assert.equal(control(t.menuBarIslandMerged).props.checked, false);
+    assert.equal(control(t.menuBarIslandDarkPopups).props.checked, false);
     assert.equal(control(t.menuBarIslandAiNotices).props.checked, false);
     for (const [label, value, patch] of [
       [t.menuBarPlayerStyle, "card", { menuBarPlayerStyle: "card" }],
       [t.menuBarIslandMerged, true, { menuBarIslandMerged: true }],
+      [t.menuBarIslandDarkPopups, true, { menuBarIslandDarkPopups: true }],
       [t.menuBarIslandAiNotices, true, { menuBarIslandAiNotices: true }],
     ]) {
       view.change(label, value);
@@ -925,6 +929,7 @@ test("Santa is the default mascot, all saved choices stay available, and the pic
   const view = fixture("dock", { mascot: true, mascotCharacter: undefined });
   const unmount = await view.mount();
   try {
+    assert.equal(picker(view).props.columns, 4);
     assert.equal(picker(view).props.value, "santa");
     assert.deepEqual(picker(view).props.options.map((option) => option.value), ["santa", "crab", "cat", "fox", "capybara", "mochi", "girl"]);
     // The break reminder is off unless chosen.
@@ -1189,6 +1194,7 @@ test("the theme picker offers every theme with a preview, saves only the choice 
   for (const language of Object.keys(texts)) {
     const view = fixture("appearance", { language });
     const picker = [...elements(view.body())].find((node) => node.props.label === texts[language].theme);
+    assert.equal(picker.props.columns, 3);
     assert.deepEqual(picker.props.options.map((option) => option.value), themes);
     assert.ok(picker.props.options.every((option) => option.preview && option.label));
     assert.equal(picker.props.value, "auto");
@@ -1818,4 +1824,62 @@ test("sliders render the tactile pill track, ticks, vertical handle, and safe ed
     assert.ok(html.includes('aria-valuetext="8"'));
     assert.ok(html.includes('<output class="slider-value" aria-hidden="true">8</output>'));
   } finally { cleanupSearch(); }
+});
+
+test("enclosed tile icon scale shows only for squircle styles outside compact spacing and resets cleanly", async () => {
+  for (const [iconTiles, iconTileStyle, dockDensity, expectedOpen] of [
+    [false, "light", "normal", false],
+    [false, "light", "spacious", false],
+    [true, "light", "compact", false],
+    [true, "dark", "compact", false],
+    [true, "tinted", "compact", false],
+    [true, "light", "normal", true],
+    [true, "dark", "normal", true],
+    [true, "tinted", "spacious", true],
+  ]) {
+    const view = fixture("dock", { iconTiles, iconTileStyle, dockDensity, iconTileScale: 100 });
+    const cleanup = await view.mount();
+    const scaleRow = () => [...elements(view.body())].find((node) => node.props.label === texts.en.iconTileScale && "open" in node.props);
+    try {
+      assert.equal(scaleRow().props.open, expectedOpen, `${iconTiles}/${iconTileStyle}/${dockDensity}`);
+    } finally { cleanup(); }
+  }
+
+  const view = fixture("dock", { iconTiles: true, iconTileStyle: "light", dockDensity: "normal", iconTileScale: 100 });
+  const cleanup = await view.mount();
+  const scaleRow = () => [...elements(view.body())].find((node) => node.props.label === texts.en.iconTileScale && "open" in node.props);
+  const resetButton = () => [...elements(view.body())].find((node) => node.type === "button" && node.props.children === texts.en.iconTileScaleReset);
+  try {
+    assert.equal(resetButton().props.disabled, true);
+    view.change(texts.en.iconTileScale, 115);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ iconTileScale: 115 }]);
+    assert.equal(resetButton().props.disabled, false);
+
+    // Switching to Compact hides the control without clearing the saved scale.
+    view.change(texts.en.dockDensity, "compact");
+    view.fire(32); await settle();
+    assert.equal(scaleRow().props.open, false);
+    assert.deepEqual(view.calls.at(-1), { dockDensity: "compact" });
+
+    // Returning to Spacious shows the saved 115% and lets Reset restore 100%.
+    view.change(texts.en.dockDensity, "spacious");
+    view.fire(32); await settle();
+    assert.equal(scaleRow().props.open, true);
+    assert.equal(resetButton().props.disabled, false);
+    resetButton().props.onClick();
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls.at(-1), { iconTileScale: 100 });
+    assert.equal(resetButton().props.disabled, true);
+  } finally { cleanup(); }
+});
+
+test("segmented radios and outer window clip prevent focus-scrolling the sidebar out of view", () => {
+  const css = readFileSync(path.join(source, "styles.css"), "utf8");
+  assert.match(css, /html,\s*body,\s*#root\s*\{[^}]*overflow:\s*clip;/s);
+  assert.match(css, /\.window\s*\{[^}]*overflow:\s*clip;/s);
+  assert.match(css, /\.content\s*\{[^}]*overflow:\s*clip;/s);
+  assert.match(css, /\.content-body\s*\{[^}]*position:\s*relative;/s);
+  assert.match(css, /\.segment\s*\{[^}]*position:\s*relative;/s);
+  assert.match(css, /\.sr-only,\s*\.visual-choice input\s*\{[^}]*top:\s*0;[^}]*inset-inline-start:\s*0;/s);
 });

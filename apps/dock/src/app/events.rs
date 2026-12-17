@@ -35,10 +35,10 @@ use super::{
     HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER, MASCOT_TIMER,
     MENU_BAR_START, Outside, PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC,
     PBT_POWERSETTINGCHANGE, PINS_CHANGED, PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER,
-    REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK, SPI_SETWORKAREA, SPRING_TIMER, SWITCHER_TIMER,
-    SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED,
-    TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER, UPDATE_TIMER, WELCOME_TIMER, WM_MOUSELEAVE,
-    WM_POWERBROADCAST, app_busy,
+    REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK, SPI_SETWORKAREA, SPRING_TIMER, START_FROM_KEY,
+    SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS,
+    TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER, UPDATE_TIMER, WELCOME_TIMER,
+    WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
     feedback::query_bin_in_background,
     lifecycle::{is_tracked, main_window},
     with_app, with_app_then,
@@ -88,6 +88,11 @@ pub(super) unsafe extern "system" fn on_win_event(
         // its thumbnail and skipped the genie on its next minimize.
         with_app("restaurar", App::sync);
     } else if event == EVENT_SYSTEM_FOREGROUND {
+        if taskbar::is_exposed(hwnd) {
+            // Windows gives the taskbar the focus at sign-in, which raises an
+            // auto-hidden one: the dock had not hidden it (issue #230).
+            with_app("barra de Windows visible", App::repair_taskbar);
+        }
         launcher::follow_panel(hwnd);
         launcher::hidden_icons_lost_focus();
         if tracker::is_task_switcher(hwnd) {
@@ -107,6 +112,10 @@ pub(super) unsafe extern "system" fn on_win_event(
             launcher::follow_panel(hwnd);
             launcher::hide_hidden_icons_tooltip(hwnd);
             taskbar::hide_ghost_popup(hwnd);
+            // An auto-hidden taskbar sliding in under the pointer (#230).
+            if taskbar::is_exposed(hwnd) && !app_busy() {
+                with_app("barra de Windows visible", App::repair_taskbar);
+            }
             if app_busy() {
                 // Delivered during one of the app's own calls: keep the move
                 // for the timer's flush rather than drop it.
@@ -151,6 +160,13 @@ pub(super) unsafe extern "system" fn on_win_event(
         // SAFETY: A timer on our own window.
         unsafe { SetTimer(Some(main_window()), FULLSCREEN_TIMER, SYNC_DELAY_MS, None) };
     } else if event == EVENT_OBJECT_CLOAKED || event == EVENT_OBJECT_UNCLOAKED {
+        if child == 0 && launcher::is_start_window(hwnd) {
+            let shown = event == EVENT_OBJECT_UNCLOAKED;
+            if !shown {
+                launcher::start_hidden(hwnd);
+            }
+            with_app("Inicio", |app| app.start_shown(shown));
+        }
         // Shows the windows of the virtual desktop in front, as the Windows
         // taskbar does. A desktop switch cloaks many windows at once; the
         // timer turns the burst into one re-read.
@@ -183,9 +199,23 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
     });
 }
 
+/// Closes the hidden icons before a click or right-click at `x`, `y` on the
+/// bar `window` opens anything else, as one taskbar flyout closes another.
+fn close_hidden_icons_for(app: &mut App, window: isize, x: f32, y: f32) {
+    let on_arrow = app
+        .menubar
+        .as_mut()
+        .and_then(|bar| bar.bar_mut(window))
+        .is_some_and(|bar| bar.hidden_icons_at(x, y));
+    if !on_arrow {
+        launcher::close_hidden_icons();
+    }
+}
+
 /// A click at `x`, `y` on the menu bar, or its copy on another display, whose
 /// window is `window`.
 fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option<Outside>> {
+    close_hidden_icons_for(app, window, x, y);
     // What is under the pointer on that bar.
     fn on<T>(
         app: &mut App,
@@ -204,6 +234,7 @@ fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option
     let Some(primary) = &mut app.menubar else {
         return Ok(None);
     };
+    let mut opened_notifications = false;
     let outside = primary.with_bar(&gfx, window, |bar| {
         if let Some(anchor) = bar.input_switcher_anchor(x, y) {
             bar.dismiss_island(&gfx)?;
@@ -225,9 +256,13 @@ fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option
                 kind,
             }));
         }
+        opened_notifications = bar.notifications_at(x, y);
         bar.click(&gfx, x, y)?;
         Ok(None)
     })?;
+    if opened_notifications {
+        primary.mark_notifications_seen(&gfx)?;
+    }
     Ok(outside.flatten())
 }
 
@@ -252,6 +287,7 @@ pub fn menu_bar_tray_context(x: f32, y: f32) {
 /// whose window is `window`: the island's menu over the player or AI usage,
 /// the icon's own menu over a tray icon.
 fn context_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option<Outside>> {
+    close_hidden_icons_for(app, window, x, y);
     let gfx = app.gfx.clone();
     let Some(primary) = &mut app.menubar else {
         return Ok(None);
@@ -295,11 +331,16 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
         let Some(primary) = app.menubar.as_mut() else {
             return Ok(None);
         };
+        if matches!(event, MirrorEvent::DpiChanged) {
+            primary.refresh(&gfx)?;
+            return Ok(None);
+        }
         // A click is handled as on the primary bar, once the gesture is over.
         let mut click = None;
         let mut context = None;
         primary.with_bar(&gfx, hwnd.0 as isize, |bar| {
             match event {
+                MirrorEvent::DpiChanged => {}
                 MirrorEvent::Context(x, y) => context = Some((x, y)),
                 MirrorEvent::Press(x, y) => {
                     if !bar.press_progress(&gfx, x, y)?
@@ -334,6 +375,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 MirrorEvent::IslandHover => {}
                 MirrorEvent::FinishHide(epoch) => bar.finish_hide(&gfx, epoch)?,
                 MirrorEvent::FinishPanelClose(epoch) => bar.finish_panel_close(&gfx, epoch)?,
+                MirrorEvent::FinishWindowShrink => bar.finish_window_shrink()?,
                 MirrorEvent::Scroll(point, delta) => {
                     used = bar.scroll_usage_at(&gfx, point, delta)?
                 }
@@ -447,13 +489,6 @@ pub fn menu_bar_seconds_tick() {
 pub fn menu_bar_media_changed() {
     with_app("reproducción", |app| match &mut app.menubar {
         Some(bar) => bar.media_changed(&app.gfx),
-        None => Ok(()),
-    });
-}
-
-pub fn menu_bar_wifi_changed() {
-    with_app("Wi-Fi", |app| match &mut app.menubar {
-        Some(bar) => bar.wifi_changed(&app.gfx),
         None => Ok(()),
     });
 }
@@ -702,6 +737,15 @@ pub fn menu_bar_finish_panel_close(completed_epoch: Option<usize>) {
     });
 }
 
+pub fn menu_bar_finish_window_shrink() {
+    with_app("ajustar altura de barra superior", |app| {
+        match &mut app.menubar {
+            Some(bar) => bar.finish_window_shrink(),
+            None => Ok(()),
+        }
+    });
+}
+
 pub fn menu_bar_pointer_moved(x: f32, y: f32) {
     with_app("barra superior", |app| match &mut app.menubar {
         Some(bar) => bar.pointer_moved(&app.gfx, x, y),
@@ -833,6 +877,9 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_MOUSEMOVE => with_app("movimiento del ratón", App::on_mouse_move),
         WM_MOUSELEAVE => with_app("salida del ratón", App::on_tracked_mouse_leave),
         MENU_BAR_START => with_app("barra superior", App::start_menu_bar),
+        START_FROM_KEY => with_app_then("tecla Windows", |app| {
+            Ok(Some(Outside::OpenStart(app.pointer_start_anchor())))
+        }),
         crate::claude::CHANGED => menu_bar_claude_changed(),
         DOCK_MOVED => with_app("cambio de pantalla", |app| {
             app.set_moving(false);
@@ -979,6 +1026,7 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         WM_TIMER if w.0 == MASCOT_TIMER => with_app("mascota", App::mascot_tick),
         super::weather::READY => with_app("datos del clima", App::weather_ready),
+        super::weather::LOCATED => with_app("ubicación del clima", App::weather_located),
         super::weather::NETWORK => with_app("red del clima", App::weather_network),
         super::weather::POPUP_EVENT => with_app_then("popup del clima", |app| {
             app.weather_popup_event(HWND(w.0 as *mut _), l.0)
@@ -1033,7 +1081,10 @@ pub(super) unsafe extern "system" fn wndproc(
             unsafe {
                 let _ = KillTimer(Some(hwnd), w.0);
             }
-            with_app("ocultación", App::hide_if_unused);
+            with_app("ocultación", |app| {
+                app.forget_hidden_start();
+                app.hide_if_unused()
+            });
         }
         WM_TIMER if w.0 == TRIM_TIMER => {
             // SAFETY: `hwnd` is this live window on its owning UI thread.

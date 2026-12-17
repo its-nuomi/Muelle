@@ -15,16 +15,121 @@ use muelle_shell::{
     power, recycle_bin,
     system::{animations_enabled, primary_monitor},
 };
-use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::SetTimer};
+use windows::Win32::{
+    Foundation::{HWND, RECT},
+    UI::WindowsAndMessaging::{
+        BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, HWND_TOPMOST, SWP_HIDEWINDOW,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer,
+    },
+};
 
 use crate::scene::{Drag, Frame, Scene, SceneInput, SlotContent, Theme};
+use crate::thumbnails::Corners;
 
 use super::{
-    App, BADGE_CORNER, BOUNCE_HEIGHT, ENTER_HALO, Entry, FLOAT_MARGIN, LABEL_ROOM, LAUNCHPAD_ID,
-    LEAVE_HALO, RANGE_IN_ICONS, REORDER_DURATION, REVEAL_STRIP, ReorderMotion, Role, SHADOW_ROOM,
+    App, BADGE_CORNER, BOUNCE_HEIGHT, ENTER_HALO, Entry, FLOAT_MARGIN, LABEL_ROOM, LEAVE_HALO,
+    RANGE_IN_ICONS, REORDER_DURATION, REVEAL_STRIP, ReorderMotion, Role, SHADOW_ROOM,
     SIDE_LABEL_MAX, START_ID, Stage, StageKey, TRIM_DELAY_MS, TRIM_TIMER, place, window_id,
     window_of,
 };
+
+/// Places the Dock's own windows in one atomic `DeferWindowPos` commit, ordered
+/// strictly top-to-bottom (`corner > cards > input > visual`) so `visual` never
+/// momentarily covers the weather or clock card between separate calls.
+fn place_dock_stack_atomically(
+    visual: HWND,
+    visual_zone: &RECT,
+    input: HWND,
+    input_zone: &RECT,
+    visible: bool,
+    cards_top_down: &[HWND],
+    corner: Option<(HWND, RECT)>,
+) -> Result<()> {
+    if !visible {
+        let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW;
+        // SAFETY: Both `visual` and `input` are owned by this UI thread.
+        unsafe {
+            let hdwp = BeginDeferWindowPos(2)?;
+            let hdwp = DeferWindowPos(
+                hdwp,
+                visual,
+                None,
+                visual_zone.left,
+                visual_zone.top,
+                visual_zone.right - visual_zone.left,
+                visual_zone.bottom - visual_zone.top,
+                flags,
+            )?;
+            let hdwp = DeferWindowPos(
+                hdwp,
+                input,
+                None,
+                input_zone.left,
+                input_zone.top,
+                input_zone.right - input_zone.left,
+                input_zone.bottom - input_zone.top,
+                flags,
+            )?;
+            EndDeferWindowPos(hdwp)?;
+        }
+        return Ok(());
+    }
+
+    let count = 2 + cards_top_down.len() as i32 + i32::from(corner.is_some());
+    // SAFETY: Every HWND in the batch is owned by this UI thread.
+    unsafe {
+        let mut hdwp = BeginDeferWindowPos(count)?;
+        let mut after = HWND_TOPMOST;
+        if let Some((corner_hwnd, rect)) = corner {
+            hdwp = DeferWindowPos(
+                hdwp,
+                corner_hwnd,
+                Some(after),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+            after = corner_hwnd;
+        }
+        for &card_hwnd in cards_top_down {
+            hdwp = DeferWindowPos(
+                hdwp,
+                card_hwnd,
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            )?;
+            after = card_hwnd;
+        }
+        hdwp = DeferWindowPos(
+            hdwp,
+            input,
+            Some(after),
+            input_zone.left,
+            input_zone.top,
+            input_zone.right - input_zone.left,
+            input_zone.bottom - input_zone.top,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )?;
+        hdwp = DeferWindowPos(
+            hdwp,
+            visual,
+            Some(input),
+            visual_zone.left,
+            visual_zone.top,
+            visual_zone.right - visual_zone.left,
+            visual_zone.bottom - visual_zone.top,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )?;
+        EndDeferWindowPos(hdwp)?;
+    }
+    Ok(())
+}
 
 /// Minimum screen-edge padding needed for open-app indicator dots when enabled.
 pub(super) fn indicator_edge_padding(scale: f32, indicators: bool) -> f32 {
@@ -124,9 +229,6 @@ impl App {
             entries.len(),
         ) {
             entries.insert(at, separator());
-        }
-        if self.config.search.launchpad() {
-            entries.insert(0, icon(LAUNCHPAD_ID, Role::Launchpad, false));
         }
         if self.config.show_start {
             entries.insert(0, icon(START_ID, Role::Start, false));
@@ -236,7 +338,7 @@ impl App {
             bin_full: self.bin_full,
             auto_hide: self.config.auto_hide,
             smart_hide: self.config.smart_hide,
-            icon_size: self.config.icon_size,
+            icon_size: self.config.effective_icon_size(),
             density: self.config.dock_density,
             max_scale: self.config.max_scale(),
             indicators: self.config.show_indicators,
@@ -590,6 +692,7 @@ impl App {
             appbar.reserve(side, reservation, strip);
         }
         self.sync_dock_mirrors(screen)?;
+        self.sync_desktop_corner();
         Ok(())
     }
 
@@ -598,7 +701,6 @@ impl App {
             return Ok(());
         };
         let visible = !self.fullscreen;
-        place(self.visual, &stage.window_zone, visible)?;
         // Preserve the expanded input area if the cursor is already over the
         // dock (for example, after launching an app with a dock click).
         let input_zone = if self.hovering || self.drag.is_some() {
@@ -608,8 +710,37 @@ impl App {
         } else {
             &stage.rest_zone
         };
+        let corner = self
+            .desktop_corner
+            .as_ref()
+            .and_then(crate::desktop_corner::DesktopCorner::visible_placement);
+        let cards = if visible {
+            self.card_hwnds_top_down()
+        } else {
+            Vec::new()
+        };
+        // Apply the entire Dock Z-order stack atomically (corner > cards >
+        // input > visual) so `self.visual` never flashes above the weather or
+        // clock card between separate `SetWindowPos` calls (issue #242).
+        if place_dock_stack_atomically(
+            self.visual,
+            &stage.window_zone,
+            self.input,
+            input_zone,
+            visible,
+            &cards,
+            corner,
+        )
+        .is_ok()
+        {
+            return Ok(());
+        }
+        place(self.visual, &stage.window_zone, visible)?;
         place(self.input, input_zone, visible)?;
         self.raise_cards();
+        if let Some(corner) = &self.desktop_corner {
+            corner.raise();
+        }
         Ok(())
     }
 
@@ -739,7 +870,7 @@ impl App {
         })?;
 
         let visible = !self.fullscreen;
-        for (entry, rect) in self.entries.iter().zip(&state.rects) {
+        for (index, (entry, rect)) in self.entries.iter().zip(&state.rects).enumerate() {
             if let Some(hwnd) = entry.id.as_deref().and_then(window_of) {
                 let box_ = stage.window_frame.rect(*rect);
                 let (slide_x, slide_y) = stage.window_frame.outward(slide);
@@ -750,13 +881,16 @@ impl App {
                     .find(|window| window.hwnd == hwnd)
                     .and_then(|window| self.assets.get(&window.app_id))
                     .is_some_and(|asset| asset.icon.is_some());
-                let corner = if has_badge { BADGE_CORNER } else { 0.0 };
+                let corners = Corners {
+                    app: if has_badge { BADGE_CORNER } else { 0.0 },
+                    notice: stage.scene.top_badge(index, rect.width),
+                };
                 let opacity = match self.flights.iter().find(|flight| flight.hwnd == hwnd) {
                     _ if !visible => 0,
                     Some(flight) => flight.landing_opacity(now),
                     None => 255,
                 };
-                self.thumbnails.place(hwnd, slot, corner, opacity);
+                self.thumbnails.place(hwnd, slot, corners, opacity);
             }
         }
         self.sync_weather();
@@ -768,6 +902,102 @@ impl App {
 #[cfg(test)]
 mod placement_tests {
     use super::*;
+
+    #[test]
+    fn dock_stack_keeps_cards_above_input_and_visual_atomically() -> Result<()> {
+        use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, RegisterClassW,
+            SW_SHOWNOACTIVATE, ShowWindow, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        };
+        use windows::core::{BOOL, w};
+
+        unsafe extern "system" fn proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        let class = w!("MuelleDockStackZOrderTest");
+        let rect = RECT {
+            left: -32_000,
+            top: -32_000,
+            right: -31_999,
+            bottom: -31_999,
+        };
+        // SAFETY: Test-local off-screen 1x1 topmost windows destroyed before returning.
+        let (visual, input, weather, clock) = unsafe {
+            let instance = GetModuleHandleW(None)?;
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: instance.into(),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            let style = WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+            let make = || -> Result<HWND> {
+                let hwnd = CreateWindowExW(
+                    style,
+                    class,
+                    None,
+                    WS_POPUP,
+                    rect.left,
+                    rect.top,
+                    1,
+                    1,
+                    None,
+                    None,
+                    Some(instance.into()),
+                    None,
+                )?;
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                Ok(hwnd)
+            };
+            (make()?, make()?, make()?, make()?)
+        };
+
+        let placed =
+            place_dock_stack_atomically(visual, &rect, input, &rect, true, &[clock, weather], None);
+
+        let order = {
+            struct Collector {
+                targets: [HWND; 4],
+                seen: Vec<HWND>,
+            }
+            unsafe extern "system" fn collect(hwnd: HWND, param: LPARAM) -> BOOL {
+                let state = unsafe { &mut *(param.0 as *mut Collector) };
+                if state.targets.contains(&hwnd) {
+                    state.seen.push(hwnd);
+                }
+                true.into()
+            }
+            let mut state = Collector {
+                targets: [clock, weather, input, visual],
+                seen: Vec::with_capacity(4),
+            };
+            unsafe {
+                let _ = EnumWindows(Some(collect), LPARAM((&raw mut state) as isize));
+            }
+            state.seen
+        };
+
+        unsafe {
+            let _ = DestroyWindow(clock);
+            let _ = DestroyWindow(weather);
+            let _ = DestroyWindow(input);
+            let _ = DestroyWindow(visual);
+        }
+
+        placed?;
+        assert_eq!(order, vec![clock, weather, input, visual]);
+        Ok(())
+    }
 
     #[test]
     fn edge_distance_is_scaled_on_every_edge_and_negative_monitor_coordinates() {

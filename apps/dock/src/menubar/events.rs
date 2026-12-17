@@ -4,9 +4,10 @@
 use anyhow::Result;
 use muelle_config::Language;
 use muelle_shell::{
+    app_badges::{ToastSummary, has_unread_toasts},
     launcher,
     status::{self, AudioWatch, Network, Volume},
-    system, wifi,
+    system,
 };
 use std::time::{Duration, Instant};
 use windows::Win32::{
@@ -28,12 +29,12 @@ use crate::{
 };
 
 use super::{
-    Action, CLOCK_TIMER, HEIGHT, Hint, INPUT_EVERY_MS, INPUT_TIMER, Island, IslandAction,
-    IslandSection, Look, MONITOR_EVERY_MS, MONITOR_FIRST_MS, MONITOR_TIMER, MenuBar, NETWORK_TIMER,
-    OFFLINE_GRACE, SECONDS_TIMER, Status, TRACK_GAP, TRACK_GAP_TIMER, WIFI_CHANGED,
-    accessory_readings,
+    Action, CLOCK_TIMER, HEIGHT, INPUT_EVERY_MS, INPUT_TIMER, Island, IslandAction, IslandSection,
+    Look, MONITOR_EVERY_MS, MONITOR_FIRST_MS, MONITOR_TIMER, MenuBar, NETWORK_TIMER, OFFLINE_GRACE,
+    SECONDS_TIMER, Status, TRACK_GAP, TRACK_GAP_TIMER, accessory_readings,
     controls::same_volume_indicator,
     island::{available_panel, toggle_panel, usage_moment},
+    status_tip,
 };
 
 impl MenuBar {
@@ -112,9 +113,10 @@ impl MenuBar {
 
     pub(super) fn apply_volume_reading(&mut self, gfx: &Gfx, volume: Option<Volume>) -> Result<()> {
         self.status.volume = volume;
-        // The volume's hint shows the figure, so it redraws with each change.
-        if self.panel != Some(Island::Hint(Hint::Volume))
-            && let Some(look) = &self.look
+        if let Some(volume) = volume {
+            self.retell_status_tip(status_tip::Tip::Volume, || format!("{}%", volume.percent));
+        }
+        if let Some(look) = &self.look
             && same_volume_indicator(look.status.volume, volume)
         {
             if let Some(volume) = volume
@@ -143,17 +145,6 @@ impl MenuBar {
         };
         look.status.volume = volume;
         self.apply_look(gfx, look)
-    }
-
-    /// What the Wi-Fi list shows changed: redraws the bars showing it.
-    pub fn wifi_changed(&mut self, gfx: &Gfx) -> Result<()> {
-        if self.network_list {
-            self.refresh(gfx)?;
-        }
-        for mirror in &mut self.mirrors {
-            mirror.wifi_changed(gfx)?;
-        }
-        Ok(())
     }
 
     pub fn bluetooth_changed(&mut self, gfx: &Gfx) -> Result<()> {
@@ -350,45 +341,6 @@ impl MenuBar {
                     }
                     return self.audio_changed(gfx);
                 }
-                IslandAction::NetworkList => {
-                    self.network_list = true;
-                    wifi::refresh(self.hwnd.0 as isize, WIFI_CHANGED);
-                }
-                IslandAction::NetworkBack => self.network_list = false,
-                IslandAction::WifiPower => {
-                    wifi::set_power(wifi::snapshot().power != wifi::Power::On);
-                }
-                IslandAction::WifiRefresh => {
-                    wifi::refresh(self.hwnd.0 as isize, WIFI_CHANGED);
-                }
-                IslandAction::WifiDisconnect => wifi::disconnect(),
-                IslandAction::WifiConnect(index) => {
-                    let network = self
-                        .look
-                        .as_ref()
-                        .and_then(|look| look.wifi.as_ref())
-                        .and_then(|wifi| wifi.networks.get(index).cloned());
-                    // A new secured network needs its password, which only
-                    // Windows' own list takes.
-                    if let Some(network) = network
-                        && !wifi::connect(&network)
-                    {
-                        self.dismiss_island(gfx)?;
-                        launcher::open_network_list();
-                        return Ok(());
-                    }
-                }
-                IslandAction::NetworkSettings
-                | IslandAction::WifiSettings
-                | IslandAction::LocationSettings => {
-                    self.dismiss_island(gfx)?;
-                    match action {
-                        IslandAction::WifiSettings => launcher::open_wifi_settings(),
-                        IslandAction::LocationSettings => launcher::open_location_settings(),
-                        _ => launcher::open_network_settings(),
-                    }
-                    return Ok(());
-                }
                 IslandAction::ScrollUsage(direction) => {
                     self.scroll_usage(f32::from(direction) * 72.0)?;
                     return Ok(());
@@ -451,8 +403,7 @@ impl MenuBar {
         if y >= (self.bounds.bottom - self.bounds.top) as f32 {
             return Ok(());
         }
-        // A second click on the speaker or the network icon closes its
-        // panel, as macOS does.
+        // A second click on the speaker closes its panel, as macOS does.
         let icon_panel_was_open = self.panel.filter(|panel| panel.hangs_from_icon());
         self.dismiss_island(gfx)?;
         let hit = self
@@ -491,11 +442,8 @@ impl MenuBar {
             Some(Action::Power) => {
                 let _ = launcher::open_from("ms-settings:powersleep", origin);
             }
-            Some(Action::Network) => {
-                if icon_panel_was_open != Some(Island::Network) {
-                    self.open_network_panel(gfx)?;
-                }
-            }
+            // Windows' own list of networks, anchored under the clicked icon.
+            Some(Action::Network) => launcher::open_network_list_from(origin),
             // Without an output device there is nothing to slide: Windows'
             // own sound page says why.
             Some(Action::Sound) if self.status.volume.is_none() => {
@@ -568,6 +516,46 @@ impl MenuBar {
         self.hold(gfx, Action::SystemMenu, open)
     }
 
+    /// Whether `x`, `y` (window pixels) are on the notification bell button.
+    pub fn notifications_at(&self, x: f32, y: f32) -> bool {
+        self.button_at(Action::Notifications, x, y).is_some()
+    }
+
+    /// Updates active Windows toast notifications and redraws only when the
+    /// bell's unread dot visibility changes.
+    pub fn set_notifications(&mut self, gfx: &Gfx, summary: ToastSummary) -> Result<()> {
+        self.notifications = summary;
+        if summary.count == 0 {
+            self.notifications_seen = 0;
+        }
+        let unread = has_unread_toasts(self.notifications, self.notifications_seen);
+        let shown = self.look.as_ref().map(|look| look.unread_notifications);
+        if self.widgets.notifications && shown != Some(unread) {
+            self.refresh(gfx)?;
+        }
+        Ok(())
+    }
+
+    /// Clears the bell's unread dot once the user opens Notification Center;
+    /// any newer toast notification will light it up again.
+    pub fn mark_notifications_seen(&mut self, gfx: &Gfx) -> Result<()> {
+        self.notifications_seen = self.notifications_seen.max(self.notifications.latest_id);
+        if self.widgets.notifications
+            && self
+                .look
+                .as_ref()
+                .is_some_and(|look| look.unread_notifications)
+        {
+            self.refresh(gfx)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `x`, `y` (window pixels) are on the arrow of the hidden icons.
+    pub fn hidden_icons_at(&self, x: f32, y: f32) -> bool {
+        self.button_at(Action::HiddenIcons, x, y).is_some()
+    }
+
     fn button_at(&self, wanted: Action, x: f32, y: f32) -> Option<RECT> {
         if y < 0.0 || y >= (self.bounds.bottom - self.bounds.top) as f32 {
             return None;
@@ -611,7 +599,7 @@ impl MenuBar {
             })
             .map(|(left, right, _)| POINT {
                 x: self.bounds.left + ((left + right) * 0.5) as i32,
-                y: self.bounds.bottom + 6,
+                y: self.bounds.bottom + (6.0 * self.scale).round() as i32,
             })
     }
 
@@ -633,7 +621,7 @@ impl MenuBar {
                     section,
                     POINT {
                         x: self.bounds.left + ((left + right) * 0.5) as i32,
-                        y: self.bounds.bottom + 6,
+                        y: self.bounds.bottom + (6.0 * self.scale).round() as i32,
                     },
                 )
             })
@@ -749,7 +737,7 @@ impl MenuBar {
             library_selected: self.library_selected,
             held: self.held,
             picture: self.picture.as_ref().map(|(file, _)| file.clone()),
-            wifi: None,
+            unread_notifications: has_unread_toasts(self.notifications, self.notifications_seen),
         };
         self.apply_look(gfx, look)
     }
@@ -948,10 +936,6 @@ impl MenuBar {
         }
         look.notice = self.notice.clone();
         look.panel = self.panel;
-        if self.panel != Some(Island::Network) {
-            self.network_list = false;
-        }
-        look.wifi = self.network_list.then(muelle_shell::wifi::snapshot);
         if look.panel != Some(Island::Usage) {
             self.usage_scroll = 0.0;
         }

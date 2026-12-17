@@ -1,7 +1,7 @@
 //! What a theme looks like once Windows' own preferences are taken into
 //! account: shared by everything Muelle draws.
 
-use crate::Appearance;
+use serde::{Deserialize, Serialize};
 
 /// What the glass is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,4 +135,25 @@ mod tests {
             }
         }
     }
+}
+
+/// The themes Settings offers, as macOS offers its appearances. Every glass
+/// theme falls back to a solid one while Windows has transparency off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    Light,
+    Dark,
+    /// Diffuse glass following Windows' light or dark palette.
+    Frosted,
+    /// Barely tinted glass with a bright rim. Light content.
+    Clear,
+    /// Neutral lens-like glass. Older Aurora preferences migrate on read.
+    #[serde(rename = "liquidGlass", alias = "aurora")]
+    LiquidGlass,
+    /// Follow Windows' light or dark mode. Also what a theme added by a newer
+    /// version reads as (serde needs this fallback last).
+    #[default]
+    #[serde(other)]
+    Auto,
 }

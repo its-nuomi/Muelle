@@ -22,9 +22,9 @@ use super::{
     CMD_FOLDER_VIEW_FAN, CMD_FOLDER_VIEW_GRID, CMD_FOLDER_VIEW_LIST, CMD_FORGET_RECENT,
     CMD_HIDE_FIXED, CMD_ICON_COLOR, CMD_JUMP, CMD_OPEN, CMD_PINNED_FOLDER_REMOVE, CMD_QUIT_APP,
     CMD_QUIT_DOCK, CMD_REMOVE_FOLDER, CMD_REMOVE_SEPARATOR, CMD_REVEAL, CMD_RUN_AS_ADMIN,
-    CMD_SETTINGS, CMD_SHOW_DESKTOP, CMD_TASK_MANAGER, CMD_TASKBAR_SETTINGS, CMD_TOGGLE_HIDING,
-    CMD_TOGGLE_PIN, CMD_UNGROUP, CMD_WINDOW, CMD_WINDOWS_SETTINGS, MAIN_WINDOW, MENU_TITLE_CHARS,
-    MENU_WINDOWS, MenuRequest, MenuTarget, Outside, Role, Stage,
+    CMD_SETTINGS, CMD_TASK_MANAGER, CMD_TOGGLE_HIDING, CMD_TOGGLE_PIN, CMD_UNGROUP, CMD_WINDOW,
+    CMD_WINDOWS_SETTINGS, MAIN_WINDOW, MENU_TITLE_CHARS, MENU_WINDOWS, MenuRequest, MenuTarget,
+    Outside, Role, Stage,
     events::menu_bar_refresh,
     icon_tiles,
     lifecycle::{main_window, request_quit},
@@ -44,7 +44,8 @@ pub(super) fn run_outside(outside: Outside) {
     };
     match outside {
         Outside::Open(id) => submit(ShellAction::Open { id }),
-        Outside::OpenStart => launcher::open_start_menu(),
+        Outside::OpenStart(Some(anchor)) => launcher::open_start_menu_from(anchor),
+        Outside::OpenStart(None) => launcher::open_start_menu(),
         Outside::OpenLaunchpad => crate::search_worker::open_launchpad(),
         Outside::Activate(windows) => launcher::activate(&windows),
         Outside::Minimize(windows) => launcher::minimize(&windows),
@@ -63,7 +64,6 @@ pub(super) fn run_outside(outside: Outside) {
         Outside::EmptyBin => submit(ShellAction::EmptyBin),
         Outside::QuitDock => request_quit(),
         Outside::OpenAsAdmin(id) => submit(ShellAction::OpenAsAdmin { id }),
-        Outside::ShowDesktop => launcher::show_desktop(),
         Outside::UnpinFromTaskbar(id) => submit(ShellAction::Unpin { id }),
         Outside::OpenJump { target, program } => submit(ShellAction::OpenJump { target, program }),
         Outside::OpenSettings { page, point } => submit(ShellAction::Settings {
@@ -300,6 +300,17 @@ pub(super) fn run_outside(outside: Outside) {
 }
 
 impl App {
+    /// What the Start button opens: Launchpad while it takes Start's place,
+    /// as the Windows key does then; otherwise Windows' Start, beside the
+    /// icon at `anchor` when there is one.
+    pub(super) fn open_start(&self, anchor: Option<launcher::StartAnchor>) -> Outside {
+        if self.config.search.launchpad() {
+            Outside::OpenLaunchpad
+        } else {
+            Outside::OpenStart(anchor)
+        }
+    }
+
     /// Turns off the player or AI usage, as its switch in Settings does, and
     /// applies it as any change saved there. Settings keeps the switch to
     /// show it again.
@@ -359,6 +370,72 @@ impl App {
         let rect = state.rects.get(index)?;
         let gap = (stage.gap / 2.0).round() as i32;
         Some(stage.beside(*rect, gap))
+    }
+
+    /// Where Start opens for the Start icon under the pointer.
+    pub(super) fn start_anchor(&self) -> Option<launcher::StartAnchor> {
+        let stage = self.stage.as_ref()?;
+        let state = magnify(
+            &stage.layout,
+            self.cursor,
+            self.amount.value,
+            &stage.magnifier,
+        );
+        let rect = state.rects.get(self.hovered?)?;
+        Some(stage.start_anchor(*rect))
+    }
+
+    /// Takes a tap of the Windows key from Start, to open it on the display
+    /// with the pointer, while Settings asks for that. Launchpad's own claim
+    /// on the key (Settings → Search) comes first; off, the key is Windows'.
+    pub(super) fn watch_win_key(&mut self) {
+        if !self.config.start_on_pointer_display || self.config.search.launchpad() {
+            self.win_key = None;
+        } else if self.win_key.is_none() {
+            self.win_key = muelle_shell::winkey::WinKey::watch(self.input, super::START_FROM_KEY);
+        }
+    }
+
+    /// Where Start opens for the Windows key: beside the Start icon of the
+    /// dock on the pointer's display, or of the dock coming out there with
+    /// Start, or else over that display's bottom edge.
+    pub(super) fn pointer_start_anchor(&self) -> Option<launcher::StartAnchor> {
+        let mut point = POINT::default();
+        // SAFETY: Writes only the local point.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).ok()? };
+        let inside = |screen: &windows::Win32::Foundation::RECT| {
+            (screen.left..screen.right).contains(&point.x)
+                && (screen.top..screen.bottom).contains(&point.y)
+        };
+        let stages = self.stage.iter().chain(
+            self.dock_mirrors
+                .iter()
+                .filter_map(|mirror| mirror.stage.as_ref()),
+        );
+        if let Some(anchor) = stages
+            .filter(|stage| inside(&stage.key.screen))
+            .find_map(rest_start_anchor)
+        {
+            return Some(anchor);
+        }
+        let monitor = muelle_shell::system::monitor_at(point)?;
+        // The one auto-hiding dock comes out with Start on its display (see
+        // `start_shown`): Start goes over where its Start icon will be.
+        if self.config.dock_monitor.is_none()
+            && !self.config.dock_all_displays
+            && self.config.hides_automatically()
+            && let Some(stage) = self.stage.as_ref()
+            && let Some(anchor) = rest_start_anchor(stage)
+        {
+            return Some(anchor.moved(stage.key.screen, monitor.screen));
+        }
+        Some(launcher::StartAnchor {
+            x: monitor.screen.left + (monitor.screen.right - monitor.screen.left) / 2,
+            // The last row inside the display: its bottom edge is the next
+            // display's, or none at all.
+            y: monitor.work_bottom - 1,
+            side: launcher::Side::Above,
+        })
     }
 
     /// Middle click on an app opens another window of it, as on the Windows
@@ -453,10 +530,8 @@ impl App {
                 };
                 let items = vec![
                     MenuItem::action(CMD_TOGGLE_HIDING, hiding),
-                    MenuItem::action(CMD_SHOW_DESKTOP, text().show_desktop),
                     MenuItem::Separator,
                     MenuItem::action(CMD_TASK_MANAGER, text().task_manager),
-                    MenuItem::action(CMD_TASKBAR_SETTINGS, text().taskbar_settings),
                     MenuItem::action(CMD_WINDOWS_SETTINGS, text().windows_settings),
                     MenuItem::Separator,
                     MenuItem::action(CMD_ADD_FOLDER, text().add_folder_to_dock),
@@ -602,7 +677,7 @@ impl App {
             Role::Separator => {
                 items.push(MenuItem::action(CMD_REMOVE_SEPARATOR, t.remove_from_dock));
             }
-            Role::Start | Role::Launchpad => items.push(MenuItem::action(CMD_OPEN, t.open)),
+            Role::Start => items.push(MenuItem::action(CMD_OPEN, t.open)),
             Role::Window => {
                 items.push(MenuItem::action(CMD_OPEN, t.open));
                 items.push(MenuItem::Separator);
@@ -716,9 +791,7 @@ impl App {
             return match command {
                 CMD_QUIT_DOCK => Ok(Some(Outside::QuitDock)),
                 CMD_TOGGLE_HIDING => self.toggle_hiding().map(|()| None),
-                CMD_SHOW_DESKTOP => Ok(Some(Outside::ShowDesktop)),
                 CMD_TASK_MANAGER => Ok(Some(Outside::Open("taskmgr.exe".into()))),
-                CMD_TASKBAR_SETTINGS => Ok(Some(Outside::Open("ms-settings:taskbar".into()))),
                 CMD_WINDOWS_SETTINGS => Ok(Some(Outside::Open("ms-settings:".into()))),
                 CMD_ADD_FOLDER => Ok(Some(Outside::PickPinnedFolder)),
                 CMD_SETTINGS => Ok(Some(Outside::OpenSettings {
@@ -743,8 +816,7 @@ impl App {
                 self.refresh()?;
                 None
             }
-            CMD_OPEN if role == Role::Start => Some(Outside::OpenStart),
-            CMD_OPEN if role == Role::Launchpad => Some(Outside::OpenLaunchpad),
+            CMD_OPEN if role == Role::Start => Some(self.open_start(self.start_anchor())),
             CMD_OPEN if role == Role::Window => {
                 window_of(&id).and_then(|hwnd| self.activating(vec![hwnd]))
             }
@@ -875,4 +947,15 @@ impl App {
             }
         })
     }
+}
+
+/// Where Start opens for `stage`'s Start icon at rest, if it has one.
+fn rest_start_anchor(stage: &Stage) -> Option<launcher::StartAnchor> {
+    let index = stage
+        .key
+        .entries
+        .iter()
+        .position(|e| e.role == Role::Start)?;
+    let rest = magnify(&stage.layout, 0.0, 0.0, &stage.magnifier);
+    Some(stage.start_anchor(*rest.rects.get(index)?))
 }

@@ -17,8 +17,151 @@ copia la sección de la versión que se publica a la release de GitHub.
 - Opening the Windows overflow flyout keeps the promoted tray icons visible
   while Explorer moves its taskbar controls.
 - Input languages and IME modes use a single compact badge (showing the IME
-  glyph directly, such as `中` or `A`, or the language code such as `EN`),
-  keeping neighboring menu bar icons in place without excess horizontal padding.
+  glyph directly, such as `中` or `A`, or the language code such as `EN`) with
+  optically centered text, keeping neighboring menu bar icons in place without
+  excess horizontal padding.
+
+### Español
+
+- La barra superior refleja en directo los iconos de bandeja visibles en la
+  barra de tareas de Windows. Sus menús se abren cerca de la barra superior y
+  los iconos ocultos siguen en el panel de Windows. Configura
+  `menuBarLiveTray` en `false` en el archivo de configuración para volver al
+  comportamiento anterior.
+- Al abrir el panel de iconos ocultos de Windows, los iconos visibles
+  permanecen en la barra superior mientras Explorer mueve sus controles.
+- El idioma y el modo de entrada usan un único indicador compacto (mostrando
+  directamente el símbolo del IME como `中` o `A`, o el código de idioma como
+  `EN`) centrado visualmente, manteniendo fijos los iconos vecinos sin márgenes
+  excesivos.
+
+## [0.1.41]
+
+### English
+
+- Search can be typed in with an input method such as Microsoft Vietnamese
+  Telex: the word being composed shows in the search box as it is typed, and
+  the results follow it, instead of nothing showing until the word was
+  finished.
+- Drag an app or shortcut onto the Dock to pin it where you drop it. Microsoft
+  Store apps are supported, and custom shortcut icons are preserved.
+- Adjust tiled icon size from 75% to 125% in Settings when icon tiles are
+  enabled and Dock spacing is Normal or Spacious.
+- Media and AI usage popups can use a dark style that matches the Dynamic
+  Island.
+- The system menu no longer includes Microsoft Store, Recent Items, Lock, or
+  Sign out.
+- The System icon in Settings now uses the corrected gear graphic.
+- Liquid Glass has more refined reflections and depth in light and dark
+  appearances.
+- The Start menu is positioned relative to the menu bar without overlapping it
+  on Windows 10.
+- Weather and clock cards remain visible while Muelle recovers the desktop
+  backdrop (#242).
+
+### Español
+
+- Se puede escribir en la búsqueda con un método de entrada como el telex
+  vietnamita de Microsoft: la palabra que se compone aparece en el cuadro de
+  búsqueda mientras se escribe, y los resultados la siguen, en vez de no verse
+  nada hasta terminar la palabra.
+- Arrastra una aplicación o un acceso directo al Dock para anclarlo donde lo
+  sueltes. Se admiten aplicaciones de Microsoft Store y se conservan los iconos
+  personalizados de los accesos directos.
+- Ajusta el tamaño de los iconos con mosaico entre 75 % y 125 % en Ajustes si
+  están activados y el espaciado del Dock es Normal o Amplio.
+- Los recuadros de contenido multimedia y uso de IA pueden usar un estilo
+  oscuro a juego con la Isla Dinámica.
+- El menú del sistema ya no incluye Microsoft Store, Elementos recientes,
+  Bloquear ni Cerrar sesión.
+- Se corrigió el icono de engranaje de Sistema en Ajustes.
+- Liquid Glass tiene reflejos y profundidad más refinados, con apariencias
+  claras y oscuras ajustadas por separado.
+- El menú Inicio se posiciona respecto a la barra superior sin superponerse
+  con ella en Windows 10.
+- Las tarjetas del clima y del reloj siguen visibles mientras Muelle recupera
+  el fondo de escritorio (#242).
+
+## [0.1.40]
+
+### English
+
+- A new install starts with Spotlight only. Updating keeps your chosen style;
+  settings saved before there was a choice stay with Spotlight, so the Windows
+  key keeps opening Start until you choose Both or Launchpad under Search style.
+  The "Search and Launchpad" switch turns search off.
+- Launchpad uses less memory: only the icons of its first page are read at
+  startup, the rest when it opens, and they are released after it closes.
+- Start opens on the display whose dock it was clicked on, centred above the
+  dock, instead of always on the main display. An auto-hiding dock comes out
+  with Start on Start's display, whatever opened it, and stays out while it is
+  open. An option in Settings → Dock has a tap of the Windows key open Start
+  on the display with the pointer too.
+- The weather card can be drawn on the Dock's glass, like the clock card,
+  instead of its blue sky: Settings → Dock → Weather → Style (#201). The
+  weather settings show the card as it will look, on your wallpaper.
+- Weather can use Windows location automatically or a city you choose. The
+  detected city appears in Settings, the Dock and the forecast.
+- With "All displays" selected, the Dock appears on each display. Secondary
+  Docks now hide around full-screen apps and reveal from their own screen edge.
+- A small target in the bottom-right corner shows the desktop while Muelle hides
+  the Windows taskbar (#211).
+- The Windows taskbar no longer stays on screen beside the Dock after a cold
+  start, which happened now and then on slower Windows 10 sign-ins until
+  Muelle was restarted (#230). As soon as it shows, by taking the focus or
+  sliding in, the Dock hides it again, with no timers or polling.
+- With the Dock on "All displays" and automatic or intelligent hiding, the
+  Docks on the other displays hide as the main one does and come out at their edge.
+  They stayed out and covered the windows under them, which could not be
+  reached (#235).
+- Quitting or uninstalling Muelle gives the Windows taskbar back as you had
+  it. If the Dock had to hide it again while running, its own auto-hide could
+  be kept as yours, and the taskbar stayed set to hide on its own after Muelle
+  was gone.
+
+### Español
+
+- Una instalación nueva inicia solo con Spotlight. Al actualizar se conserva el
+  estilo elegido; la configuración guardada antes de que hubiera opciones sigue
+  en Spotlight, así que la tecla Windows abre Inicio hasta que elijas Ambos o
+  Launchpad en el estilo de búsqueda. El interruptor «Búsqueda y Launchpad»
+  desactiva la búsqueda.
+- Launchpad usa menos memoria: al iniciar solo se leen los iconos de su primera
+  página, el resto al abrirlo, y se liberan al cerrarlo.
+- Inicio se abre en la pantalla del dock donde se pulsó, centrado sobre el
+  dock, en vez de siempre en la pantalla principal. Un dock que se oculta solo
+  aparece con Inicio en su pantalla, lo abra lo que lo abra, y se queda a la
+  vista mientras está abierto. Una opción en Ajustes → Dock hace que la tecla
+  Windows abra Inicio también en la pantalla del puntero.
+- La tarjeta del clima puede dibujarse sobre el vidrio del Dock, como la del
+  reloj, en vez de su cielo azul: Ajustes → Dock → Clima → Estilo (#201). Los
+  ajustes del clima muestran la tarjeta tal como se verá, sobre tu fondo de
+  pantalla.
+- El clima puede usar automáticamente la ubicación de Windows o una ciudad
+  elegida. La ciudad detectada aparece en Ajustes, el Dock y el pronóstico.
+- Al elegir «Todas las pantallas», el Dock aparece en cada monitor. Los docks
+  secundarios ahora se ocultan ante aplicaciones a pantalla completa y vuelven
+  a aparecer desde el borde de su propia pantalla.
+- Una pequeña zona en la esquina inferior derecha muestra el escritorio cuando
+  Muelle oculta la barra de tareas de Windows (#211).
+- La barra de tareas de Windows ya no se queda a la vista junto al Dock tras un
+  arranque en frío, lo que pasaba de vez en cuando en inicios de sesión lentos
+  de Windows 10 hasta reiniciar Muelle (#230). En cuanto aparece, porque toma
+  el foco o se desliza, el Dock la vuelve a ocultar, sin temporizadores ni
+  sondeos.
+- Con el Dock en «Todas las pantallas» y la ocultación automática o
+  inteligente, los Docks de las otras pantallas se ocultan como el principal y salen en su
+  borde. Se quedaban a la vista y tapaban las ventanas de debajo, que no se
+  podían usar (#235).
+- Al salir de Muelle o desinstalarlo, la barra de tareas de Windows vuelve
+  como la tenías. Si el Dock tenía que volver a ocultarla mientras funcionaba,
+  su propia ocultación automática podía guardarse como la tuya, y la barra
+  seguía ocultándose sola cuando Muelle ya no estaba.
+
+## [0.1.39]
+
+### English
+
 - The expanded notch keeps its curved top with every theme.
 - An option gives the expanded island the colour of the song's cover, as one
   solid shape with its curved top.
@@ -31,9 +174,16 @@ copia la sección de la versión que se publica a la release de GitHub.
   volume slider changes the volume without clicking.
 - The popups under the bar's icons open downwards and close upwards, without
   moving to the sides.
-- Resting the pointer on the battery or the speaker shows its percentage.
-- With the clock showing only the time, resting the pointer on it shows the
-  weekday and date below.
+- Resting the pointer on the battery or the speaker shows its percentage in
+  Windows' own tooltip, and on a clock that shows only the time, the weekday
+  and date. The bar stays as it is: nothing opens under the icon.
+- Clicking the speaker always opens the volume slider: it sometimes closed at
+  once, when another popup of the bar was still closing.
+- Opening a menu or popup from the menu bar closes the hidden icons' flyout,
+  which stayed open behind it.
+- A minimized window's preview in the Dock leaves room for its notification
+  badge, an unread count or a dot such as Teams', which showed behind the
+  preview (#219).
 - The options for the size of the icons and the clock are grouped in their own
   card in Settings.
 - The items on the right of the menu bar have their own size and spacing, the
@@ -42,12 +192,16 @@ copia la sección de la versión que se publica a la release de GitHub.
   time.
 - A Launchpad, chosen under Settings → Search → Search style: a full-screen grid
   of all apps with a search field, Pinned, Recommended, the user and the power
-  button, opened from a new dock icon. Hold the left button, or right-click, on
-  an app, file or result for its options: open, run as administrator, open its
-  location, pin, hide or uninstall it; a held app sinks and springs up.
-- With a Launchpad style, Settings → Search can have a tap of the Windows key
-  open it instead of Start. Windows shortcuts keep working, and Ctrl+Esc still
-  opens Start.
+  button. It takes Start's place: the Windows key and the dock's Start button
+  open it, Windows shortcuts such as Win+D keep working, and Ctrl+Esc still
+  opens Start. With Both, the shortcut opens the search window and the Windows
+  key Launchpad; with Launchpad alone, the shortcut is left free. Hold the left
+  button, or right-click, on an app, file or result for its options: open, run
+  as administrator, open its location, pin, hide or uninstall it; a held app
+  sinks and springs up.
+- Launchpad shows the apps pinned to Start, in Start's order, until you pin or
+  unpin one in Launchpad itself (Windows lets no other program pin to Start),
+  and as recommended only recent files that still exist.
 - One Icon style for the Dock and Launchpad, in Settings → Dock:
   each app's own icon, or the same tile for all of them in light, dark, or
   tinted glass in the Windows accent or a colour of your own.
@@ -68,18 +222,18 @@ copia la sección de la versión que se publica a la release de GitHub.
 - The menu bar clock shows seconds when Windows shows them in the taskbar
   clock (Settings → Time & language → Date & time, or Taskbar behaviors on
   older Windows 11).
+- The empty Dock context menu no longer includes Show Desktop or Taskbar
+  settings.
+- The theme picker shows three columns of previews.
+- The mascot picker shows four characters per row.
+- Spotlight opens with Win+S by default, replacing Windows Search while the
+  Spotlight or Both styles are active. Win+Shift+S and Windows' other Win
+  shortcuts keep working. After recording another shortcut, *Use Win+S* in
+  Settings → Search brings it back, as Windows keeps that combination from
+  being recorded.
 
 ### Español
 
-- La barra superior refleja en directo los iconos de bandeja visibles en la
-  barra de tareas de Windows. Sus menús se abren cerca de la barra superior y
-  los iconos ocultos siguen en el panel de Windows. Configura
-  `menuBarLiveTray` en `false` para volver al comportamiento anterior.
-- Al abrir el panel de iconos ocultos de Windows, los iconos visibles
-  permanecen en la barra superior mientras Explorer mueve sus controles.
-- El idioma y el modo de entrada usan un único indicador compacto (mostrando
-  directamente el símbolo del IME como `中` o `A`, o el código de idioma como
-  `EN`), manteniendo fijos los iconos vecinos sin márgenes excesivos.
 - La muesca expandida conserva su curva superior con cualquier tema.
 - Una opción hace que la isla expandida tome el color de la carátula, como una
   sola pieza sólida con su curva superior.
@@ -92,9 +246,17 @@ copia la sección de la versión que se publica a la release de GitHub.
   altavoz o un control de volumen cambia el volumen sin hacer clic.
 - Los recuadros bajo los iconos de la barra bajan al abrirse y suben al
   cerrarse, sin moverse hacia los lados.
-- Al poner el cursor sobre la batería o el altavoz aparece su porcentaje.
-- Con el reloj en «solo la hora», al poner el cursor encima aparecen debajo el
-  día de la semana y la fecha.
+- Al poner el cursor sobre la batería o el altavoz aparece su porcentaje en la
+  información sobre herramientas de Windows, y sobre un reloj con solo la hora,
+  el día de la semana y la fecha. La barra no cambia: no se abre nada bajo el
+  icono.
+- Al pulsar el altavoz siempre se abre el control de volumen: a veces se
+  cerraba al instante, si otro recuadro de la barra aún se estaba cerrando.
+- Abrir un menú o recuadro desde la barra superior cierra el panel de iconos
+  ocultos, que se quedaba abierto detrás.
+- La vista previa de una ventana minimizada en el Dock deja sitio a su
+  distintivo de notificaciones, un contador o un punto como el de Teams, que
+  se veía detrás de la vista previa (#219).
 - Las opciones de tamaño de los iconos y del reloj quedan agrupadas en su
   propia tarjeta en Ajustes.
 - Los elementos de la derecha de la barra tienen su propio tamaño y
@@ -103,13 +265,18 @@ copia la sección de la versión que se publica a la release de GitHub.
   su número, o solo la hora.
 - Un Launchpad, que se elige en Ajustes → Búsqueda → Estilo de búsqueda: una
   cuadrícula a pantalla completa con todas las aplicaciones, un campo de
-  búsqueda, Ancladas, Recomendado, el usuario y el botón de encendido, abierta
-  desde un icono nuevo del dock. Mantener pulsado o hacer clic derecho sobre una
-  aplicación, archivo o resultado muestra sus opciones: abrir, ejecutar como
-  administrador, abrir su ubicación, anclar, ocultar o desinstalar.
-- Con un estilo con Launchpad, en Ajustes → Búsqueda se puede hacer que la tecla
-  Windows, pulsada sola, lo abra en vez de Inicio. Los atajos de Windows siguen
-  funcionando y Ctrl+Esc abre Inicio.
+  búsqueda, Ancladas, Recomendado, el usuario y el botón de encendido. Ocupa el
+  lugar de Inicio: lo abren la tecla Windows y el botón Inicio del dock, los
+  atajos de Windows como Win+D siguen funcionando y Ctrl+Esc abre Inicio. Con
+  Ambos, el atajo abre la ventana de búsqueda y la tecla Windows, Launchpad;
+  con Launchpad solo, el atajo queda libre. Mantener pulsado o hacer clic
+  derecho sobre una aplicación, archivo o resultado muestra sus opciones:
+  abrir, ejecutar como administrador, abrir su ubicación, anclar, ocultar o
+  desinstalar.
+- Launchpad muestra las aplicaciones ancladas a Inicio, en el orden de Inicio,
+  hasta que anclas o desanclas una en el propio Launchpad (Windows no deja que
+  otro programa ancle a Inicio), y como recomendados solo archivos recientes
+  que siguen existiendo.
 - Un solo Estilo de los iconos para el Dock y Launchpad, en Ajustes →
   Dock: el icono de cada app, o el mismo fondo para todas en claro,
   oscuro o cristal teñido con el color de énfasis de Windows o el que elijas.
@@ -117,25 +284,6 @@ copia la sección de la versión que se publica a la release de GitHub.
   de Wallpaper Engine, difuminado o nítido y atenuado al gusto: Ajustes →
   Búsqueda.
 
-- The menu bar's network icon opens a menu under it, as the Wi-Fi menu does
-  on macOS: the network you are connected through and whether it reaches the
-  internet, then *Other Networks…* and *Network Settings…*. *Other
-  Networks…* shows the Wi-Fi networks in the same menu, in the order of
-  Windows' own list: a switch to turn Wi-Fi on or off, the connected network
-  with *Disconnect*, the networks in range, and Windows' Wi-Fi settings.
-  Clicking a saved or open network joins it; a new secured network opens
-  Windows' list to ask for its password. The icon used to open Windows' list
-  at the bottom of the screen.
-
-- El icono de red de la barra superior abre un menú bajo él, como el menú
-  Wi-Fi de macOS: la red por la que estás conectado y si llega a internet, y
-  después *Otras redes…* y *Configuración de red…*. *Otras redes…* muestra
-  las redes Wi-Fi en el mismo menú, en el orden de la lista de Windows: un
-  interruptor para activar o desactivar el Wi-Fi, la red conectada con
-  *Desconectar*, las redes al alcance y la configuración Wi-Fi de Windows.
-  Al pulsar una red guardada o abierta se conecta; una red protegida nueva
-  abre la lista de Windows para pedir su contraseña. Antes el icono abría la
-  lista de Windows al pie de la pantalla.
 - Los programas que se abren desde el Dock o sus listas de accesos, y los
   desinstaladores que se inician desde Launchpad, empiezan en su propia carpeta, como desde la barra de tareas de
   Windows, en lugar de en la de Muelle. Los programas que buscan sus archivos
@@ -156,6 +304,15 @@ copia la sección de la versión que se publica a la release de GitHub.
   muestra en el reloj de la barra de tareas (Configuración → Hora e idioma →
   Fecha y hora, o Comportamientos de la barra de tareas en versiones
   anteriores de Windows 11).
+- El menú del Dock en un espacio vacío ya no incluye «Mostrar escritorio» ni
+  la configuración de la barra de tareas.
+- El selector de tema muestra las vistas previas en tres columnas.
+- El selector de mascotas muestra cuatro personajes por fila.
+- Spotlight se abre con Win+S de forma predeterminada y reemplaza la búsqueda
+  de Windows mientras está activo el estilo Spotlight o Ambos. Win+Mayús+S y
+  los demás atajos de Windows siguen funcionando. Tras grabar otro atajo,
+  *Usar Win+S* en Ajustes → Búsqueda lo recupera, ya que Windows no deja
+  grabar esa combinación.
 
 ## [0.1.38]
 

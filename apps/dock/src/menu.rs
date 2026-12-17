@@ -317,8 +317,12 @@ impl Popup {
     ) -> Result<Self> {
         let c = &gfx.compositor;
         let dark = !look.light;
-        // SAFETY: Read-only query on our own window.
-        let scale = unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0;
+        let scale = muelle_shell::system::monitor_at(anchor)
+            .map(|monitor| monitor.scale)
+            .unwrap_or_else(|| {
+                // SAFETY: Read-only query on our own window.
+                unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0
+            });
         let px = |logical: f32| (logical * scale).round();
         let ink = if dark { Ink::Light } else { Ink::Dark };
 

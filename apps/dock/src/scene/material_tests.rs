@@ -274,7 +274,10 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                         let coating_index = 1 + usize::from(backdrop);
                         let coating =
                             fills[coating_index].cast::<CompositionLinearGradientBrush>()?;
-                        assert_eq!(coating.ColorStops()?.Size()? as usize, LENS_COATING.len());
+                        assert_eq!(
+                            coating.ColorStops()?.Size()? as usize,
+                            lens_coating_stops(light).len()
+                        );
                         assert_eq!(coating.EndPoint()?, v2(0.0, 1.0));
                         for (edge, start, end) in [
                             (DockEdge::Left, v2(1.0, 0.0), v2(0.0, 0.0)),
@@ -290,6 +293,17 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                     // catches unsupported compositor calls without touching the desktop.
                     let panel = theme.panel(&gfx, v2(320.0, 160.0), 20.0, 1.0)?;
                     assert_eq!(panel.Children()?.Count()?, 2);
+                    let rim_visual = panel
+                        .Children()?
+                        .into_iter()
+                        .last()
+                        .ok_or_else(|| anyhow::anyhow!("missing rim visual"))?
+                        .cast::<ShapeVisual>()?;
+                    assert_eq!(
+                        rim_visual.Shapes()?.Size()? as usize,
+                        1 + usize::from(lens),
+                        "Liquid Glass adds an inner refractive bevel inside the existing rim visual"
+                    );
                     let mut brushes = Vec::new();
                     panel_brushes(&panel, &mut brushes)?;
                     assert_eq!(
@@ -326,14 +340,30 @@ fn liquid_glass_has_a_quieter_centre_and_readable_panels_in_both_palettes() {
             glass: Glass::Blurred,
         };
         let liquid = Theme::new(look);
+        let standard = Theme::new(Look {
+            material: Material::Standard,
+            ..look
+        });
         let frosted = Theme::new(Look {
             material: Material::Frosted,
             ..look
         });
+        assert!(liquid.tint.A < standard.tint.A);
         assert!(liquid.tint.A < frosted.tint.A);
         assert!(liquid.rim[0] > frosted.rim[0]);
+        assert!(liquid.rim[3] > frosted.rim[3]);
         assert!(liquid.panel_tint.A < frosted.panel_tint.A);
+        assert_eq!(liquid.shadow, standard.shadow);
         assert!(liquid.lens && Theme::for_bar(look).lens);
         assert!(!frosted.lens);
+
+        let coating = lens_coating_stops(light);
+        assert!(coating.iter().any(|(_, c)| c.A == 0));
+        assert!(coating[0].1.A > 0 && coating[coating.len() - 1].1.A > 0);
+        let bevel = lens_bevel_stops(light);
+        assert!(bevel.iter().any(|(_, c)| c.A == 0));
+        assert!(bevel[0].1.A > 0 && bevel[bevel.len() - 1].1.A > 0);
     }
+    assert_ne!(lens_coating_stops(true), lens_coating_stops(false));
+    assert_ne!(lens_bevel_stops(true), lens_bevel_stops(false));
 }

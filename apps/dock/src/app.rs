@@ -67,7 +67,7 @@ use muelle_core::{
 use muelle_shell::{
     appbar::AppBar,
     end_task::PreparedEndTask,
-    jumplist, power,
+    jumplist, launcher, power,
     recycle_bin::BinWatch,
     tracker::{TrackedWindow, WindowTracker},
 };
@@ -109,14 +109,15 @@ pub use events::{
     group_view_release, group_view_tick, menu_bar_accessories_changed, menu_bar_accessories_reset,
     menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_check_pointer,
     menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island, menu_bar_finish_hide,
-    menu_bar_finish_panel_close, menu_bar_input_tick, menu_bar_island_hover_tick,
-    menu_bar_media_changed, menu_bar_mirror_event, menu_bar_monitor_tick, menu_bar_music_char,
-    menu_bar_music_focus_lost, menu_bar_music_key, menu_bar_music_levels_changed,
-    menu_bar_pointer_moved, menu_bar_progress_tick, menu_bar_registry_changed, menu_bar_scrolled,
-    menu_bar_seconds_tick, menu_bar_slider_press, menu_bar_slider_release, menu_bar_tick,
-    menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush, menu_bar_wifi_changed,
-    multi_window_view_dismiss, multi_window_view_middle_click, multi_window_view_press,
-    multi_window_view_release, multi_window_view_scroll, multi_window_view_tick,
+    menu_bar_finish_panel_close, menu_bar_finish_window_shrink, menu_bar_input_tick,
+    menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
+    menu_bar_monitor_tick, menu_bar_music_char, menu_bar_music_focus_lost, menu_bar_music_key,
+    menu_bar_music_levels_changed, menu_bar_pointer_moved, menu_bar_progress_tick,
+    menu_bar_registry_changed, menu_bar_scrolled, menu_bar_seconds_tick, menu_bar_slider_press,
+    menu_bar_slider_release, menu_bar_tick, menu_bar_tray_changed, menu_bar_tray_context,
+    menu_bar_volume_flush, multi_window_view_dismiss, multi_window_view_middle_click,
+    multi_window_view_press, multi_window_view_release, multi_window_view_scroll,
+    multi_window_view_tick,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -172,6 +173,8 @@ const APP_BADGES_CHANGED: u32 = WM_APP + 14;
 /// The dock's first frame is on screen: the menu bar can start (see
 /// `App::start_menu_bar`).
 const MENU_BAR_START: u32 = WM_APP + 15;
+/// A tap of the Windows key, taken from Start (see `App::watch_win_key`).
+const START_FROM_KEY: u32 = WM_APP + 16;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
@@ -313,7 +316,6 @@ const MERGE_SIDE: f32 = 0.25;
 const GROUP_LABEL_CHARS: usize = 48;
 
 const START_ID: &str = "muelle:start";
-const LAUNCHPAD_ID: &str = "muelle:launchpad";
 const WINDOW_ID_PREFIX: &str = "muelle:window:";
 const WINDOW_TITLE_CHARS: usize = 40;
 /// Fraction of a thumbnail slot covered by the app badge (see `scene`).
@@ -330,9 +332,7 @@ const CMD_EMPTY_BIN: u32 = 5;
 const CMD_QUIT_DOCK: u32 = 6;
 const CMD_TOGGLE_HIDING: u32 = 7;
 const CMD_RUN_AS_ADMIN: u32 = 11;
-const CMD_SHOW_DESKTOP: u32 = 12;
 const CMD_TASK_MANAGER: u32 = 13;
-const CMD_TASKBAR_SETTINGS: u32 = 14;
 const CMD_WINDOWS_SETTINGS: u32 = 20;
 const CMD_UNGROUP: u32 = 15;
 const CMD_REMOVE_FOLDER: u32 = 16;
@@ -430,9 +430,8 @@ enum Role {
     App,
     /// Pinned apps gathered in one icon; a click unfolds them.
     Group,
+    /// Opens Start, or Launchpad while it takes Start's place.
     Start,
-    /// Opens the full-screen launcher.
-    Launchpad,
     /// A minimized window, shown as a live thumbnail.
     Window,
     Folder,
@@ -459,7 +458,8 @@ fn window_of(id: &str) -> Option<isize> {
 /// messages back to the dock.
 pub(crate) enum Outside {
     Open(String),
-    OpenStart,
+    /// Start, beside the dock icon it was opened from when there is one.
+    OpenStart(Option<launcher::StartAnchor>),
     OpenLaunchpad,
     Activate(Vec<isize>),
     Minimize(Vec<isize>),
@@ -523,7 +523,6 @@ pub(crate) enum Outside {
         target: jumplist::Target,
         program: String,
     },
-    ShowDesktop,
     /// The menu under the menu bar's circle.
     SystemMenu(system_menu::Request),
 }
@@ -761,6 +760,21 @@ impl Stage {
         }
     }
 
+    /// Where Start opens for the Start icon at `rect` (dock coordinates):
+    /// just off it, away from the screen edge.
+    fn start_anchor(&self, rect: Rect) -> launcher::StartAnchor {
+        let point = self.beside(rect, (self.gap / 2.0).round() as i32);
+        launcher::StartAnchor {
+            x: point.x,
+            y: point.y,
+            side: match self.frame.edge {
+                DockEdge::Bottom => launcher::Side::Above,
+                DockEdge::Left => launcher::Side::Right,
+                DockEdge::Right => launcher::Side::Left,
+            },
+        }
+    }
+
     /// Which way a menu or popup for an icon opens: away from the edge.
     fn menu_placement(&self) -> menu::Placement {
         match self.frame.edge {
@@ -807,6 +821,8 @@ pub(crate) struct App {
     taskbar_retry: bool,
     taskbar_attempts: u8,
     taskbar_owned: bool,
+    /// When a taskbar showing on screen last made the dock hide it again.
+    taskbar_repaired: Option<Instant>,
     fullscreen: bool,
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for
@@ -847,6 +863,9 @@ pub(crate) struct App {
     assets_for: Option<(f32, crate::appearance::Look, u32, DockEdge)>,
     /// The tiles the assets were drawn with (`StageKey::tiles`).
     tiles_for: Option<IconTiles>,
+    /// Measured icon artwork bounds/palette per `(id, variant)` so resizing or
+    /// re-styling enclosed tiles never re-scans source pixels on the UI thread.
+    glyphs: HashMap<(String, &'static str), Option<crate::tiles::Glyph>>,
     placeholder: Option<CompositionSurfaceBrush>,
     remove_label: Option<LabelBrush>,
     config: Config,
@@ -892,6 +911,8 @@ pub(crate) struct App {
     snapshots: Vec<(isize, Snapshot)>,
     menubar: Option<MenuBar>,
     dock_mirrors: Vec<mirrors::DockMirror>,
+    /// Bottom-right corner hit target that toggles Show Desktop (issue #211).
+    desktop_corner: Option<crate::desktop_corner::DesktopCorner>,
     edge_watch: Option<EdgeWatch>,
     /// The display a hiding dock was last brought to by resting the pointer
     /// on its edge, as its screen rectangle. Forgotten when the displays
@@ -928,6 +949,12 @@ pub(crate) struct App {
     /// The icon following the pointer while an app is dragged out of a group.
     ghost: Option<DragGhost>,
     menu_open: bool,
+    /// Start is in front: an auto-hiding dock stays out under it, as the
+    /// macOS Dock does under Launchpad.
+    start_open: bool,
+    /// Takes taps of the Windows key while Start opens on the pointer's
+    /// display (`Config::start_on_pointer_display`).
+    win_key: Option<muelle_shell::winkey::WinKey>,
     /// The crab, while it is out (see `perform`).
     mascot: Option<mascot::Mascot>,
     companion: companion::State,

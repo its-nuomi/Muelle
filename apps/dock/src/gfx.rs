@@ -1131,74 +1131,6 @@ impl Gfx {
         })
     }
 
-    /// Launchpad's icon: a grid of nine colours on a light tile, with the
-    /// squared corners of Windows' own tiles. `margin` as for `start_brush`.
-    pub fn launchpad_brush(&self, side: u32, margin: f32) -> Result<CompositionSurfaceBrush> {
-        let size = side as f32;
-        self.draw(side, side, |dc| {
-            // Same margin and corner ratio as the Start icon.
-            let inset = size * margin;
-            let tile = D2D_RECT_F {
-                left: inset,
-                top: inset,
-                right: size - inset,
-                bottom: size - inset,
-            };
-            let radius = (size - 2.0 * inset) * 0.225;
-            let colours = [
-                (0x4c, 0xd9, 0x64),
-                (0xff, 0xcc, 0x00),
-                (0xff, 0x95, 0x00),
-                (0x00, 0x78, 0xd4),
-                (0x8e, 0x8e, 0x93),
-                (0xff, 0x3b, 0x30),
-                (0x34, 0xc8, 0xf0),
-                (0xaf, 0x52, 0xde),
-                (0xff, 0x2d, 0x78),
-            ];
-            // SAFETY: Brushes live for the duration of the drawing calls.
-            unsafe {
-                let back = dc.CreateSolidColorBrush(&rgb(0.95, 0.95, 0.97, 1.0), None)?;
-                dc.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: tile,
-                        radiusX: radius,
-                        radiusY: radius,
-                    },
-                    &back,
-                );
-                let pane = size * 0.16;
-                let gap = size * 0.055;
-                let origin = (size - 3.0 * pane - 2.0 * gap) / 2.0;
-                for (index, (r, g, b)) in colours.into_iter().enumerate() {
-                    let colour = rgb(
-                        f32::from(r as u8) / 255.0,
-                        f32::from(g as u8) / 255.0,
-                        f32::from(b as u8) / 255.0,
-                        1.0,
-                    );
-                    let brush = dc.CreateSolidColorBrush(&colour, None)?;
-                    let left = origin + (index % 3) as f32 * (pane + gap);
-                    let top = origin + (index / 3) as f32 * (pane + gap);
-                    dc.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left,
-                                top,
-                                right: left + pane,
-                                bottom: top + pane,
-                            },
-                            radiusX: pane * 0.2,
-                            radiusY: pane * 0.2,
-                        },
-                        &brush,
-                    );
-                }
-            }
-            Ok(())
-        })
-    }
-
     /// `margin`: the tile's inset as a fraction of `side`, the other tiles'
     /// while every icon is on one (`tiles::INSET`).
     pub fn start_brush(&self, side: u32, margin: f32) -> Result<CompositionSurfaceBrush> {
@@ -1633,6 +1565,83 @@ impl Gfx {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 }
+            }
+            Ok(())
+        })?;
+        Ok(LabelBrush {
+            brush,
+            width: side,
+            height: side,
+        })
+    }
+
+    /// Notification bell glyph, with a crisp red unread dot when `unread` is true.
+    pub fn notification_bell_brush(
+        &self,
+        glyph: char,
+        scale: f32,
+        ink: Ink,
+        unread: bool,
+    ) -> Result<LabelBrush> {
+        if !unread {
+            return self.glyph_brush(&[(glyph, 1.0)], scale, ink);
+        }
+        let side = (18.0 * scale).round();
+        // SAFETY: The format lives for the drawing below.
+        let format = unsafe {
+            let format = self.dwrite.CreateTextFormat(
+                icon_font(),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                15.0 * scale,
+                w!(""),
+            )?;
+            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            format
+        };
+        let brush = self.draw(side as u32, side as u32, |dc| {
+            let area = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: side,
+                bottom: side,
+            };
+            let radius = (2.6 * scale).max(2.0);
+            let center = Vector2 {
+                X: (side * 0.78).min(side - radius - 0.5),
+                Y: (side * 0.24).max(radius + 0.5),
+            };
+            // SAFETY: Brushes, format and text live for the drawing calls.
+            unsafe {
+                let ink_brush = dc.CreateSolidColorBrush(&ink.color(), None)?;
+                let mut units = [0u16; 2];
+                let text = glyph.encode_utf16(&mut units);
+                dc.DrawText(
+                    text,
+                    &format,
+                    &area,
+                    &ink_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                let dot_color = D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 0.231,
+                    b: 0.188,
+                    a: 1.0,
+                };
+                let dot_brush = dc.CreateSolidColorBrush(&dot_color, None)?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: center,
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &dot_brush,
+                );
             }
             Ok(())
         })?;

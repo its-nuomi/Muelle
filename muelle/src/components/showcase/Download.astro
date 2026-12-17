@@ -18,7 +18,7 @@ const hasSeed = (await getBuildDownloadCount()) !== null;
 <Section id="download" class="pb-10">
   <div class="get" data-r>
     <span class="get-perch">
-      <Image src={appIcon} alt="Muelle app icon" class="get-icon" width={160} height={160} />
+      <Image src={appIcon} alt="Muelle app icon" class="get-icon" />
       <Crab cell={2.5} class="get-crab" interactive label="The crab, waiting for you. Click it." data-download-crab />
     </span>
     <h2 class="get-name">{download.name}</h2>

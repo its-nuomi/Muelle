@@ -1,19 +1,71 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#be96fc"/>
-      <stop offset=".3" stop-color="#7c4ee2"/>
-      <stop offset=".52" stop-color="#6e3cc4"/>
-      <stop offset=".76" stop-color="#ee6234"/>
-      <stop offset="1" stop-color="#ff9628"/>
+    <clipPath id="tile">
+      <path d="M29 7H71C88 7 93 12 93 29V71C93 88 88 93 71 93H29C12 93 7 88 7 71V29C7 12 12 7 29 7Z"/>
+    </clipPath>
+
+    <linearGradient id="base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f9edfa"/>
+      <stop offset=".45" stop-color="#f3def0"/>
+      <stop offset="1" stop-color="#ec83cd"/>
     </linearGradient>
-    <linearGradient id="glass" x1=".5" y1="0" x2=".5" y2="1">
-      <stop stop-color="#fff" stop-opacity=".85"/>
-      <stop offset="1" stop-color="#fff" stop-opacity=".62"/>
+    <radialGradient id="tr" cx=".92" cy=".12" r=".76">
+      <stop offset="0" stop-color="#fdf0b8"/>
+      <stop offset=".48" stop-color="#fddca6" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#fddca6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bl" cx=".08" cy=".92" r=".76">
+      <stop offset="0" stop-color="#76bbfb"/>
+      <stop offset=".48" stop-color="#9aaef8" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#9aaef8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bc" cx=".5" cy=".96" r=".5">
+      <stop offset="0" stop-color="#ba88f6" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#ba88f6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tl" cx=".16" cy=".14" r=".55">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".85"/>
+      <stop offset=".55" stop-color="#f9edfa" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#f9edfa" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Lotus petal gradients -->
+    <linearGradient id="pc" x1="42" y1="23" x2="62" y2="75" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a142de"/>
+      <stop offset=".46" stop-color="#bf58c8"/>
+      <stop offset=".78" stop-color="#dc88c6"/>
+      <stop offset="1" stop-color="#f6d5ec"/>
     </linearGradient>
+    <linearGradient id="pl" x1="20" y1="42" x2="50" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7c4df8"/>
+      <stop offset=".52" stop-color="#6c56ef"/>
+      <stop offset="1" stop-color="#a58ef6"/>
+    </linearGradient>
+    <linearGradient id="pr" x1="80" y1="42" x2="50" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ef6c2b"/>
+      <stop offset=".52" stop-color="#f48444"/>
+      <stop offset="1" stop-color="#f9c39e"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50" cy="75.5" r="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".55"/>
+      <stop offset=".55" stop-color="#ffffff" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <rect x="6" y="6" width="88" height="88" rx="25" fill="url(#tile)"/>
-  <path d="M50 76C37 61 34 37 50 21c16 16 13 40 0 55Z" fill="#fff" fill-opacity=".08" stroke="url(#glass)" stroke-width="1.8"/>
-  <path d="M50 76C36 69 20 55 18 39c15-2 28 11 32 37Z" fill="#fff" fill-opacity=".07" stroke="url(#glass)" stroke-width="1.6"/>
-  <path d="M50 76c14-7 30-21 32-37-15-2-28 11-32 37Z" fill="#fff" fill-opacity=".07" stroke="url(#glass)" stroke-width="1.6"/>
+
+  <g clip-path="url(#tile)">
+    <rect width="100" height="100" fill="url(#base)"/>
+    <rect width="100" height="100" fill="url(#tr)"/>
+    <rect width="100" height="100" fill="url(#bl)"/>
+    <rect width="100" height="100" fill="url(#bc)"/>
+    <rect width="100" height="100" fill="url(#tl)"/>
+
+    <path d="M50 75.8C33.4 61.6 33.4 38.4 50 23.4c16.6 15 16.6 38.2 0 52.4Z" fill="url(#pc)"/>
+    <path d="M50 75.8C30.4 74.4 19.6 60 19.6 42.2c16 1 28.4 13.8 30.4 33.6Z" fill="url(#pl)" fill-opacity=".8"/>
+    <path d="M50 75.8c19.6-1.4 30.4-15.8 30.4-33.6-16 1-28.4 13.8-30.4 33.6Z" fill="url(#pr)" fill-opacity=".8"/>
+
+    <path d="M37.5 47.4C37.2 59.5 42.6 69.2 50 75.8c7.4-6.6 12.8-16.3 12.5-28.4" fill="none" stroke="#ffffff" stroke-width=".6" stroke-opacity=".35"/>
+    <circle cx="50" cy="75.5" r="22" fill="url(#glow)"/>
+    <path d="M37.4 47.4c6.6 5.6 11.4 15.2 12.6 28.4 1.2-13.2 6-22.8 12.6-28.4-6.1 4.6-11.2 13.4-12.6 25.4-1.4-12-6.5-20.8-12.6-25.4Z" fill="#ffffff" fill-opacity=".92"/>
+  </g>
 </svg>

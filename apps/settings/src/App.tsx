@@ -20,6 +20,7 @@ import {
   type WindowsPreferences,
   type WindowPreviews,
   ICON_SIZE,
+  ICON_TILE_SCALE,
   DOCK_EDGE_GAP,
   DOCK_WINDOW_GAP,
   USAGE_SPACING,
@@ -555,7 +556,7 @@ export function App() {
               <Card>
                 <VisualChoices<Appearance>
                   label={ownMenuBarTheme ? t.themeDock : t.theme}
-                  columns={4}
+                  columns={3}
                   value={config.appearance ?? "auto"}
                   options={themeChoices}
                   onChange={(appearance) => update({ appearance })}
@@ -659,6 +660,12 @@ export function App() {
                       onChange={(dockApps) => update({ dockApps })} />
                   </Row>
                 )}
+                {(displays.length > 1 || config.startOnPointerDisplay) && (
+                  <Row label={t.startOnPointerDisplay} hint={t.startOnPointerDisplayHint}>
+                    <Toggle label={t.startOnPointerDisplay} checked={config.startOnPointerDisplay ?? false}
+                      onChange={(startOnPointerDisplay) => update({ startOnPointerDisplay })} />
+                  </Row>
+                )}
                 <Row label={t.dockEdgeGap}>
                   <Slider label={t.dockEdgeGap} value={config.dockEdgeGap ?? 8}
                     min={DOCK_EDGE_GAP.min} max={DOCK_EDGE_GAP.max}
@@ -704,6 +711,31 @@ export function App() {
                     custom={t.iconTintCustom}
                     onChange={(iconTint) => update({ iconTint })}
                   />
+                </SubRow>
+                <SubRow
+                  stacked
+                  label={t.iconTileScale}
+                  hint={t.iconTileScaleHint}
+                  open={Boolean(config.iconTiles) && (config.dockDensity ?? "normal") !== "compact"}
+                >
+                  <div className="slider-with-reset">
+                    <Slider
+                      label={t.iconTileScale}
+                      value={config.iconTileScale ?? ICON_TILE_SCALE.default}
+                      min={ICON_TILE_SCALE.min}
+                      max={ICON_TILE_SCALE.max}
+                      unit="%"
+                      onChange={(iconTileScale) => update({ iconTileScale })}
+                    />
+                    <button
+                      type="button"
+                      className="push"
+                      disabled={(config.iconTileScale ?? ICON_TILE_SCALE.default) === ICON_TILE_SCALE.default}
+                      onClick={() => update({ iconTileScale: ICON_TILE_SCALE.default })}
+                    >
+                      {t.iconTileScaleReset}
+                    </button>
+                  </div>
                 </SubRow>
                 <SubRow label={t.iconTileColors} hint={t.iconTileColorsHint} open={Boolean(config.iconTiles)}>
                   {tileColorCount > 0 ? (
@@ -779,7 +811,7 @@ export function App() {
                   <VisualChoices<MascotCharacter>
                     label={t.mascotCharacter}
                     hideLabel
-                    columns={3}
+                    columns={4}
                     value={config.mascotCharacter ?? "santa"}
                     options={[
                       { value: "santa", label: t.mascotSanta, preview: <MascotPreview character="santa" enabled={animations && config.mascot} /> },
@@ -838,12 +870,13 @@ export function App() {
                 </Row>
               </Card>
               <div id="weather-settings">
-                <WeatherSettings config={config} texts={t} onChange={update} />
+                <WeatherSettings config={config} texts={t} onChange={update} wallpaper={wallpaper} />
               </div>
               <Card>
                 <DockClockPreview
                   on={config.dockClock ?? false}
                   weather={config.weather ?? true}
+                  weatherStyle={config.weatherStyle ?? "sky"}
                   order={dockWidgets(config.dockWidgetOrder)}
                   locale={config.language === "auto" ? navigator.language : config.language}
                   wallpaper={wallpaper}
@@ -1234,6 +1267,17 @@ export function App() {
                       label={t.menuBarIslandCoverTint}
                       checked={config.menuBarIslandCoverTint ?? false}
                       onChange={(menuBarIslandCoverTint) => update({ menuBarIslandCoverTint })}
+                    />
+                  </SubRow>
+                  <SubRow
+                    label={t.menuBarIslandDarkPopups}
+                    hint={t.menuBarIslandDarkPopupsHint}
+                    open={islandShown || usageSeparate}
+                  >
+                    <Toggle
+                      label={t.menuBarIslandDarkPopups}
+                      checked={config.menuBarIslandDarkPopups ?? false}
+                      onChange={(menuBarIslandDarkPopups) => update({ menuBarIslandDarkPopups })}
                     />
                   </SubRow>
                   <SubRow label={t.menuBarPlayerStyle} stacked open={playerShown}>

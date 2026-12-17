@@ -24,12 +24,12 @@ mod keyboard;
 mod lifecycle;
 mod merged;
 mod music_visualizer;
-mod network_panel;
 mod notice;
 mod paint;
 mod panels;
 mod render;
 mod status_menu;
+mod status_tip;
 mod usage_capsules;
 mod visibility;
 mod window;
@@ -46,6 +46,7 @@ use muelle_config::{
 };
 use muelle_shell::{
     accessories::{Kind as AccessoryKind, Snapshot as AccessorySnapshot},
+    app_badges::ToastSummary,
     appbar::AppBar,
     status::{AudioWatch, Network, NetworkWatch, Privacy, TaskbarButtons, Volume},
     system::Battery,
@@ -85,7 +86,6 @@ use crate::{
 
 use controls::media_time;
 use island::IslandGeometry;
-use network_panel::{network_panel_height, wifi_list_height};
 use paint::{rgba, usage_row_height};
 pub use status_menu::StatusMenu;
 
@@ -124,8 +124,6 @@ const AUDIO_CHANGED: u32 = WM_APP + 32;
 const AUDIO_TICK: u32 = WM_APP + 33;
 const BLUETOOTH_CHANGED: u32 = WM_APP + 34;
 const MUSIC_LEVELS_CHANGED: u32 = WM_APP + 54;
-/// Posted by `muelle_shell::wifi` when what it knows of Wi-Fi changed.
-const WIFI_CHANGED: u32 = WM_APP + 55;
 const MUSIC_FOCUS_LOST: u32 = WM_APP + 35;
 const VOLUME_TIMER: usize = 4;
 const PROGRESS_TIMER: usize = 5;
@@ -167,6 +165,9 @@ const SECONDS_TIMER: usize = 13;
 const PANEL_CLOSE_MS: u32 = 140;
 const PANEL_CLOSE_FALLBACK_MS: u32 = PANEL_CLOSE_MS + 140;
 const PANEL_CLOSE_DONE: u32 = WM_APP + 36;
+/// Deferred shrink of the bar HWND after a popup closes, so WinRT's
+/// `Compositor` commits the bar-only tree before `SetWindowPos` reduces height.
+const SHRINK_WINDOW: u32 = WM_APP + 55;
 const ACCESSORIES_CHANGED: u32 = WM_APP + 30;
 
 const CLOCK_TIMER: usize = 1;
@@ -186,8 +187,6 @@ const BUBBLE_MUSIC_WIDTH: f32 = 164.0;
 const BUBBLE_PROVIDER_WIDTH: f32 = 62.0;
 const BUBBLE_USAGE_PADDING: f32 = 16.0;
 const PANEL_GAP: f32 = 5.0;
-/// The window's height at 100 % scale, whether a popup is open or not.
-const WINDOW_HEIGHT: f32 = 620.0;
 /// The card's first row: artwork, track, progress and transport.
 const PLAYER_CARD_ROW: f32 = 84.0;
 /// The whole card: that row, then the library, volume, shuffle and repeat.
@@ -197,7 +196,6 @@ const PLAYER_CARD_WIDTH: f32 = 430.0;
 const LIBRARY_HEIGHT: f32 = 248.0;
 const NOTICE_WIDTH: f32 = 380.0;
 const NOTICE_HEIGHT: f32 = 46.0;
-const HINT_HEIGHT: f32 = 34.0;
 /// Row the card adds to switch between players, when there are several.
 const PLAYER_SOURCE_HEIGHT: f32 = 28.0;
 const PANEL_RADIUS: f32 = 18.0;
@@ -311,6 +309,8 @@ pub struct MenuBarWidgets {
     pub island_merged: bool,
     /// The grown notch in the cover's colour.
     pub island_cover_tint: bool,
+    /// Media and AI usage popups use the same deep dark surface as the island.
+    pub island_dark_popups: bool,
 }
 
 impl Default for MenuBarWidgets {
@@ -342,6 +342,7 @@ impl Default for MenuBarWidgets {
             claude_notices: false,
             island_merged: false,
             island_cover_tint: false,
+            island_dark_popups: false,
         }
     }
 }
@@ -402,8 +403,8 @@ struct Look {
     held: Option<Action>,
     /// The file of the user's picture, while one is loaded.
     picture: Option<String>,
-    /// Wi-Fi, while the network menu shows its list of networks.
-    wifi: Option<muelle_shell::wifi::Snapshot>,
+    /// Unread Windows toast notifications are waiting in Notification Center.
+    unread_notifications: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -466,6 +467,19 @@ impl Look {
             glass: self.glass,
         })
     }
+    /// Whether the media and AI usage popups use light-mode ink and controls.
+    pub(super) fn island_popup_light(&self) -> bool {
+        !self.widgets.island_dark_popups && self.light
+    }
+    /// Surface theme for the media and AI usage popups only (volume and notice
+    /// popups continue using [`Self::popup_theme`]).
+    pub(super) fn island_popup_theme(&self) -> Theme {
+        if self.widgets.island_dark_popups {
+            Theme::for_island_dark(self.glass)
+        } else {
+            self.popup_theme()
+        }
+    }
     fn player_height(&self) -> f32 {
         match self.widgets.player_style {
             PlayerStyle::Card => {
@@ -489,12 +503,7 @@ impl Look {
             Some(Island::Music) if self.library_open => self.player_height() + LIBRARY_HEIGHT,
             Some(Island::Music) => self.player_height(),
             Some(Island::Volume) => 180.0,
-            Some(Island::Network) => match &self.wifi {
-                Some(wifi) => wifi_list_height(wifi),
-                None => network_panel_height(self.status.network),
-            },
             Some(Island::Notice) => NOTICE_HEIGHT,
-            Some(Island::Hint(_)) => HINT_HEIGHT,
             Some(Island::Usage) => self.usage_content_height(),
             None => 0.0,
         }
@@ -523,25 +532,12 @@ enum Island {
     Volume,
     /// A Claude Code notice, which stays until it is answered or expires.
     Notice,
-    /// The network menu under the network icon, as macOS shows its Wi-Fi
-    /// menu: also opened from its icon only.
-    Network,
-    /// A small label under an icon while the pointer rests on it.
-    Hint(Hint),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Hint {
-    /// The full date, under a clock that shows only the time.
-    Date,
-    Battery,
-    Volume,
 }
 
 impl Island {
     /// Whether it hangs under an icon of the bar rather than the island.
     fn hangs_from_icon(self) -> bool {
-        matches!(self, Island::Volume | Island::Network | Island::Hint(_))
+        self == Island::Volume
     }
 }
 
@@ -615,22 +611,6 @@ enum IslandAction {
     ClearSearch,
     RefreshLibrary,
     Notice(notice::NoticeButton),
-    /// The network menu's list of Wi-Fi networks, in place of the menu.
-    NetworkList,
-    /// Windows' network settings, from the network menu.
-    NetworkSettings,
-    /// Back from the Wi-Fi list to the network menu.
-    NetworkBack,
-    /// Turns Wi-Fi on or off.
-    WifiPower,
-    /// Joins the network at this place in the list.
-    WifiConnect(usize),
-    WifiDisconnect,
-    WifiRefresh,
-    /// Windows' Wi-Fi settings.
-    WifiSettings,
-    /// Windows' location settings, which let desktop apps list networks.
-    LocationSettings,
 }
 
 /// Identifies a cached cover brush (either real embedded/SMTC artwork or one
@@ -869,10 +849,9 @@ pub struct MenuBar {
     picture: Option<(String, muelle_shell::icons::IconImage)>,
     /// The middle of the icon, in window pixels, while it shows.
     icon_center: Option<(f32, f32)>,
-    /// The network's name, read when its menu opens.
-    network_name: Option<String>,
-    /// The network menu shows its list of Wi-Fi networks.
-    network_list: bool,
+    /// Windows' tooltip of the battery, the speaker and the clock, made
+    /// the first time the pointer rests on one.
+    status_tip: Option<status_tip::StatusTip>,
     accessories: Option<accessories::Monitor>,
     accessories_enabled: bool,
     accessory_retry_at: Instant,
@@ -920,6 +899,8 @@ pub struct MenuBar {
     exit_animation: Option<ExitAnimation>,
     /// Where the full bar goes on screen.
     bounds: RECT,
+    /// Current display scale (updated during `build` before `place` runs).
+    scale: f32,
     status: Status,
     widgets: MenuBarWidgets,
     /// What the clock opens (`Config::menu_bar_clock_target`). Not drawn, so
@@ -1005,8 +986,10 @@ pub struct MenuBar {
     notice_closing: bool,
     /// The island's own extent, where the grown notch closes to.
     closed_island: Span,
-    /// The window size its region was last cut to.
-    region: (i32, i32),
+    /// Last window rectangle and visibility applied via `SetWindowPos`.
+    placed_window: Option<(RECT, bool)>,
+    /// Whether `SHRINK_WINDOW` is queued to trim the HWND back to `visual_height`.
+    pending_shrink: bool,
     panel_span: Span,
     /// The widest free stretch of the bar, where the mascot can walk (see
     /// `walkway`), in window pixels; empty when there is too little.
@@ -1037,6 +1020,9 @@ pub struct MenuBar {
     active_display: Option<RECT>,
     /// Tracks whether `INPUT_TIMER` is currently armed on this window.
     input_timer_active: bool,
+    /// Active Windows toast notifications and the newest id seen by clicking the bell.
+    notifications: ToastSummary,
+    notifications_seen: i64,
 }
 
 /// What a copy of the bar on another display needs of its own.
@@ -1071,8 +1057,11 @@ pub enum MirrorEvent {
     IslandHover,
     FinishHide(Option<usize>),
     FinishPanelClose(Option<usize>),
+    FinishWindowShrink,
     Scroll(POINT, i16),
     VolumeFlush,
     ProgressTick,
     Dismiss,
+    /// The secondary display's DPI changed; refresh this copy at its new scale.
+    DpiChanged,
 }

@@ -13,6 +13,7 @@ use std::{
     io::{self, Write},
     mem::size_of,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU8, Ordering},
 };
 
 use windows::{
@@ -26,12 +27,12 @@ use windows::{
             Controls::TTM_POP,
             Shell::{ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage},
             WindowsAndMessaging::{
-                FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor,
+                FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
                 GetLayeredWindowAttributes, GetShellWindow, GetWindow, GetWindowLongPtrW,
-                GetWindowRect, GetWindowThreadProcessId, IsWindow, LWA_ALPHA, PostMessageW,
-                SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
-                SetWindowPos, ShowWindowAsync, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+                GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, LWA_ALPHA,
+                PostMessageW, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
+                SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_EX_LAYERED, WS_EX_TRANSPARENT,
             },
         },
     },
@@ -119,6 +120,33 @@ fn taskbar_windows(class: PCWSTR, pid: u32) -> impl Iterator<Item = HWND> {
     })
 }
 
+/// The user's auto-hide preference as this process first found it saved or
+/// recorded it: 0 unknown, 1 off, 2 on. Another process can give the taskbar
+/// back while the dock holds it (its guard, when the dock stops answering),
+/// which deletes the backup; the taskbar showing then makes the dock take it
+/// again at once, while auto-hide is still the dock's own. Recording that as
+/// the user's preference left auto-hide on after every later quit or
+/// uninstall. Within one dock this keeps the first answer.
+static ORIGINAL: AtomicU8 = AtomicU8::new(0);
+
+fn remembered() -> Option<bool> {
+    match ORIGINAL.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+fn remember(original: bool) {
+    ORIGINAL.store(if original { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+/// The preference to keep as the user's: the backup, else what this process
+/// knew, else Windows' current one, never the dock's own auto-hide.
+fn original_preference(saved: Option<bool>, known: Option<bool>, current: bool) -> bool {
+    saved.or(known).unwrap_or(current)
+}
+
 fn state_file() -> PathBuf {
     PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
         .join("Muelle")
@@ -149,16 +177,20 @@ fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
     let Some(autohide) = autohide_enabled() else {
         return false;
     };
-    let original = match read_original(file) {
-        Ok(original) => original,
+    let saved = match read_original(file) {
+        Ok(saved) => saved,
         Err(error) => {
             crate::log::line(&format!("respaldo de la barra no disponible: {error}"));
             return false;
         }
     };
-    if original.is_none() {
-        let original = if autohide { "1" } else { "0" };
-        let saved = file
+    let preference = original_preference(saved, remembered(), autohide);
+    if saved.is_none() {
+        if remembered().is_some() {
+            crate::log::line("respaldo de la barra borrado por otro proceso; se repone");
+        }
+        let original = if preference { "1" } else { "0" };
+        let written = file
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
             .and_then(|()| {
@@ -169,7 +201,7 @@ fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
                 backup.write_all(original.as_bytes())?;
                 backup.sync_all()
             });
-        if let Err(error) = saved {
+        if let Err(error) = written {
             // Never hide the system taskbar unless the guard can restore its
             // original state after a crash or hang.
             crate::log::line(&format!(
@@ -178,6 +210,7 @@ fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
             return false;
         }
     }
+    remember(preference);
     if !autohide && !set_autohide(true) {
         return false;
     }
@@ -209,18 +242,21 @@ pub fn give_back_on_exit() {
 /// Restores and verifies the saved preference before removing the backup.
 /// Without a backup, reveal the taskbar but preserve Windows' current preference.
 pub fn give_back() -> bool {
-    restore_saved(&state_file(), |original| {
+    restore_saved(&state_file(), |saved| {
         let bars = taskbars();
         // SAFETY: Read-only lookup of Explorer's primary taskbar.
         if bars.is_empty() || explorer_taskbar().is_none() {
-            return original.is_none();
+            return saved.is_none();
         }
         let mut restored = true;
+        // The preference first, the taskbar shown after: shown while
+        // auto-hide is still the dock's, a running dock would take it over
+        // again and could read that auto-hide as the user's.
+        if let Some(original) = saved.or_else(remembered) {
+            restored &= set_autohide(original);
+        }
         for hwnd in bars {
             restored &= set_ghost(hwnd, false);
-        }
-        if let Some(original) = original {
-            restored &= set_autohide(original);
         }
         restored
     })
@@ -278,6 +314,27 @@ pub fn is_taskbar(hwnd: HWND) -> bool {
     // Focus may belong to an internal taskbar control, not Shell_TrayWnd.
     // GA_ROOT follows parents only: owned flyouts remain independent windows.
     taskbars().contains(&unsafe { GetAncestor(hwnd, GA_ROOT) })
+}
+
+/// Whether the top-level window `hwnd`, as a foreground or move event gives
+/// it, is a taskbar that shows on screen although Muelle hides them all while
+/// it runs: Explorer drew it again, or finished starting only after the dock
+/// stopped retrying, as after a cold start on Windows 10 (issue #230). Cheap
+/// enough for every window move: no allocation and no window enumeration,
+/// one class read (under 1 µs) for any other window.
+#[must_use]
+pub fn is_exposed(hwnd: HWND) -> bool {
+    let mut class = [0u16; 32];
+    // SAFETY: Read-only queries; a gone window has no class and fails them.
+    unsafe {
+        let len = usize::try_from(GetClassNameW(hwnd, &mut class)).unwrap_or(0);
+        is_taskbar_class(&class[..len]) && IsWindowVisible(hwnd).as_bool() && !is_ghosted(hwnd)
+    }
+}
+
+fn is_taskbar_class(class: &[u16]) -> bool {
+    // SAFETY: Both constants are valid, NUL-terminated static strings.
+    unsafe { class == PRIMARY.as_wide() || class == SECONDARY.as_wide() }
 }
 
 fn hidden_root(hwnd: HWND, bars: &[HWND]) -> Option<HWND> {
@@ -605,6 +662,90 @@ mod tests {
         assert!(!file.exists());
         assert!(!take_over_taskbars(&[], &file));
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn the_docks_own_auto_hide_is_never_kept_as_the_users_preference() {
+        // A first take-over: Windows' preference is the user's.
+        assert!(!original_preference(None, None, false));
+        assert!(original_preference(None, None, true));
+        // The backup always wins.
+        assert!(!original_preference(Some(false), Some(true), true));
+        // Backup deleted by another process while the dock holds the taskbar,
+        // auto-hide still the dock's: what the dock first found (#230 race).
+        assert!(!original_preference(None, Some(false), true));
+        assert!(original_preference(None, Some(true), false));
+    }
+
+    #[test]
+    fn only_a_taskbar_window_can_be_exposed() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        assert!(is_taskbar_class(&wide("Shell_TrayWnd")));
+        assert!(is_taskbar_class(&wide("Shell_SecondaryTrayWnd")));
+        for other in [
+            "",
+            "Shell_TrayWn",
+            "Shell_TrayWnd2",
+            "shell_traywnd",
+            "Progman",
+        ] {
+            assert!(!is_taskbar_class(&wide(other)), "{other}");
+        }
+        // A gone window, and any window of another class, never is.
+        assert!(!is_exposed(HWND::default()));
+    }
+
+    #[test]
+    fn a_shown_taskbar_is_exposed_until_it_is_ghosted() -> windows::core::Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_SHOWNA, ShowWindow,
+            WNDCLASSW, WS_POPUP,
+        };
+        unsafe extern "system" fn procedure(
+            hwnd: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> windows::Win32::Foundation::LRESULT {
+            // SAFETY: Default handling for this test-owned window.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        // A 1-pixel window of the secondary taskbar's class, off screen and
+        // never activated: Explorer's real taskbars are not touched.
+        unsafe {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                lpszClassName: SECONDARY,
+                ..Default::default()
+            });
+            let bar = CreateWindowExW(
+                Default::default(),
+                SECONDARY,
+                w!(""),
+                WS_POPUP,
+                -32000,
+                -32000,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            let hidden_window = is_exposed(bar);
+            let _ = ShowWindow(bar, SW_SHOWNA);
+            let shown = is_exposed(bar);
+            let ghosted = set_ghost(bar, true) && !is_exposed(bar);
+            // Explorer drawing it again, as after a cold start (#230).
+            SetLayeredWindowAttributes(bar, COLORREF(0), 255, LWA_ALPHA)?;
+            let drawn_again = is_exposed(bar);
+            let _ = DestroyWindow(bar);
+            assert!(!hidden_window, "an invisible taskbar shows nothing");
+            assert!(shown);
+            assert!(ghosted);
+            assert!(drawn_again);
+        }
+        Ok(())
     }
 
     #[test]

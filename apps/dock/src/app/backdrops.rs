@@ -112,10 +112,9 @@ impl App {
         self.thumbnails = crate::thumbnails::Thumbnails::new(self.visual);
         self.sync_thumbnails();
         self.dock_mirrors.clear();
-        if self.clock.drag.is_none() {
-            self.weather.card = None;
-            self.drop_clock_card();
-        }
+        // Weather and clock cards draw without a HostBackdropBrush, so keep
+        // them alive while `place_windows` atomically slots `new_visual` behind
+        // them (issue #242).
         self.stage = None;
         let refreshed = self.refresh();
         if refreshed.is_ok() && was_visible {

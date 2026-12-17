@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "muelle"
-version = "0.1.38"
+version = "0.1.41"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2315,7 +2315,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-config"
-version = "0.1.38"
+version = "0.1.41"
 dependencies = [
  "serde",
  "serde_json",
@@ -2324,11 +2324,11 @@ dependencies = [
 
 [[package]]
 name = "muelle-core"
-version = "0.1.38"
+version = "0.1.41"
 
 [[package]]
 name = "muelle-search"
-version = "0.1.38"
+version = "0.1.41"
 dependencies = [
  "muelle-config",
  "muelle-shell",
@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-settings"
-version = "0.1.38"
+version = "0.1.41"
 dependencies = [
  "base64 0.23.1",
  "muelle-config",
@@ -2359,7 +2359,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-shell"
-version = "0.1.38"
+version = "0.1.41"
 dependencies = [
  "muelle-config",
  "serde",
@@ -2371,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-weather"
-version = "0.1.38"
+version = "0.1.41"
 dependencies = [
  "chrono",
  "chrono-tz",

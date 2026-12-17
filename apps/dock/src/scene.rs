@@ -57,15 +57,61 @@ pub struct Theme {
     indicator: Color,
 }
 
-/// Highlights at opposing edges and a quiet centre approximate curved glass.
-/// These compositor stops are allocated only when a surface is built.
-const LENS_COATING: [(f32, Color); 5] = [
-    (0.0, rgba(255, 255, 255, 76)),
-    (0.22, rgba(255, 255, 255, 12)),
-    (0.48, rgba(255, 255, 255, 0)),
-    (0.76, rgba(0, 0, 0, 24)),
-    (1.0, rgba(255, 255, 255, 48)),
+/// Curved-glass surface optics tuned per palette: a tight upper meniscus
+/// catchlight, a crystal-clear quiet centre, subtle lower curvature depth,
+/// and an opposing bottom internal reflection. Allocated only when a surface
+/// is built; zero screen capture or per-frame shader cost.
+const LENS_COATING_LIGHT: [(f32, Color); 6] = [
+    (0.0, rgba(255, 255, 255, 108)),
+    (0.14, rgba(255, 255, 255, 26)),
+    (0.42, rgba(255, 255, 255, 0)),
+    (0.76, rgba(16, 24, 38, 18)),
+    (0.92, rgba(255, 255, 255, 28)),
+    (1.0, rgba(255, 255, 255, 86)),
 ];
+
+const LENS_COATING_DARK: [(f32, Color); 6] = [
+    (0.0, rgba(235, 245, 255, 72)),
+    (0.15, rgba(225, 238, 255, 14)),
+    (0.44, rgba(225, 238, 255, 0)),
+    (0.76, rgba(0, 4, 12, 34)),
+    (0.92, rgba(215, 234, 255, 22)),
+    (1.0, rgba(235, 246, 255, 60)),
+];
+
+/// Inner refractive bevel drawn just inside the outer specular rim for Liquid
+/// Glass, giving rounded edges physical thickness without a screen capture.
+const LENS_BEVEL_LIGHT: [(f32, Color); 5] = [
+    (0.0, rgba(255, 255, 255, 118)),
+    (0.28, rgba(255, 255, 255, 14)),
+    (0.55, rgba(0, 0, 0, 0)),
+    (0.80, rgba(12, 20, 34, 24)),
+    (1.0, rgba(255, 255, 255, 84)),
+];
+
+const LENS_BEVEL_DARK: [(f32, Color); 5] = [
+    (0.0, rgba(232, 244, 255, 86)),
+    (0.28, rgba(220, 236, 255, 10)),
+    (0.55, rgba(0, 0, 0, 0)),
+    (0.80, rgba(0, 0, 0, 44)),
+    (1.0, rgba(222, 238, 255, 64)),
+];
+
+fn lens_coating_stops(light: bool) -> &'static [(f32, Color)] {
+    if light {
+        &LENS_COATING_LIGHT
+    } else {
+        &LENS_COATING_DARK
+    }
+}
+
+fn lens_bevel_stops(light: bool) -> &'static [(f32, Color)] {
+    if light {
+        &LENS_BEVEL_LIGHT
+    } else {
+        &LENS_BEVEL_DARK
+    }
+}
 
 impl Theme {
     pub fn group_style(self) -> crate::gfx::GroupStyle {
@@ -109,9 +155,9 @@ impl Theme {
             (Material::Frosted, false) => pick(rgba(34, 38, 46, 144), rgba(40, 44, 52, 255)),
             (Material::Clear, _) => pick(rgba(255, 255, 255, 14), rgba(38, 40, 46, 255)),
             (Material::LiquidGlass, true) => {
-                pick(rgba(245, 249, 255, 36), rgba(230, 234, 240, 255))
+                pick(rgba(246, 250, 255, 24), rgba(230, 234, 240, 255))
             }
-            (Material::LiquidGlass, false) => pick(rgba(22, 28, 38, 68), rgba(34, 40, 50, 255)),
+            (Material::LiquidGlass, false) => pick(rgba(18, 24, 34, 46), rgba(34, 40, 50, 255)),
         };
         let (sheen, rim) = match (material, light) {
             (Material::Standard, _) => (38, [150, 40, 30, 105]),
@@ -120,8 +166,8 @@ impl Theme {
             // All the light is on the edge, like a lens.
             (Material::Clear, _) => (56, [235, 80, 60, 190]),
             (Material::LiquidGlass, _) if !translucent => (0, [100, 30, 25, 70]),
-            (Material::LiquidGlass, true) => (76, [245, 95, 25, 220]),
-            (Material::LiquidGlass, false) => (60, [220, 70, 20, 185]),
+            (Material::LiquidGlass, true) => (64, [255, 68, 24, 235]),
+            (Material::LiquidGlass, false) => (48, [245, 56, 20, 205]),
         };
         let panel_tint = match (material, light) {
             // A single translucent coating over the native blur. Do not add
@@ -131,8 +177,8 @@ impl Theme {
             (Material::Frosted, true) => pick(rgba(246, 248, 252, 160), tint),
             (Material::Frosted, false) => pick(rgba(38, 42, 50, 148), tint),
             (Material::Clear, _) => pick(rgba(24, 24, 28, 112), tint),
-            (Material::LiquidGlass, true) => pick(rgba(245, 249, 255, 132), tint),
-            (Material::LiquidGlass, false) => pick(rgba(26, 32, 42, 120), tint),
+            (Material::LiquidGlass, true) => pick(rgba(246, 250, 255, 124), tint),
+            (Material::LiquidGlass, false) => pick(rgba(22, 28, 38, 114), tint),
         };
         Self {
             light,
@@ -177,9 +223,9 @@ impl Theme {
             (Material::Frosted, false) => pick(rgba(28, 32, 40, 184), rgba(38, 42, 50, 255)),
             (Material::Clear, _) => pick(rgba(0, 0, 0, 38), rgba(30, 32, 38, 255)),
             (Material::LiquidGlass, true) => {
-                pick(rgba(245, 249, 255, 112), rgba(236, 240, 246, 255))
+                pick(rgba(246, 250, 255, 102), rgba(236, 240, 246, 255))
             }
-            (Material::LiquidGlass, false) => pick(rgba(22, 28, 38, 136), rgba(30, 36, 46, 255)),
+            (Material::LiquidGlass, false) => pick(rgba(20, 26, 36, 122), rgba(30, 36, 46, 255)),
         };
         Self {
             tint,
@@ -194,6 +240,28 @@ impl Theme {
             tint: rgba(r, g, b, 255),
             lens: false,
             ..self
+        }
+    }
+
+    /// Deep dark obsidian surface matching the Dynamic Island pill, for the
+    /// media and AI usage popups when `menu_bar_island_dark_popups` is enabled.
+    pub(crate) fn for_island_dark(glass: Glass) -> Self {
+        let tint = if glass.is_translucent() {
+            rgba(7, 9, 13, 242)
+        } else {
+            rgba(10, 12, 17, 255)
+        };
+        Self {
+            light: false,
+            glass,
+            tint,
+            lens: false,
+            panel_tint: tint,
+            sheen: 0,
+            rim: [52, 32, 24, 36],
+            separator: rgba(255, 255, 255, 48),
+            shadow: rgba(0, 0, 0, 112),
+            indicator: rgba(255, 255, 255, 215),
         }
     }
 
@@ -218,7 +286,7 @@ impl Theme {
             coating.SetStartPoint(start)?;
             coating.SetEndPoint(end)?;
             let stops = coating.ColorStops()?;
-            for (at, color) in LENS_COATING {
+            for &(at, color) in lens_coating_stops(self.light) {
                 stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
             }
             fills.push(coating.cast()?);
@@ -261,7 +329,7 @@ impl Theme {
         coating.SetStartPoint(start)?;
         coating.SetEndPoint(end)?;
         let stops = coating.ColorStops()?;
-        for (at, color) in LENS_COATING {
+        for &(at, color) in lens_coating_stops(self.light) {
             stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
         }
         Ok(Some(coating.cast()?))
@@ -293,12 +361,7 @@ impl Theme {
             ..*self
         };
         let material = GlassSurface::build(gfx, panel, radius, stroke, DockEdge::Bottom)?;
-        material.glass.SetSize(size)?;
-        material.outline.SetSize(size)?;
-        material.rim.SetSize(size)?;
-        material
-            .rim_geometry
-            .SetSize(v2(size.X - stroke, size.Y - stroke))?;
+        material.set_size(size, stroke)?;
         let root = gfx.compositor.CreateContainerVisual()?;
         root.SetSize(size)?;
         root.Children()?.InsertAtTop(&material.glass)?;
@@ -314,9 +377,25 @@ struct GlassSurface {
     outline: CompositionRoundedRectangleGeometry,
     rim: ShapeVisual,
     rim_geometry: CompositionRoundedRectangleGeometry,
+    bevel: Option<(CompositionRoundedRectangleGeometry, f32)>,
 }
 
 impl GlassSurface {
+    fn set_size(&self, size: Vector2, stroke: f32) -> Result<()> {
+        self.glass.SetSize(size)?;
+        self.outline.SetSize(size)?;
+        self.rim.SetSize(size)?;
+        self.rim_geometry
+            .SetSize(v2((size.X - stroke).max(0.0), (size.Y - stroke).max(0.0)))?;
+        if let Some((bevel_geometry, inset)) = &self.bevel {
+            bevel_geometry.SetSize(v2(
+                (size.X - inset * 2.0).max(0.0),
+                (size.Y - inset * 2.0).max(0.0),
+            ))?;
+        }
+        Ok(())
+    }
+
     fn build(gfx: &Gfx, theme: Theme, radius: f32, stroke: f32, edge: DockEdge) -> Result<Self> {
         let c = &gfx.compositor;
         let glass = c.CreateContainerVisual()?;
@@ -335,7 +414,7 @@ impl GlassSurface {
                 0.0,
                 rgba(255, 255, 255, theme.sheen),
             )?)?;
-            let falloff = if theme.lens { 0.22 } else { 0.55 };
+            let falloff = if theme.lens { 0.12 } else { 0.55 };
             stops.Append(
                 &c.CreateColorGradientStopWithOffsetAndColor(falloff, rgba(255, 255, 255, 0))?,
             )?;
@@ -365,12 +444,38 @@ impl GlassSurface {
         rim_shape.SetStrokeBrush(&rim_brush)?;
         rim_shape.SetStrokeThickness(stroke)?;
         let rim = c.CreateShapeVisual()?;
-        rim.Shapes()?.Append(&rim_shape)?;
+        let shapes = rim.Shapes()?;
+        let bevel = if theme.lens {
+            let bevel_stroke = (stroke * 1.75).max(1.5);
+            let bevel_inset = stroke + bevel_stroke / 2.0;
+            let bevel_radius = (radius - bevel_inset).max(0.0);
+            let bevel_brush = c.CreateLinearGradientBrush()?;
+            let (start, end) = reflection_axis(edge);
+            bevel_brush.SetStartPoint(start)?;
+            bevel_brush.SetEndPoint(end)?;
+            bevel_brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
+            let bevel_stops = bevel_brush.ColorStops()?;
+            for &(at, color) in lens_bevel_stops(theme.light) {
+                bevel_stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
+            }
+            let bevel_geometry = c.CreateRoundedRectangleGeometry()?;
+            bevel_geometry.SetOffset(v2(bevel_inset, bevel_inset))?;
+            bevel_geometry.SetCornerRadius(v2(bevel_radius, bevel_radius))?;
+            let bevel_shape = c.CreateSpriteShapeWithGeometry(&bevel_geometry)?;
+            bevel_shape.SetStrokeBrush(&bevel_brush)?;
+            bevel_shape.SetStrokeThickness(bevel_stroke)?;
+            shapes.Append(&bevel_shape)?;
+            Some((bevel_geometry, bevel_inset))
+        } else {
+            None
+        };
+        shapes.Append(&rim_shape)?;
         Ok(Self {
             glass,
             outline,
             rim,
             rim_geometry,
+            bevel,
         })
     }
 }
@@ -1208,6 +1313,7 @@ pub struct Scene {
     frames: [Visual; 3],
     outline: CompositionRoundedRectangleGeometry,
     rim_geometry: CompositionRoundedRectangleGeometry,
+    bevel: Option<(CompositionRoundedRectangleGeometry, f32)>,
     content: ContainerVisual,
     /// Frame drawn around the icon a dragged app would join.
     merge: ShapeVisual,
@@ -1285,6 +1391,7 @@ impl Scene {
             outline,
             rim,
             rim_geometry,
+            bevel,
         } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge)?;
         layers.InsertAtTop(&glass)?;
         layers.InsertAtTop(&rim)?;
@@ -1371,6 +1478,7 @@ impl Scene {
             frames: [shadow_host.cast()?, glass.cast()?, rim.cast()?],
             outline,
             rim_geometry,
+            bevel,
             content,
             merge,
             merge_geometry,
@@ -1448,6 +1556,51 @@ impl Scene {
             }
         }
         Ok(())
+    }
+
+    /// How much of an icon `side` pixels wide slot `index`'s notification
+    /// badge covers at its top-right corner (an overlay, a count or the
+    /// attention dot), as fractions of the icon: from its right edge, and
+    /// from its top. A minimized window's thumbnail leaves that corner free:
+    /// DWM draws it above everything the dock draws (issue #219).
+    pub fn top_badge(&self, index: usize, side: f32) -> Option<(f32, f32)> {
+        if side <= 0.0 {
+            return None;
+        }
+        let icon = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: side,
+            height: side,
+        };
+        let count = self.counts.get(index)?.as_ref().map(|(_, _, aspect)| {
+            let corner = overlay_rect(icon);
+            let wide = corner.height * aspect;
+            Rect {
+                x: corner.x + corner.width - wide,
+                width: wide,
+                ..corner
+            }
+        });
+        let badges = [
+            self.overlays
+                .get(index)
+                .and_then(Option::as_ref)
+                .map(|_| overlay_rect(icon)),
+            count,
+            self.attention
+                .get(index)
+                .and_then(Option::as_ref)
+                .filter(|badge| badge.visible)
+                .map(|_| attention_rect(icon, self.scale)),
+        ];
+        badges.into_iter().flatten().fold(None, |covered, badge| {
+            let (width, height) = covered.unwrap_or((0.0, 0.0));
+            Some((
+                ((side - badge.x) / side).clamp(width, 1.0),
+                ((badge.y + badge.height) / side).clamp(height, 1.0),
+            ))
+        })
     }
 
     /// Each slot's progress bar, if any. A bar keeps its visual while it
@@ -1532,6 +1685,12 @@ impl Scene {
         self.outline.SetSize(size)?;
         self.rim_geometry
             .SetSize(v2(size.X - self.stroke, size.Y - self.stroke))?;
+        if let Some((bevel_geometry, inset)) = &self.bevel {
+            bevel_geometry.SetSize(v2(
+                (size.X - inset * 2.0).max(0.0),
+                (size.Y - inset * 2.0).max(0.0),
+            ))?;
+        }
 
         for (index, rect) in state.rects.iter().enumerate() {
             let Rect {

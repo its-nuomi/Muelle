@@ -90,11 +90,17 @@ impl IconCache {
         let path = self.entry_path(&format!("{source}|{variant}{theme}"), size);
         // The recycle bin's two icons come from where Windows names them, not
         // from the shell item, which shows whichever state Explorer has drawn
-        // last (issue #15).
-        let bin_icon = (source == recycle_bin::PARSING_NAME)
+        // last (issue #15). Desktop apps may also carry a custom shortcut icon
+        // (such as Firefox's built-in "Browser icon" switcher, issue #253).
+        let override_icon = (source == recycle_bin::PARSING_NAME)
             .then(|| recycle_bin::icon_location(variant == recycle_bin::FULL))
-            .flatten();
-        let stamp = bin_icon.as_ref().map_or_else(
+            .flatten()
+            .or_else(|| {
+                crate::tracker::is_program(source)
+                    .then(|| crate::pins::program_custom_icon(source))
+                    .flatten()
+            });
+        let stamp = override_icon.as_ref().map_or_else(
             || stamp_of(source),
             |(file, index)| location_stamp(file, *index),
         );
@@ -102,8 +108,10 @@ impl IconCache {
             return Ok(cached);
         }
 
-        let icon = match &bin_icon {
-            Some((file, index)) => load_icon_at(file, *index, size)?,
+        let icon = match &override_icon {
+            Some((file, index)) => {
+                load_icon_at(file, *index, size).or_else(|_| load_icon(source, size))?
+            }
             None => load_icon(source, size)?,
         };
         let visual = AppVisual {
@@ -228,8 +236,9 @@ fn stamp_of(id: &str) -> u64 {
 /// chosen or the file is updated. It never equals a day number, so entries
 /// cached the old way (issue #15) are read again.
 fn location_stamp(file: &str, index: i32) -> u64 {
+    let len = fs::metadata(Path::new(file)).ok().map(|meta| meta.len());
     let mut hasher = DefaultHasher::new();
-    (file.to_lowercase(), index, stamp_of(file)).hash(&mut hasher);
+    (file.to_lowercase(), index, stamp_of(file), len).hash(&mut hasher);
     hasher.finish() | (1 << 63)
 }
 

@@ -342,53 +342,6 @@ pub fn compose(
     paint(side, Tile::new(size, tile), plate, Some(&art), true, glass)
 }
 
-/// Launchpad's own icon on the tile of `style`, `side` pixels square: nine
-/// colored squares, which each style treats as it treats any app's art.
-pub fn launchpad(side: u32, style: Style) -> Option<IconImage> {
-    const COLOURS: [[u8; 3]; 9] = [
-        [0x4c, 0xd9, 0x64],
-        [0xff, 0xcc, 0x00],
-        [0xff, 0x95, 0x00],
-        [0x00, 0x78, 0xd4],
-        [0x8e, 0x8e, 0x93],
-        [0xff, 0x3b, 0x30],
-        [0x34, 0xc8, 0xf0],
-        [0xaf, 0x52, 0xde],
-        [0xff, 0x2d, 0x78],
-    ];
-    // Drawn larger than shown, so that scaling it to the tile keeps it sharp.
-    let size = side * 2;
-    let pane = size as f32 * 0.27;
-    let gap = size as f32 * 0.095;
-    let origin = (size as f32 - 3.0 * pane - 2.0 * gap) / 2.0;
-    let mut bgra = vec![0u8; (size * size * 4) as usize];
-    for (index, [r, g, b]) in COLOURS.into_iter().enumerate() {
-        let square = Tile::new(pane, pane);
-        let left = origin + (index % 3) as f32 * (pane + gap);
-        let top = origin + (index / 3) as f32 * (pane + gap);
-        for y in top as u32..((top + pane).ceil() as u32).min(size) {
-            for x in left as u32..((left + pane).ceil() as u32).min(size) {
-                let distance = square.distance(x as f32 + 0.5 - left, y as f32 + 0.5 - top);
-                let cover = (0.5 - distance).clamp(0.0, 1.0);
-                let part = |v: u8| to_byte(f32::from(v) / 255.0 * cover);
-                bgra[((y * size + x) * 4) as usize..][..4].copy_from_slice(&[
-                    part(b),
-                    part(g),
-                    part(r),
-                    to_byte(cover),
-                ]);
-            }
-        }
-    }
-    let art = IconImage {
-        width: size,
-        height: size,
-        bgra,
-    };
-    let glyph = Glyph::measure(&art)?;
-    Some(compose(&art, &glyph, side, None, style))
-}
-
 /// A small tile of `color` for a menu row, premultiplied.
 pub fn swatch(color: [u8; 3], side: u32) -> IconImage {
     let size = side as f32;
@@ -1204,18 +1157,5 @@ mod tests {
         let tile = compose(&art, &glyph, 64, None, Style::Light);
         assert!(pixel(&tile, 32, 32)[2] < 100, "a dark tile");
         assert!(pixel(&tile, 46, 32)[2] > 200, "the white art on it");
-    }
-
-    #[test]
-    fn launchpads_icon_follows_the_style() {
-        let draw = |style| launchpad(64, style);
-        let (Some(light), Some(dark)) = (draw(Style::Light), draw(Style::Dark)) else {
-            panic!("no picture");
-        };
-        // Between the tile's edge and the first square.
-        assert!(pixel(&light, 7, 32)[2] > 200, "a light tile");
-        assert!(pixel(&dark, 7, 32)[2] < 100, "a dark tile");
-        let [b, g, r, _] = pixel(&dark, 32, 32);
-        assert!(r > 100 && g > 100 && b > 100, "its middle square");
     }
 }

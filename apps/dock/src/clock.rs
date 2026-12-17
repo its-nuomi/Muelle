@@ -2,15 +2,12 @@
 //! in the same retained window (`weather::Card`). The app redraws it once a
 //! minute, on the minute (`app/clock.rs`).
 use crate::{
-    gfx::{Gfx, Ink},
-    weather::{Face as Paint, Key, label},
+    gfx::Gfx,
+    weather::{Face as Paint, Key, glass_tile, label},
 };
 use anyhow::Result;
 use muelle_shell::system;
-use windows::{
-    UI::{Color, Composition::ContainerVisual},
-    core::w,
-};
+use windows::{UI::Composition::ContainerVisual, core::w};
 use windows_numerics::Vector2;
 
 /// The clock as it reads now.
@@ -44,33 +41,7 @@ impl Face {
 impl Paint for Face {
     fn paint(&self, gfx: &Gfx, key: Key, root: &ContainerVisual, size: Vector2) -> Result<()> {
         let (width, height) = (size.X, size.Y);
-        // A quiet tile on the Dock's own glass: darker on a dark Dock,
-        // lighter on a light one, with the text in the Dock's ink.
-        let (tint, ink) = if key.look.light {
-            (
-                Color {
-                    A: 120,
-                    R: 255,
-                    G: 255,
-                    B: 255,
-                },
-                Ink::Dark,
-            )
-        } else {
-            (
-                Color {
-                    A: 72,
-                    R: 0,
-                    G: 0,
-                    B: 0,
-                },
-                Ink::Light,
-            )
-        };
-        let tile = gfx.compositor.CreateSpriteVisual()?;
-        tile.SetSize(size)?;
-        tile.SetBrush(&gfx.compositor.CreateColorBrushWithColor(tint)?)?;
-        root.Children()?.InsertAtTop(&tile)?;
+        let ink = glass_tile(gfx, key, root, size)?;
 
         let compact = key.placement.compact;
         let u = if compact { width } else { height } / 48.0;
@@ -188,6 +159,7 @@ mod tests {
                     revision: 0,
                     language: muelle_config::Language::Es,
                     temperature_unit: Default::default(),
+                    style: Default::default(),
                 };
                 let face = Face::now(compact);
                 assert!(!face.time.is_empty() && !face.date.is_empty());

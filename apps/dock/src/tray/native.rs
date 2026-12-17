@@ -41,6 +41,7 @@ pub(super) struct Client {
     event_root: Option<IUIAutomationElement>,
     handler: IUIAutomationStructureChangedEventHandler,
 }
+#[derive(Clone)]
 pub(super) struct Button {
     pub element: IUIAutomationElement,
     pub rect: RECT,

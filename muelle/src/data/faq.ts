@@ -8,7 +8,7 @@ export const homeFaqs: FaqItem[] = [
   {
     question: "What is Muelle?",
     answer:
-      "Muelle is a free, MIT open-source macOS dock for Windows 11 and Windows 10 written in native Rust and Win32. It replaces the Windows taskbar with a translucent glass dock featuring hover magnification, Genie minimize animations, an optional top menu bar, Dynamic Island media controls, Spotlight-style search (Alt+Space), and AI quota indicators.",
+      "Muelle is a free, MIT open-source macOS dock for Windows 11 and Windows 10 written in native Rust and Win32. It replaces the Windows taskbar with a translucent glass dock featuring hover magnification, Genie minimize animations, an optional top menu bar, Dynamic Island media controls, Spotlight-style search (Win+S, replacing Windows Search while Spotlight is active), and AI quota indicators.",
     link: { label: "Explore all features", href: "/features" },
   },
   {
@@ -35,7 +35,7 @@ export const homeFaqs: FaqItem[] = [
   {
     question: "What macOS features are included besides the Dock?",
     answer:
-      "Beyond the glass Dock and Genie minimize effect, Muelle includes an optional macOS-style top menu bar, a Dynamic Island with music playback controls and a real-time audio visualizer, Spotlight-style search via Alt+Space, pinned folder stacks, Liquid Glass themes, weather and clock widgets, and AI usage tracking for Claude Code, Codex, Gemini CLI, OpenCode Go, and Antigravity.",
+      "Beyond the glass Dock and Genie minimize effect, Muelle includes an optional macOS-style top menu bar, a Dynamic Island with music playback controls and a real-time audio visualizer, Spotlight-style search via Win+S (replacing Windows Search while Spotlight is active), pinned folder stacks, Liquid Glass themes, weather and clock widgets, and AI usage tracking for Claude Code, Codex, Gemini CLI, OpenCode Go, and Antigravity.",
     link: { label: "See the complete feature list", href: "/features" },
   },
   {

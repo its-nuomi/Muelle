@@ -97,6 +97,7 @@ fn opaque([red, green, blue]: [u8; 3]) -> Color {
 pub(super) fn tint_panel(
     gfx: &Gfx,
     look: &Look,
+    light: bool,
     content: &VisualCollection,
     size: Vector2,
     radius: f32,
@@ -105,7 +106,7 @@ pub(super) fn tint_panel(
     let c = &gfx.compositor;
     let line = look.scale.round().max(1.0);
     let edge = tint.map(|channel| {
-        if look.light {
+        if light {
             channel.saturating_sub(28)
         } else {
             channel.saturating_add(28)
@@ -162,7 +163,7 @@ pub(super) fn merged_surface(
     if let Some(tint) = tint {
         // A hairline edge: a paler silhouette with the fill just inside it.
         let edge = tint.map(|channel| {
-            if look.light {
+            if theme.light {
                 channel.saturating_sub(28)
             } else {
                 channel.saturating_add(28)

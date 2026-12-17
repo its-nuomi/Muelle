@@ -89,18 +89,6 @@ pub fn network() -> Network {
     }
 }
 
-/// The name of the network the computer reaches the internet through: the
-/// Wi-Fi network's name, or the one Windows gives a wired network
-/// ("Network 2"), as its network list shows them.
-#[must_use]
-pub fn network_name() -> Option<String> {
-    NetworkInformation::GetInternetConnectionProfile()
-        .and_then(|profile| profile.ProfileName())
-        .ok()
-        .map(|name| name.to_string())
-        .filter(|name| !name.trim().is_empty())
-}
-
 /// Posts `message` to `window` whenever the network changes.
 pub struct NetworkWatch {
     token: i64,

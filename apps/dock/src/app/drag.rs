@@ -32,6 +32,13 @@ pub(super) fn group_drop_contains(rect: &Rect, x: f32, y: f32) -> bool {
     x >= rect.x + side && x <= rect.x + rect.width - side && y >= rect.y && y < rect.y + rect.height
 }
 
+/// Dragging a single app or shortcut onto the dock pins it at the cursor
+/// rather than passing the executable as a document to another app, while
+/// keeping Trash and folder targets intact.
+fn should_pin_over_role(role: Role, has_incoming_pin: bool) -> bool {
+    has_incoming_pin && !matches!(role, Role::Trash | Role::Folder | Role::PinnedFolder)
+}
+
 impl App {
     /// Starts a drag once the cursor moves past the system drag threshold.
     /// Returns `true` while a drag is in progress.
@@ -213,6 +220,9 @@ impl App {
             return self.pin_action(&state);
         };
         match entry.role {
+            role if should_pin_over_role(role, self.incoming_pin.is_some()) => {
+                self.pin_action(&state)
+            }
             Role::App
                 if tracker::is_program(&id)
                     || muelle_shell::browser_profiles::is_profile(&id)
@@ -242,7 +252,6 @@ impl App {
             | Role::PinnedFolder
             | Role::Group
             | Role::Start
-            | Role::Launchpad
             | Role::Window
             | Role::Shortcuts
             | Role::Separator => DropAction::Nothing,
@@ -322,6 +331,7 @@ impl App {
 
     pub(super) fn on_drag_leave(&mut self) -> Result<()> {
         self.incoming.clear();
+        self.incoming_pin = None;
         self.incoming_folder = None;
         self.end_drag_over();
         self.on_mouse_leave()
@@ -344,6 +354,9 @@ impl App {
     /// The entry under a drag that can spring open: an app with windows,
     /// a minimized window's thumbnail, or a group of pinned apps.
     pub(super) fn spring_target(&self) -> Option<String> {
+        if self.incoming_pin.is_some() {
+            return None;
+        }
         if let Some(view) = &self.group_view
             && let Ok(Some((id, _))) = view.item_at_cursor()
             && !self.windows_of(&id).is_empty()
@@ -454,6 +467,7 @@ impl App {
         let action = self.drop_action();
         let effect = action.effect();
         let files = std::mem::take(&mut self.incoming);
+        self.incoming_pin = None;
         self.incoming_folder = None;
         self.end_drag_over();
         self.pending_drop = match action {
@@ -686,5 +700,32 @@ mod spring_loaded_tests {
         let foreground = 101;
         let should_cycle = windows.len() > 1 && windows.contains(&foreground);
         assert!(!should_cycle);
+    }
+}
+
+#[cfg(test)]
+mod pin_drop_tests {
+    use super::{Role, should_pin_over_role};
+
+    #[test]
+    fn dragging_a_program_pins_across_dock_icons_but_preserves_trash_and_folders() {
+        for (name, role) in [
+            ("App", Role::App),
+            ("Group", Role::Group),
+            ("Start", Role::Start),
+            ("Window", Role::Window),
+            ("Shortcuts", Role::Shortcuts),
+            ("Separator", Role::Separator),
+        ] {
+            assert!(should_pin_over_role(role, true), "pin over {name}");
+            assert!(!should_pin_over_role(role, false), "non-pin over {name}");
+        }
+        for (name, role) in [
+            ("Trash", Role::Trash),
+            ("Folder", Role::Folder),
+            ("PinnedFolder", Role::PinnedFolder),
+        ] {
+            assert!(!should_pin_over_role(role, true), "keep {name} target");
+        }
     }
 }

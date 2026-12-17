@@ -421,12 +421,13 @@ impl MenuBar {
             return Ok(());
         }
         self.panel_span = panel_span(self.usage_span, width, px(ISLAND_EXPANDED_WIDTH));
-        let geometry = IslandGeometry::new(self.panel_span, bar_height + px(PANEL_GAP), look);
+        let geometry =
+            IslandGeometry::for_island_popup(self.panel_span, bar_height + px(PANEL_GAP), look);
         let panel_height = px(look.panel_height());
         let group = gfx.compositor.CreateContainerVisual()?;
         let content = popup_surface(
             gfx,
-            look.popup_theme(),
+            look.island_popup_theme(),
             &group.Children()?,
             geometry,
             panel_height,

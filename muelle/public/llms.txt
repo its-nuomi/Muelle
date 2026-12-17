@@ -1,6 +1,6 @@
 # Muelle
 
-> Muelle is a free, MIT-licensed macOS dock for Windows 11 and Windows 10 written in native Rust and Win32. It replaces the Windows taskbar with a translucent glass dock featuring hover magnification, Genie minimize animations, live minimized window previews, folder stacks, an optional macOS-style top menu bar with a Dynamic Island media player and AI usage tracker, and Spotlight-style search (`Alt+Space`). A lightweight guardian process restores the Windows taskbar automatically if the dock quits or stops.
+> Muelle is a free, MIT-licensed macOS dock for Windows 11 and Windows 10 written in native Rust and Win32. It replaces the Windows taskbar with a translucent glass dock featuring hover magnification, Genie minimize animations, live minimized window previews, folder stacks, an optional macOS-style top menu bar with a Dynamic Island media player and AI usage tracker, and Spotlight-style search (`Win+S`). A lightweight guardian process restores the Windows taskbar automatically if the dock quits or stops.
 
 Muelle is not an Electron app: the dock renders natively through Direct2D and Windows DirectComposition. Measured at idle: about 3.1 MB of memory and 0% CPU, with no periodic background timers while idle. The separate Settings app (Tauri 2 + WebView2) only runs when open.
 
@@ -33,7 +33,7 @@ For the complete single-file technical reference, comparison table, and FAQ, rea
 - Price & license: 100% free and open source under the MIT license (no paid tier, no ads, no Steam purchase required).
 - Platform: 64-bit Windows 10 (version 1903 or later) and Windows 11, including multi-monitor setups and automatic fullscreen hiding for games and videos.
 - Resource usage: ~3.1 MB idle RAM and 0% idle CPU; native Rust + DirectComposition renderer; ~2.4 MB per-user installer requiring 0 admin rights.
-- Built-in extras: optional top menu bar, Dynamic Island media player with audio visualizer, Spotlight-style launcher (`Alt+Space`), AI coding plan usage (Claude Code / Claude Desktop, Codex, OpenCode Go, Gemini CLI, Antigravity, Z.ai), folder stacks, weather & clock widgets, Liquid Glass and adaptive themes, and interactive dock mascots.
+- Built-in extras: optional top menu bar, Dynamic Island media player with audio visualizer, Spotlight-style launcher (`Win+S`), AI coding plan usage (Claude Code / Claude Desktop, Codex, OpenCode Go, Gemini CLI, Antigravity, Z.ai), folder stacks, weather & clock widgets, Liquid Glass and adaptive themes, and interactive dock mascots.
 - Safety & reversibility: hides the Windows taskbar without modifying system files or registry shell keys; quitting or uninstalling restores Windows immediately.
 - Privacy: zero telemetry, zero analytics, no user accounts. Optional features (GitHub update check, weather via Open-Meteo, AI quota queries) can be toggled off in Settings.
 - Independent project by Cristian Olivera Chávez at Crafter Station, not affiliated with Apple, Microsoft, or listed AI providers.

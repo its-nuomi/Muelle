@@ -32,7 +32,7 @@ test("every language offered in Settings is understood by the shared config and 
   // fallback), so the choice would silently not stick.
   const { LANGUAGE_OPTIONS } = module.exports;
   const root = fileURLToPath(new URL("../../../", import.meta.url));
-  const config = readFileSync(`${root}crates/muelle-config/src/lib.rs`, "utf8");
+  const config = readFileSync(`${root}crates/muelle-config/src/config.rs`, "utf8");
   const variants = config.match(/pub enum Language \{([\s\S]*?)\n\}/)?.[1] ?? "";
   for (const { value } of LANGUAGE_OPTIONS) {
     if (value === "auto") continue;

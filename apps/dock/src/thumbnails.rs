@@ -75,41 +75,19 @@ impl Thumbnails {
 
     /// Fits the window's thumbnail, keeping its aspect ratio, inside `slot`
     /// (client coordinates of the destination window). DWM draws thumbnails
-    /// above all of the window's own content, so the fraction `corner` of the
-    /// slot's bottom-right corner is left free for the app badge. `opacity` 0 hides it.
-    pub fn place(&mut self, hwnd: isize, slot: (f32, f32, f32, f32), corner: f32, opacity: u8) {
+    /// above all of the window's own content, so the corners in `corners`
+    /// are left free for the badges. `opacity` 0 hides it.
+    pub fn place(
+        &mut self,
+        hwnd: isize,
+        slot: (f32, f32, f32, f32),
+        corners: Corners,
+        opacity: u8,
+    ) {
         let Some(thumbnail) = self.live.get_mut(&hwnd) else {
             return;
         };
-        let (x, y, width, height) = slot;
-        let fit = |width, height| thumbnail.fit(width, height);
-        let (inner_width, inner_height) =
-            (width * (1.0 - 2.0 * INSET), height * (1.0 - 2.0 * INSET));
-        // Either the band above the badge or the band to its left, whichever
-        // gives the larger thumbnail.
-        let above = fit(inner_width, height * (1.0 - corner - INSET));
-        let beside = fit(width * (1.0 - corner - INSET), inner_height);
-        let use_beside = corner > 0.0 && beside.0 * beside.1 > above.0 * above.1;
-        let (fit_width, fit_height) = if corner <= 0.0 {
-            fit(inner_width, inner_height)
-        } else if use_beside {
-            beside
-        } else {
-            above
-        };
-        // Centered horizontally unless it sits beside the badge.
-        let left = if use_beside {
-            x + width * INSET
-        } else {
-            x + width * INSET + (inner_width - fit_width) / 2.0
-        };
-        let top = y + height * INSET;
-        let destination = RECT {
-            left: left.round() as i32,
-            top: top.round() as i32,
-            right: (left + fit_width).round() as i32,
-            bottom: (top + fit_height).round() as i32,
-        };
+        let destination = destination(thumbnail.source, slot, corners);
         thumbnail.update(destination, opacity);
     }
 
@@ -139,19 +117,80 @@ impl Thumbnails {
     }
 }
 
+/// The corners of a slot its thumbnail leaves free, as fractions of the
+/// slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Corners {
+    /// The app's icon, a square at the bottom-right corner.
+    pub app: f32,
+    /// A notification badge at the top-right corner: how far it reaches in
+    /// from the right edge, and down from the top.
+    pub notice: Option<(f32, f32)>,
+}
+
+/// Where the thumbnail of a window whose size is `source` goes in `slot`:
+/// either the band between the badges, across the slot, or the band to
+/// their left, whichever gives the larger thumbnail.
+fn destination(source: SIZE, slot: (f32, f32, f32, f32), corners: Corners) -> RECT {
+    let (x, y, width, height) = slot;
+    let fit = |width: f32, height: f32| fit(source, width.max(1.0), height.max(1.0));
+    let inner_width = width * (1.0 - 2.0 * INSET);
+    let inner_height = height * (1.0 - 2.0 * INSET);
+    let (notice_width, notice_height) = corners.notice.unwrap_or_default();
+    let band_top = notice_height.max(INSET);
+    let band_bottom = if corners.app > 0.0 {
+        corners.app
+    } else {
+        INSET
+    };
+    let between = fit(inner_width, height * (1.0 - band_top - band_bottom));
+    let beside = fit(
+        width * (1.0 - corners.app.max(notice_width) - INSET),
+        inner_height,
+    );
+    let free = corners.app <= 0.0 && corners.notice.is_none();
+    let use_beside = !free && beside.0 * beside.1 > between.0 * between.1;
+    let (fit_width, fit_height) = if free {
+        fit(inner_width, inner_height)
+    } else if use_beside {
+        beside
+    } else {
+        between
+    };
+    // Centered horizontally unless it sits beside the badges.
+    let (left, top) = if use_beside {
+        (x + width * INSET, y + height * INSET)
+    } else {
+        (
+            x + width * INSET + (inner_width - fit_width) / 2.0,
+            y + height * band_top,
+        )
+    };
+    RECT {
+        left: left.round() as i32,
+        top: top.round() as i32,
+        right: (left + fit_width).round() as i32,
+        bottom: (top + fit_height).round() as i32,
+    }
+}
+
+/// The largest size with `source`'s proportions inside `width` by `height`.
+fn fit(source: SIZE, width: f32, height: f32) -> (f32, f32) {
+    let ratio = if source.cx > 0 && source.cy > 0 {
+        source.cx as f32 / source.cy as f32
+    } else {
+        1.0
+    };
+    if ratio >= width / height {
+        (width, width / ratio)
+    } else {
+        (height * ratio, height)
+    }
+}
+
 impl Thumbnail {
     fn fit(&self, width: f32, height: f32) -> (f32, f32) {
-        let source = self.source;
-        let ratio = if source.cx > 0 && source.cy > 0 {
-            source.cx as f32 / source.cy as f32
-        } else {
-            1.0
-        };
-        if ratio >= width / height {
-            (width, width / ratio)
-        } else {
-            (height * ratio, height)
-        }
+        fit(self.source, width, height)
     }
 
     fn update(&mut self, destination: RECT, opacity: u8) -> bool {
@@ -176,5 +215,51 @@ impl Thumbnail {
         }
         self.placed = Some((destination, opacity));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDE: SIZE = SIZE { cx: 1600, cy: 900 };
+    const SLOT: (f32, f32, f32, f32) = (0.0, 0.0, 100.0, 100.0);
+
+    fn overlaps(rect: RECT, left: f32, top: f32, right: f32, bottom: f32) -> bool {
+        (rect.left as f32) < right
+            && (rect.right as f32) > left
+            && (rect.top as f32) < bottom
+            && (rect.bottom as f32) > top
+    }
+
+    #[test]
+    fn a_thumbnail_without_badges_fills_its_slot() {
+        let rect = destination(WIDE, SLOT, Corners::default());
+        assert_eq!((rect.left, rect.right), (6, 94));
+    }
+
+    #[test]
+    fn the_notification_badge_stays_in_front_of_the_thumbnail() {
+        // A count as wide as two badges and the app's icon below it.
+        let corners = Corners {
+            app: 0.36,
+            notice: Some((0.6, 0.36)),
+        };
+        let rect = destination(WIDE, SLOT, corners);
+        assert!(!overlaps(rect, 40.0, 0.0, 100.0, 36.0), "{rect:?}");
+        assert!(!overlaps(rect, 64.0, 64.0, 100.0, 100.0), "{rect:?}");
+        assert!(rect.right > rect.left && rect.bottom > rect.top);
+    }
+
+    #[test]
+    fn a_tall_window_sits_beside_its_badges() {
+        let tall = SIZE { cx: 600, cy: 1000 };
+        let corners = Corners {
+            app: 0.36,
+            notice: Some((0.36, 0.36)),
+        };
+        let rect = destination(tall, SLOT, corners);
+        assert!(rect.right <= 64, "{rect:?}");
+        assert_eq!(rect.top, 6);
     }
 }

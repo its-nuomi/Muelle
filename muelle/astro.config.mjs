@@ -44,6 +44,7 @@ export default defineConfig({
   ],
   vite: {
     plugins: [tailwindcss()],
+    optimizeDeps: { exclude: ["img-auto-parallax", "onnxruntime-web"] },
     define: { "import.meta.env.PUBLIC_APP_VERSION": JSON.stringify(appVersion) },
     server: { fs: { allow: [".", "../apps/settings"] } },
   },

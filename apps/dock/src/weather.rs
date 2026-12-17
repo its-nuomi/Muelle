@@ -6,6 +6,7 @@ mod card;
 mod placement;
 #[path = "weather/text.rs"]
 pub mod text;
+pub(crate) use card::glass_tile;
 pub(crate) use card::label;
 pub use card::{Card, Face, Key, Model, event};
 pub use placement::{Placement, card_spans, cards_length, place_card, reserve_cards};

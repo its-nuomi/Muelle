@@ -1,0 +1,670 @@
+/* ------------------------------------------------------------ Site Dock */
+/* The site's header as a macOS Dock pinned to the top edge: icons grow down
+   into the page, the running dot sits on the screen-edge side, labels hang
+   below. Sizes come from `--icon`, which `site-dock.ts` reads at rest. */
+
+:root {
+  --site-dock-glass-blur: 12px;
+  --site-dock-glass-tint: rgb(255 255 255 / 0.36);
+  --site-dock-glass-rim:
+    inset 0 1px 0 rgb(255 255 255 / 0.75),
+    inset 0 0 0 1px rgb(255 255 255 / 0.28),
+    inset 0 -1px 0 rgb(255 255 255 / 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --site-dock-glass-tint: rgb(30 31 33 / 0.46);
+    --site-dock-glass-rim:
+      inset 0 1px 0 rgb(255 255 255 / 0.22),
+      inset 0 0 0 1px rgb(255 255 255 / 0.1);
+  }
+}
+
+.site-dock-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.site-dock-bar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  --dock-scale: 1.14;
+  --icon: 48px;
+  --caption: 16px;
+  --pad: 7px;
+  --gap: 6px;
+  height: calc(var(--icon) + var(--caption) + var(--pad) * 2 + 0.75rem * var(--dock-scale));
+  padding-top: calc(0.5rem * var(--dock-scale));
+  /* Only the Dock itself takes the pointer; the page stays usable beside it. */
+  pointer-events: none;
+}
+
+.site-dock {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: flex-start;
+  height: calc(var(--icon) + var(--caption) + var(--pad) * 2);
+  padding: var(--pad) calc(var(--pad) + 2px);
+  border-radius: calc(20px * var(--dock-scale));
+  pointer-events: auto;
+  transition:
+    transform 0.46s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.3s ease;
+}
+
+.site-dock-video {
+  position: absolute;
+  inset: calc(-32px * var(--dock-scale)) calc(-102px * var(--dock-scale)) calc(-120px * var(--dock-scale));
+  border-radius: calc(64px * var(--dock-scale));
+  z-index: -2;
+  overflow: hidden;
+  background: var(--site-dock-glass-tint);
+  filter: blur(1px);
+  pointer-events: none;
+  transition:
+    opacity 0.18s ease,
+    visibility 0.18s ease;
+}
+
+.site-dock-bar.has-scrolled .site-dock-video {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.site-dock-video video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.05);
+}
+
+/* Auto-hide: the Dock slides up under the screen edge, as macOS hides it. */
+.site-dock-bar.is-hidden .site-dock {
+  transform: translateY(calc(-100% - 1rem));
+  opacity: 0;
+  transition:
+    transform 0.4s cubic-bezier(0.6, 0, 0.8, 0.4),
+    opacity 0.25s ease 0.12s;
+}
+
+/* -- The glass plate: frost, lens, tint and rim, under the icons. */
+.site-dock-glass {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 0.14),
+    0 calc(12px * var(--dock-scale)) calc(32px * var(--dock-scale)) calc(-10px * var(--dock-scale)) rgb(0 0 0 / 0.38),
+    0 calc(2px * var(--dock-scale)) calc(6px * var(--dock-scale)) calc(-2px * var(--dock-scale)) rgb(0 0 0 / 0.16);
+}
+
+.site-dock-glass>span {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.site-dock-frost {
+  -webkit-backdrop-filter: blur(calc(var(--site-dock-glass-blur) * var(--dock-scale))) saturate(180%);
+  backdrop-filter: blur(calc(var(--site-dock-glass-blur) * var(--dock-scale))) saturate(180%);
+}
+
+/* Bends the frosted page at the rim (Chromium). Elsewhere the declaration is
+   dropped and the plain frost above remains. */
+.site-dock-lens {
+  backdrop-filter: url(#siteDockLens);
+}
+
+.site-dock-tint {
+  background: var(--site-dock-glass-tint);
+}
+
+.site-dock-rim {
+  box-shadow: var(--site-dock-glass-rim);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+
+  .site-dock-tint,
+  .dock {
+    background: color-mix(in srgb, var(--color-card) 92%, transparent);
+  }
+}
+
+/* -- Items */
+.site-dock-item {
+  position: relative;
+  display: block;
+  flex: none;
+  width: var(--icon);
+  height: var(--icon);
+  margin: 0 var(--gap);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The part that bounces; the item itself only changes size. */
+.site-dock-icon {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+.site-dock-icon>img {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.25));
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.site-dock-item:focus-visible .site-dock-icon {
+  border-radius: 26%;
+  outline: calc(2px * var(--dock-scale)) solid var(--color-primary);
+  outline-offset: calc(1px * var(--dock-scale));
+}
+
+.site-dock-item:active .site-dock-icon {
+  filter: brightness(0.78);
+}
+
+/* The open-app dot, on the screen-edge side of the icon. */
+.site-dock-dot {
+  position: absolute;
+  top: calc(1.5px * var(--dock-scale) - var(--pad));
+  left: 50%;
+  width: calc(4px * var(--dock-scale));
+  height: calc(4px * var(--dock-scale));
+  margin-left: calc(-2px * var(--dock-scale));
+  border-radius: 50%;
+  background: var(--color-fg);
+  opacity: 0;
+  scale: 0.4;
+  transition:
+    opacity 0.25s ease,
+    scale 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.site-dock-item[data-active] .site-dock-dot {
+  opacity: 0.72;
+  scale: 1;
+}
+
+.site-dock-divider {
+  flex: none;
+  width: calc(1px * var(--dock-scale));
+  height: calc(var(--icon) - 10px * var(--dock-scale));
+  margin: calc(5px * var(--dock-scale)) calc(var(--gap) + 4px * var(--dock-scale)) 0;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--color-fg) 22%, transparent);
+}
+
+/* Every icon keeps its name in view under it; it follows the icon as it grows. */
+.site-dock-label {
+  position: absolute;
+  top: calc(100% + 2px * var(--dock-scale));
+  left: 50%;
+  translate: -50% 0;
+  color: color-mix(in srgb, var(--color-fg) 68%, transparent);
+  font:
+    500 calc(10px * var(--dock-scale)) / calc(13px * var(--dock-scale)) var(--font-sans);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  /* Legible where a magnified icon carries it past the glass. */
+  text-shadow:
+    0 0 3px var(--color-bg),
+    0 0 8px var(--color-bg);
+  transition: color 0.2s ease;
+  pointer-events: none;
+}
+
+.site-dock-item:hover .site-dock-label,
+.site-dock-item:focus-visible .site-dock-label,
+.site-dock-item[data-active] .site-dock-label {
+  color: var(--color-fg);
+}
+
+.site-dock-item[data-active] .site-dock-label {
+  font-weight: 600;
+}
+
+/* A downloads badge, as macOS counts new files on the Downloads stack. */
+.site-dock-badge {
+  position: absolute;
+  top: calc(-3px * var(--dock-scale));
+  right: calc(-7px * var(--dock-scale));
+  z-index: 1;
+  min-width: calc(18px * var(--dock-scale));
+  height: calc(18px * var(--dock-scale));
+  padding: 0 calc(5px * var(--dock-scale));
+  border-radius: calc(9px * var(--dock-scale));
+  background: linear-gradient(#ff6159, #e0362c);
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 0.3),
+    0 0 0 1px rgb(255 255 255 / 0.5);
+  color: #fff;
+  font:
+    700 calc(10.5px * var(--dock-scale)) / calc(18px * var(--dock-scale)) var(--font-sans);
+  text-align: center;
+}
+
+/* -- App tiles, shared with Launchpad */
+.app-tile {
+  position: absolute;
+  inset: 8%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 23%;
+  color: #fff;
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.2),
+    0 4px 10px -3px rgb(0 0 0 / 0.28),
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.3);
+}
+
+@supports (corner-shape: squircle) {
+  .app-tile {
+    corner-shape: squircle;
+    border-radius: 32%;
+  }
+}
+
+/* The glass sheen across the top half of every icon. */
+.app-tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.34), rgb(255 255 255 / 0) 55%);
+}
+
+.app-glyph {
+  position: relative;
+  width: 56%;
+  height: 56%;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.2));
+}
+
+.tint-launchpad .app-glyph {
+  width: 72%;
+  height: 72%;
+}
+
+.tint-orange {
+  background: linear-gradient(160deg, #ffc46b, #f97c03);
+}
+
+.tint-pink {
+  background: linear-gradient(160deg, #ffa2c8, #c25cf0);
+}
+
+.tint-teal {
+  background: linear-gradient(160deg, #74ead9, #0e9f9e);
+}
+
+.tint-indigo {
+  background: linear-gradient(160deg, #aaa8ff, #5e5ce6);
+}
+
+.tint-green {
+  background: linear-gradient(160deg, #80e792, #2aa848);
+}
+
+.tint-night {
+  background: linear-gradient(160deg, #3d434b, #0d1117);
+}
+
+.tint-blue {
+  background: linear-gradient(160deg, #80cbff, #1d78f0);
+}
+
+.tint-launchpad {
+  background: linear-gradient(160deg, #3b4049, #14171b);
+}
+
+.tint-violet {
+  background: linear-gradient(160deg, #cdaaff, #7a4bff);
+}
+
+.tint-slate {
+  background: linear-gradient(160deg, #a5b6c9, #4f6078);
+}
+
+.tint-red {
+  background: linear-gradient(160deg, #ff9d8c, #e2434a);
+}
+
+/* System Settings' grey, with a dark gear. */
+.tint-graphite {
+  background: linear-gradient(160deg, #ededf0, #9d9da5);
+  color: #3a3a3e;
+}
+
+/* -- Launchpad: every page as an app, over the blurred site */
+html:has(.launchpad[open]) {
+  overflow: hidden;
+}
+
+.launchpad {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  pointer-events: auto;
+}
+
+.launchpad::backdrop {
+  background: rgb(12 14 16 / 0.42);
+  -webkit-backdrop-filter: blur(30px) saturate(160%) brightness(0.92);
+  backdrop-filter: blur(30px) saturate(160%) brightness(0.92);
+}
+
+.launchpad[open]::backdrop {
+  animation: launchpad-fade 0.32s ease both;
+}
+
+.launchpad-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100%;
+  padding: clamp(2.5rem, 9vh, 5.5rem) 1.5rem 3rem;
+}
+
+/* The page zooms out and the apps settle in, as Launchpad opens. */
+.launchpad[open] .launchpad-body {
+  animation: launchpad-zoom 0.42s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+.launchpad.is-closing .launchpad-body {
+  animation: launchpad-zoom-out 0.22s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.launchpad.is-closing::backdrop {
+  animation: launchpad-fade-out 0.22s ease-in both;
+}
+
+@keyframes launchpad-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes launchpad-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes launchpad-zoom {
+  from {
+    opacity: 0;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes launchpad-zoom-out {
+  to {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes launchpad-icon {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.86);
+  }
+}
+
+.launchpad-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: min(260px, 80vw);
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.16);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.3);
+  color: rgb(255 255 255 / 0.7);
+}
+
+.launchpad-search:focus-within {
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.3),
+    0 0 0 3px rgb(10 132 255 / 0.55);
+}
+
+.launchpad-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: #fff;
+  font: 500 13px/1 var(--font-sans);
+  outline: none;
+}
+
+.launchpad-kbd {
+  color: rgb(255 255 255 / 0.55);
+  font: 500 11px/1 var(--font-mono);
+}
+
+.launchpad-search input::placeholder {
+  color: rgb(255 255 255 / 0.62);
+}
+
+.launchpad-search input::-webkit-search-cancel-button {
+  filter: invert(1);
+}
+
+.launchpad-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 2rem 0.75rem;
+  width: min(920px, 100%);
+  margin: clamp(2rem, 7vh, 4rem) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.launchpad[open] .launchpad-grid>li {
+  animation: launchpad-icon 0.46s cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation-delay: calc(60ms + var(--i, 0) * 16ms);
+}
+
+.launchpad-app {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 4px;
+  border-radius: 18px;
+  color: #fff;
+  outline: none;
+  text-decoration: none;
+}
+
+.launchpad-icon {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.launchpad-icon>img {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 2px 4px rgb(0 0 0 / 0.3));
+}
+
+.launchpad-app:hover .launchpad-icon {
+  transform: scale(1.06);
+}
+
+.launchpad-app:active .launchpad-icon {
+  transform: scale(0.94);
+  filter: brightness(0.8);
+}
+
+.launchpad-app:focus-visible {
+  background: rgb(255 255 255 / 0.16);
+}
+
+.launchpad-name {
+  max-width: 112px;
+  font: 500 13px/1.25 var(--font-sans);
+  text-align: center;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.55);
+}
+
+.launchpad-empty {
+  margin-top: 4rem;
+  color: rgb(255 255 255 / 0.7);
+  font: 500 15px/1.4 var(--font-sans);
+}
+
+/* -- The Dock's context menu */
+.dock-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: calc(190px * var(--dock-scale));
+  padding: calc(5px * var(--dock-scale));
+  border-radius: calc(11px * var(--dock-scale));
+  background: color-mix(in srgb, var(--color-card) 80%, transparent);
+  -webkit-backdrop-filter: blur(calc(24px * var(--dock-scale))) saturate(180%);
+  backdrop-filter: blur(calc(24px * var(--dock-scale))) saturate(180%);
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--color-fg) 20%, transparent),
+    0 14px 34px -8px rgb(0 0 0 / 0.4),
+    inset 0 0.5px 0 rgb(255 255 255 / 0.45);
+  color: var(--color-fg);
+  font: 500 calc(13px * var(--dock-scale))/1.2 var(--font-sans);
+  transform-origin: 50% 0;
+  pointer-events: auto;
+  animation: dock-menu-in 0.16s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes dock-menu-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+
+.dock-menu [role="menuitem"] {
+  display: block;
+  width: 100%;
+  padding: calc(4px * var(--dock-scale)) calc(10px * var(--dock-scale));
+  border: 0;
+  border-radius: calc(6px * var(--dock-scale));
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+  outline: none;
+}
+
+/* macOS highlights the item under the pointer or the keyboard in system blue. */
+.dock-menu [role="menuitem"]:hover,
+.dock-menu [role="menuitem"]:focus {
+  background: #0a84ff;
+  color: #fff;
+}
+
+.dock-menu-separator {
+  display: block;
+  height: calc(1px * var(--dock-scale));
+  margin: calc(5px * var(--dock-scale)) calc(10px * var(--dock-scale));
+  background: color-mix(in srgb, var(--color-fg) 14%, transparent);
+}
+
+/* -- Smaller screens: smaller icons, and the extra apps live in Launchpad */
+@media (max-width: 1023px) {
+  .site-dock-bar {
+    --icon: 46px;
+  }
+}
+
+@media (max-width: 639px) {
+  .site-dock-bar {
+    --dock-scale: 1;
+    --icon: 34px;
+    --caption: 12px;
+    --pad: 5px;
+    --gap: 4px;
+  }
+
+  .site-dock {
+    border-radius: 17px;
+  }
+
+  .site-dock-label {
+    font-size: 9px;
+    line-height: 11px;
+  }
+
+  .site-dock-item[data-optional] {
+    display: none;
+  }
+
+  .launchpad-grid {
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+    gap: 1.5rem 0.5rem;
+  }
+
+  .launchpad-icon {
+    width: 60px;
+    height: 60px;
+  }
+
+  .launchpad-name {
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .site-dock,
+  .site-dock-bar.is-hidden .site-dock,
+  .site-dock-dot,
+  .launchpad-icon {
+    transition: none;
+  }
+
+  .launchpad[open] .launchpad-body,
+  .launchpad[open] .launchpad-grid>li,
+  .launchpad.is-closing .launchpad-body,
+  .launchpad.is-closing::backdrop,
+  .dock-menu {
+    animation: none;
+  }
+
+  .launchpad[open]::backdrop {
+    animation-duration: 0.01s;
+  }
+}

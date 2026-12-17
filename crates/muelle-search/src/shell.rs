@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
-use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -56,10 +56,38 @@ fn on_shell_thread(action: impl FnOnce() + Send + 'static) {
 /// Opens a file, folder, app or URL the same way Explorer would.
 /// Windows shows its own message if this fails.
 pub fn open(target: String) {
-    on_shell_thread(move || unsafe {
-        let file = HSTRING::from(target.as_str());
+    on_shell_thread(move || execute_open(&target));
+}
+
+/// Focuses an existing running window of the app `target` (matching macOS
+/// Spotlight/Launchpad behavior, issue #244). Returns `true` if a matching
+/// window on the current workspace was found and activated, or `false` if the
+/// caller should launch a new instance via [`open`].
+///
+/// Must run on the UI thread before hiding the search/launchpad window so that
+/// `SetForegroundWindow` executes while this process still holds foreground
+/// rights (avoiding the focus-bounce race after `ShowWindow(SW_HIDE)`).
+pub fn focus_existing_app(target: &str) -> bool {
+    let target_exe = exe_for_existing_window(target);
+    let windows = muelle_shell::tracker::WindowTracker::default().list();
+    let matching: Vec<isize> = windows
+        .iter()
+        .filter(|window| matches_app_target(&window.app_id, target, target_exe.as_deref()))
+        .map(|window| window.hwnd)
+        .collect();
+    if matching.is_empty() {
+        return false;
+    }
+    muelle_shell::launcher::activate(&matching);
+    true
+}
+
+fn execute_open(target: &str) {
+    // SAFETY: Caller initialized COM on this worker thread; strings outlive the call.
+    unsafe {
+        let file = HSTRING::from(target);
         // Programs expect to start in their own folder, not in ours.
-        let directory = std::path::Path::new(&target)
+        let directory = std::path::Path::new(target)
             .parent()
             .filter(|p| p.is_absolute() && p.is_dir())
             .map(|p| HSTRING::from(p.as_os_str()));
@@ -74,7 +102,52 @@ pub fn open(target: String) {
             ..Default::default()
         };
         let _ = ShellExecuteExW(&mut info);
-    });
+    }
+}
+
+/// Resolves the executable behind an AppsFolder entry for focusing an existing
+/// window. Returns `None` for shortcuts that carry explicit command-line
+/// arguments (e.g. profile-specific or `--app=` shortcuts) so they launch their
+/// own target instead of focusing an unrelated window of the same binary.
+fn exe_for_existing_window(target: &str) -> Option<String> {
+    // SAFETY: Shell item and property strings are owned and released here.
+    let (path, has_args) = unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(target), None).ok()?;
+        let path = take_string(item.GetString(&PKEY_Link_TargetParsingPath).ok()?);
+        let has_args = item
+            .GetString(&PKEY_Link_Arguments)
+            .ok()
+            .map(|raw| take_string(raw))
+            .is_some_and(|args| !args.trim().is_empty());
+        (path, has_args)
+    };
+    (!has_args && std::path::Path::new(&path).is_file()).then_some(path)
+}
+
+/// Whether a live window's tracked `app_id` belongs to the AppsFolder `target`
+/// (with optional resolved desktop executable `target_exe`).
+fn matches_app_target(window_app_id: &str, target: &str, target_exe: Option<&str>) -> bool {
+    if window_app_id.eq_ignore_ascii_case(target) {
+        return true;
+    }
+    if let Some(exe) = target_exe {
+        if window_app_id.eq_ignore_ascii_case(exe) {
+            return true;
+        }
+        if muelle_shell::browser_profiles::program(window_app_id)
+            .is_some_and(|program| program.eq_ignore_ascii_case(exe))
+        {
+            return true;
+        }
+    } else if target.eq_ignore_ascii_case("shell:AppsFolder\\Microsoft.Windows.Explorer") {
+        // Explorer's AppsFolder entry may omit PKEY_Link_TargetParsingPath on
+        // some builds; match tracked `explorer.exe` folder windows cleanly.
+        let lower = window_app_id.to_ascii_lowercase();
+        if lower.ends_with("\\explorer.exe") {
+            return true;
+        }
+    }
+    false
 }
 
 /// The file behind a shortcut or an app in the Start menu's list, when there
@@ -189,5 +262,75 @@ pub fn clipboard_text(owner: HWND) -> Option<String> {
             });
         let _ = CloseClipboard();
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_app_target;
+
+    #[test]
+    fn matches_packaged_apps_and_pwas_by_aumid_case_insensitively() {
+        let target = r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+        assert!(matches_app_target(
+            r"shell:AppsFolder\microsoft.windowscalculator_8wekyb3d8bbwe!app",
+            target,
+            None,
+        ));
+        assert!(!matches_app_target(
+            r"shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+            target,
+            None,
+        ));
+    }
+
+    #[test]
+    fn matches_desktop_executables_and_browser_profiles_without_hijacking_pwas() {
+        let target = r"shell:AppsFolder\Chrome";
+        let exe = Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe");
+
+        // Regular Win32 window
+        assert!(matches_app_target(
+            r"c:\program files\google\chrome\application\chrome.exe",
+            target,
+            exe,
+        ));
+        // Browser profile window tracked by muelle-shell (`muelle:browser-profile:<hex parts>`)
+        let hex = |s: &str| {
+            let mut out = String::with_capacity(s.len() * 2);
+            for byte in s.as_bytes() {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{byte:02x}");
+            }
+            out
+        };
+        let profile_id = format!(
+            "muelle:browser-profile:{}/{}/{}/",
+            hex(r"c:\program files\google\chrome\application\chrome.exe"),
+            hex("Chrome"),
+            hex("Default"),
+        );
+        assert!(matches_app_target(&profile_id, target, exe));
+        // Separate installed PWA must NOT match the main Chrome browser entry
+        assert!(!matches_app_target(
+            r"shell:AppsFolder\Chrome._crx_abcdefghijklmno",
+            target,
+            exe,
+        ));
+        // Unrelated app must NOT match
+        assert!(!matches_app_target(
+            r"c:\program files\microsoft vs code\code.exe",
+            target,
+            exe,
+        ));
+    }
+
+    #[test]
+    fn matches_file_explorer_even_without_resolved_target_path() {
+        assert!(matches_app_target(
+            r"c:\windows\explorer.exe",
+            r"shell:AppsFolder\Microsoft.Windows.Explorer",
+            None,
+        ));
     }
 }

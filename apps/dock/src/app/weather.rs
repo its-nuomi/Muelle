@@ -27,6 +27,7 @@ pub(super) const READY: u32 = WM_APP + 110;
 pub(super) const EVENT: u32 = WM_APP + 111;
 pub(super) const NETWORK: u32 = WM_APP + 112;
 pub(super) const POPUP_EVENT: u32 = WM_APP + 113;
+pub(super) const LOCATED: u32 = WM_APP + 114;
 pub(super) const TIMER: usize = super::WEATHER_TIMER;
 const SOURCE: u32 = 1;
 const SETTINGS: u32 = 2;
@@ -58,6 +59,14 @@ fn disable_weather(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 type Mailbox = Arc<Mutex<Option<(Ticket, std::result::Result<Forecast, muelle_weather::Error>)>>>;
+type LocationMailbox = Arc<
+    Mutex<
+        Option<(
+            u64,
+            std::result::Result<locate::LocatedFix, locate::LocateError>,
+        )>,
+    >,
+>;
 struct Pending {
     ticket: Ticket,
     deadline: Option<Instant>,
@@ -73,6 +82,10 @@ pub(super) struct State {
         Option<WeatherCity>,
     )>,
     mailbox: Mailbox,
+    location_mailbox: LocationMailbox,
+    location_generation: u64,
+    location_pending: bool,
+    location_attempted: bool,
     // Lazy circuit/cache survives toggles; only the single bounded
     // worker locks it. Rendering never waits on network or disk.
     router: Arc<Mutex<Option<muelle_weather::Router>>>,
@@ -185,6 +198,14 @@ impl App {
                     || city.as_ref() != self.config.display_weather_city()
             });
         if changed {
+            let mode_or_enabled_changed =
+                self.weather
+                    .configured
+                    .as_ref()
+                    .is_none_or(|(enabled, mode, _, _)| {
+                        *enabled != self.config.weather
+                            || *mode != self.config.weather_location_mode
+                    });
             let coordinates = self.config.weather_coordinates().and_then(|(lat, lon)| {
                 Coordinates::new(f64::from(lat) / 100.0, f64::from(lon) / 100.0).ok()
             });
@@ -200,6 +221,21 @@ impl App {
             self.weather.failed = false;
             self.weather.view_retry = None;
             self.weather.revision = self.weather.revision.wrapping_add(1);
+            if mode_or_enabled_changed || coordinates.is_some() {
+                self.weather.location_generation = self.weather.location_generation.wrapping_add(1);
+                self.weather.location_pending = false;
+                if mode_or_enabled_changed {
+                    self.weather.location_attempted = false;
+                }
+            }
+            if self.config.weather
+                && self.config.weather_location_mode == WeatherLocationMode::Auto
+                && coordinates.is_none()
+                && !self.weather.location_attempted
+                && !self.weather.location_pending
+            {
+                self.start_weather_location();
+            }
             let needs_network = self.config.weather && coordinates.is_some();
             if needs_network && self.weather.network.is_none() {
                 self.subscribe_weather_network();
@@ -240,6 +276,7 @@ impl App {
                 .wrapping_add(cache_kind),
             language: crate::strings::language(),
             temperature_unit: self.config.weather_temperature_unit,
+            style: self.config.weather_style,
         };
         if key.visible_bounds().is_none() {
             self.suspend_weather_view();
@@ -280,7 +317,11 @@ impl App {
                 None => (
                     ("—").into(),
                     if self.config.weather_coordinates().is_none() {
-                        text.location_needed
+                        if self.weather.location_pending {
+                            text.loading
+                        } else {
+                            text.location_needed
+                        }
                     } else if self.weather.failed
                         || (self.weather.network_known && !self.weather.online)
                     {
@@ -294,7 +335,11 @@ impl App {
             let subtitle = if let Some(city) = self.config.display_weather_city() {
                 city.label.as_str()
             } else if self.config.weather_coordinates().is_none() {
-                text.settings
+                if self.weather.location_pending {
+                    text.current_location
+                } else {
+                    text.settings
+                }
             } else if cached.as_ref().is_some_and(|c| c.stale) {
                 text.stale
             } else if saved {
@@ -501,6 +546,84 @@ impl App {
         self.sync_weather();
         Ok(())
     }
+    pub(super) fn start_weather_location(&mut self) {
+        if self.weather.location_pending {
+            return;
+        }
+        self.weather.location_generation = self.weather.location_generation.wrapping_add(1);
+        let generation = self.weather.location_generation;
+        self.weather.location_pending = true;
+        self.weather.location_attempted = true;
+        self.weather.revision = self.weather.revision.wrapping_add(1);
+        let mailbox = self.weather.location_mailbox.clone();
+        let language = crate::strings::language();
+        let target = self.input.0 as isize;
+        let spawned = thread::Builder::new()
+            .name("muelle-weather-locate".into())
+            .spawn(move || {
+                power::set_thread_efficiency(true);
+                let result = locate::detect_windows_location(language);
+                *mailbox
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some((generation, result));
+                // SAFETY: Posts a scalar notification to the Dock's live UI HWND.
+                unsafe {
+                    let _ =
+                        PostMessageW(Some(HWND(target as *mut _)), LOCATED, WPARAM(0), LPARAM(0));
+                }
+            });
+        if spawned.is_err() {
+            self.weather.location_pending = false;
+            muelle_shell::log::line("clima: no se pudo iniciar la detección de ubicación");
+        }
+    }
+
+    pub(super) fn weather_located(&mut self) -> Result<()> {
+        let result = self
+            .weather
+            .location_mailbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some((generation, outcome)) = result else {
+            return Ok(());
+        };
+        if generation != self.weather.location_generation {
+            return Ok(());
+        }
+        self.weather.location_pending = false;
+        self.weather.location_attempted = true;
+        match outcome {
+            Ok(fix) => {
+                if !self.config.weather
+                    || self.config.weather_location_mode != WeatherLocationMode::Auto
+                    || self.config.weather_coordinates().is_some()
+                {
+                    return Ok(());
+                }
+                self.config.weather_location = Some(fix.location);
+                self.config.weather_auto_city = fix.city.clone();
+                if let Err(error) = locate::save_auto_location(&muelle_config::default_path(), &fix)
+                {
+                    muelle_shell::log::line(&format!(
+                        "clima: no se pudo guardar la ubicación automática: {error:#}"
+                    ));
+                }
+                self.sync_weather();
+            }
+            Err(error) => {
+                muelle_shell::log::line(&format!(
+                    "clima: ubicación automática no disponible ({})",
+                    error.code()
+                ));
+                self.weather.revision = self.weather.revision.wrapping_add(1);
+                self.sync_weather();
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn weather_ready(&mut self) -> Result<()> {
         self.take_weather_result();
         self.sync_weather();
@@ -695,6 +818,9 @@ impl App {
             .is_some_and(|card| card.track_after_menu(pointer == card.hwnd()));
     }
 }
+
+#[path = "weather/locate.rs"]
+mod locate;
 
 #[path = "weather/popup.rs"]
 mod popup;

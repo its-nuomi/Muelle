@@ -26,7 +26,7 @@ use std::{
 use windows::Win32::{
     Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
     System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
-    UI::{Accessibility::IUIAutomationElement, WindowsAndMessaging::PostMessageW},
+    UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, PostMessageW},
 };
 
 pub fn registry_path() -> windows::core::PCWSTR {
@@ -91,6 +91,13 @@ impl Interaction {
 
     pub fn invoke(&self, id: u64, context: bool, window: HWND, point: POINT) {
         with_uia_fallback(self.live.invoke(id, context, window, point), || {
+            // Grant foreground permission synchronously while the click event is
+            // still the system's last input, before dispatching to the UIA worker
+            // thread (#206, #239).
+            // SAFETY: Process-wide foreground handoff with no pointer arguments.
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
             let _ = self.signal.sender.try_send(Command::Invoke(id, context));
         });
     }
@@ -184,7 +191,6 @@ impl Watch {
     pub fn refresh(&self) {
         self.interaction.signal.refresh();
     }
-
     #[cfg(test)]
     fn invoke(&self, id: u64, context: bool) {
         self.interaction
@@ -205,8 +211,7 @@ impl Drop for Watch {
 struct Binding {
     id: u64,
     key: proxy::Key,
-    element: IUIAutomationElement,
-    name: String,
+    button: native::Button,
     png: Vec<u8>,
     fallback: Option<Arc<IconImage>>,
 }
@@ -240,6 +245,15 @@ impl Worker {
         let mut invoke = None;
         let signal = self.interaction.signal.clone();
         while !self.stop.load(Ordering::Acquire) {
+            // Fast path: invoke the live bound button immediately without
+            // paying for a full registry + EnumWindows + UIA rescan while
+            // the user's click foreground right is still active (#239).
+            if let Some((id, context)) = invoke
+                && let Some(binding) = self.bindings.iter().find(|entry| entry.id == id)
+                && native::Client::invoke(&binding.button, context).is_ok()
+            {
+                invoke = None;
+            }
             let now = Instant::now();
             let refresh = signal.refresh_pending.load(Ordering::Acquire);
             if invoke.is_some()
@@ -317,7 +331,7 @@ impl Worker {
                 locations.iter().map(|(_, _, rect)| *rect),
                 |index| {
                     previous.is_some_and(|entry| {
-                        client.same_element(&entry.element, &buttons[index].element)
+                        client.same_element(&entry.button.element, &buttons[index].element)
                     })
                 },
             ) else {
@@ -344,8 +358,7 @@ impl Worker {
                 Binding {
                     id: *id,
                     key: *key,
-                    element: button.element.clone(),
-                    name: button.name.clone(),
+                    button: button.clone(),
                     png,
                     fallback,
                 },
@@ -376,7 +389,7 @@ impl Worker {
                     id: binding.id,
                     name: tooltip
                         .filter(|text| !text.is_empty())
-                        .unwrap_or_else(|| binding.name.clone()),
+                        .unwrap_or_else(|| binding.button.name.clone()),
                     image: image.or_else(|| binding.fallback.clone())?,
                 })
             })

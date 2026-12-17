@@ -15,6 +15,7 @@ mod dictionary;
 mod history;
 mod hotkey;
 mod icons;
+mod ime;
 mod index;
 pub mod input;
 mod launchpad;
@@ -27,7 +28,6 @@ mod strings;
 mod surface;
 pub mod textfield;
 mod uninstall;
-mod winkey;
 
 pub use app::run;
 

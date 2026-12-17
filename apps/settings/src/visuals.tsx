@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import type { Appearance, DockDensity, DockPosition, DockWidget, GenieSpeed, IslandStyle, PlayerStyle, UsageGauge, WindowPreviews } from "./config";
+import type { Appearance, DockDensity, DockPosition, DockWidget, GenieSpeed, IslandStyle, PlayerStyle, UsageGauge, WeatherStyle, WindowPreviews } from "./config";
 export { MascotPreview } from "./MascotPreview";
 import claudeLogo from "./assets/usage/claude.svg";
 import codexLogo from "./assets/usage/codex.svg";
@@ -383,8 +383,36 @@ export function dockWidgets(saved: readonly string[] | undefined): DockWidget[] 
 
 /** The end of the Dock with the clock beside the weather, in their order,
  * reading the time now as the Dock does: "10:45" over "Mar, 8 dic". */
-export function DockClockPreview({ on, weather, order, locale, wallpaper }: {
-  on: boolean; weather: boolean; order: DockWidget[]; locale: string; wallpaper: string | null;
+/** The weather card as the Dock draws it: on its blue sky or on the Dock's
+ * glass, with the place and the conditions or, compact, the degrees alone. */
+function MiniWeather({ style, compact = false, degrees = "18°" }: { style: WeatherStyle; compact?: boolean; degrees?: string }) {
+  return <span className="mini-weather" data-style={style} data-compact={compact ? "" : undefined}>
+    {compact ? null : <span className="mini-weather-lines"><i /><i /></span>}
+    <b>{degrees}</b>
+    <i className="mini-weather-sun" />
+  </span>;
+}
+
+/** The weather card on a little Dock over the wallpaper, as the clock's. */
+export function WeatherCardPreview({ on, style, compact, degrees, wallpaper }: {
+  on: boolean; style: WeatherStyle; compact: boolean; degrees: string; wallpaper: string | null;
+}) {
+  return <span className="preview-screen preview-clock preview-weather" data-on={on ? "" : undefined}>
+    {wallpaper ? <img className="preview-wallpaper" src={wallpaper} alt="" /> : null}
+    <span className="clock-dock">{MINI_ICONS}<span className="clock-cards"><MiniWeather style={style} compact={compact} degrees={degrees} /></span></span>
+  </span>;
+}
+
+/** One style of the weather card, alone on a strip of the Dock's glass. */
+export function WeatherStylePreview({ style, wallpaper }: { style: WeatherStyle; wallpaper: string | null }) {
+  return <span className="preview-screen preview-weather-style">
+    {wallpaper ? <img className="preview-wallpaper" src={wallpaper} alt="" /> : null}
+    <span className="clock-dock"><MiniWeather style={style} /></span>
+  </span>;
+}
+
+export function DockClockPreview({ on, weather, weatherStyle = "sky", order, locale, wallpaper }: {
+  on: boolean; weather: boolean; weatherStyle?: WeatherStyle; order: DockWidget[]; locale: string; wallpaper: string | null;
 }) {
   const now = new Date();
   const parts = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).formatToParts(now);
@@ -393,7 +421,7 @@ export function DockClockPreview({ on, weather, order, locale, wallpaper }: {
   const day = new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short" }).format(now).replace(/\./g, "");
   const date = day.charAt(0).toLocaleUpperCase(locale) + day.slice(1);
   const cards = order.filter((w) => w === "clock" || weather).map((w) => w === "weather"
-    ? <span key={w} className="mini-weather"><span><b>18°</b><small /></span><i /></span>
+    ? <MiniWeather key={w} style={weatherStyle} />
     : <span key={w} className="mini-clock">
         <span className="mini-time">{time}{marker ? <small>{marker}</small> : null}</span>
         <span className="mini-date">{date}</span>

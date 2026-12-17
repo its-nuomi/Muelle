@@ -3,7 +3,6 @@ import downloads from "@/assets/icons/downloads.webp";
 import fileExplorer from "@/assets/icons/file-explorer.webp";
 import microsoftPhotos from "@/assets/icons/microsoft-photos.webp";
 import microsoftStore from "@/assets/icons/microsoft-store.webp";
-import microsoftTeams from "@/assets/icons/microsoft-teams.webp";
 import msnWeather from "@/assets/icons/msn-weather.webp";
 import recycleBin from "@/assets/icons/recycle-bin.webp";
 import settings from "@/assets/icons/settings.webp";
@@ -33,7 +32,6 @@ export const dockItems: DockItem[] = [
   { id: "terminal", label: "Windows Terminal", icon: windowsTerminal, kind: "app", open: true },
   { id: "photos", label: "Microsoft Photos", icon: microsoftPhotos, kind: "app", optional: true },
   { id: "media-player", label: "Windows Media Player", icon: windowsMediaPlayer, kind: "app" },
-  { id: "teams", label: "Microsoft Teams", icon: microsoftTeams, kind: "app", optional: true },
   { id: "weather", label: "MSN Weather", icon: msnWeather, kind: "app", optional: true },
   { id: "settings", label: "Settings", icon: settings, kind: "app" },
   { id: "downloads", label: "Downloads", icon: downloads, kind: "folder" },

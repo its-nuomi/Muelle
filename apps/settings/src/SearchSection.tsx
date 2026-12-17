@@ -43,6 +43,9 @@ interface KeyPress {
  * A key press written as `muelle_config::Hotkey` reads it. `undefined` while
  * only modifiers are down; `null` for a combination that cannot be claimed.
  */
+/** As `muelle_config::Hotkey::DEFAULT`: Windows Search's own shortcut. */
+export const DEFAULT_HOTKEY = "Win+S";
+
 export function shortcutFrom(press: KeyPress): string | null | undefined {
   const { keyCode } = press;
   if ([16, 17, 18, 91, 92].includes(keyCode)) return undefined;
@@ -217,34 +220,40 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
           <Slider label={t.searchBackgroundDim} value={search.launchDim} min={0} max={80} unit="%"
             onChange={(launchDim) => onChange({ launchDim })} />
         </SubRow>
-        <SubRow label={t.searchWindowsKey} hint={t.searchWindowsKeyHint} open={search.enabled && search.style !== "spotlight"}>
-          <Toggle label={t.searchWindowsKey} checked={search.windowsKey} onChange={(windowsKey) => onChange({ windowsKey })} />
-        </SubRow>
-        <SubRow label={t.searchShortcut} hint={shortcutHint} open={search.enabled}>
-          <button
-            type="button"
-            className={recording ? "push push-primary" : "push"}
-            aria-label={`${t.searchShortcut}: ${search.hotkey}`}
-            onClick={() => { if (!recording) record(); }}
-            onBlur={() => stopRecording()}
-            onKeyDown={(event) => {
-              // Tab still moves on, which ends the recording.
-              if (!recording || event.key === "Tab" && !event.altKey && !event.ctrlKey) return;
-              event.preventDefault();
-              swallowRelease.current = true;
-              if (event.key === "Escape") return stopRecording();
-              const shortcut = shortcutFrom(event);
-              if (shortcut === null) setRejected(true);
-              else if (shortcut) stopRecording(shortcut);
-            }}
-            // Releasing Space would otherwise press the button again.
-            onKeyUp={(event) => {
-              if (swallowRelease.current) event.preventDefault();
-              swallowRelease.current = false;
-            }}
-          >
-            <span dir="ltr">{recording ? "…" : search.hotkey}</span>
-          </button>
+        {/* Launchpad alone opens with the Windows key and leaves the shortcut free. */}
+        <SubRow label={t.searchShortcut} hint={shortcutHint} open={search.enabled && search.style !== "launchpad"}>
+          <div className="push-group">
+            {/* Windows keeps Win+S to itself, so it cannot be recorded back. */}
+            {search.hotkey !== DEFAULT_HOTKEY && !recording ? (
+              <button type="button" className="push" onClick={() => onChange({ hotkey: DEFAULT_HOTKEY })}>
+                {t.searchShortcutReset.replace("{shortcut}", DEFAULT_HOTKEY)}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={recording ? "push push-primary" : "push"}
+              aria-label={`${t.searchShortcut}: ${search.hotkey}`}
+              onClick={() => { if (!recording) record(); }}
+              onBlur={() => stopRecording()}
+              onKeyDown={(event) => {
+                // Tab still moves on, which ends the recording.
+                if (!recording || event.key === "Tab" && !event.altKey && !event.ctrlKey) return;
+                event.preventDefault();
+                swallowRelease.current = true;
+                if (event.key === "Escape") return stopRecording();
+                const shortcut = shortcutFrom(event);
+                if (shortcut === null) setRejected(true);
+                else if (shortcut) stopRecording(shortcut);
+              }}
+              // Releasing Space would otherwise press the button again.
+              onKeyUp={(event) => {
+                if (swallowRelease.current) event.preventDefault();
+                swallowRelease.current = false;
+              }}
+            >
+              <span dir="ltr">{recording ? "…" : search.hotkey}</span>
+            </button>
+          </div>
         </SubRow>
         <SubRow label={t.searchMonitor} open={search.enabled}>
           <Select<SearchMonitor>

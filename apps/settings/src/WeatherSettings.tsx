@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type Config, type LocatedWeather, type WeatherCity, type WeatherLocationMode, locateWeather, searchWeatherCities, cancelWeatherLocation, openWeatherLocationSettings } from "./config";
-import { Card, Row, SubRow, Toggle, Select } from "./controls";
+import { Card, Row, SubRow, Toggle, Select, VisualChoices } from "./controls";
+import type { WeatherStyle } from "./config";
 import type { Texts } from "./i18n";
+import { WeatherCardPreview, WeatherStylePreview } from "./visuals";
 
 /** Location consent belongs to this foreground process. Enabled weather obtains
  * its first fix here; the Dock never opens permission prompts in the background. */
-export function WeatherSettings({ config, texts: t, onChange }: {
-  config: Config; texts: Texts; onChange: (patch: Partial<Config>) => void;
+export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
+  config: Config; texts: Texts; onChange: (patch: Partial<Config>) => void; wallpaper: string | null;
 }) {
   const [status, setStatus] = useState("");
   const mode = config.weatherLocationMode ?? "auto";
@@ -153,7 +155,10 @@ export function WeatherSettings({ config, texts: t, onChange }: {
   const autoCity = config.weatherAutoCity && config.weatherAutoCity.latitudeE2 === config.weatherLocation?.latitudeE2
     && config.weatherAutoCity.longitudeE2 === config.weatherLocation?.longitudeE2 ? config.weatherAutoCity.label : "";
 
+  const style = config.weatherStyle ?? "sky";
   return <Card title={t.weatherTitle}>
+    <WeatherCardPreview on={!!config.weather} style={style} compact={!!config.weatherCompact}
+      degrees={config.weatherTemperatureUnit === "fahrenheit" ? "64°" : "18°"} wallpaper={wallpaper} />
     <Row label={t.weatherShow} hint={t.weatherHint}>
       <Toggle label={t.weatherShow} checked={!!config.weather} onChange={toggle} />
     </Row>
@@ -167,6 +172,18 @@ export function WeatherSettings({ config, texts: t, onChange }: {
         onChange={(weatherTemperatureUnit) => onChange({ weatherTemperatureUnit })} options={[
           { value: "celsius", label: t.weatherCelsius }, { value: "fahrenheit", label: t.weatherFahrenheit },
         ]} />
+    </SubRow>
+    <SubRow label={t.weatherStyle} open={!!config.weather} stacked>
+      <VisualChoices<WeatherStyle>
+        label={t.weatherStyle}
+        hideLabel
+        value={style}
+        options={[
+          { value: "sky", label: t.weatherStyleSky, preview: <WeatherStylePreview style="sky" wallpaper={wallpaper} /> },
+          { value: "glass", label: t.weatherStyleGlass, preview: <WeatherStylePreview style="glass" wallpaper={wallpaper} /> },
+        ]}
+        onChange={(weatherStyle) => onChange({ weatherStyle })}
+      />
     </SubRow>
     <SubRow label={t.weatherCompact} hint={t.weatherCompactHint} open={!!config.weather}>
       <Toggle label={t.weatherCompact} checked={!!config.weatherCompact}

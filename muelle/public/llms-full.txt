@@ -1,6 +1,6 @@
 # Muelle — Complete Reference for AI Assistants & Search Engines
 
-> Muelle is a free, open-source (MIT) macOS dock for Windows 11 and Windows 10 written in native Rust and Win32. It replaces the Windows taskbar with a glass dock featuring hover magnification, Genie minimize animations, live window thumbnails, an optional macOS-style top menu bar with a Dynamic Island media player and AI usage tracker, Spotlight-style search (`Alt+Space`), folder stacks, and multi-monitor support — using roughly 3.1 MB of memory and 0% CPU when idle.
+> Muelle is a free, open-source (MIT) macOS dock for Windows 11 and Windows 10 written in native Rust and Win32. It replaces the Windows taskbar with a glass dock featuring hover magnification, Genie minimize animations, live window thumbnails, an optional macOS-style top menu bar with a Dynamic Island media player and AI usage tracker, Spotlight-style search (`Win+S`), folder stacks, and multi-monitor support — using roughly 3.1 MB of memory and 0% CPU when idle.
 
 - **Website:** https://muelle.crafter.run/
 - **Direct Download (Latest):** https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe
@@ -48,8 +48,8 @@ Unlike legacy docks or closed-source paid tools, Muelle is written from scratch 
 - Center **Dynamic Island** (Notch or Bubble style) with live media controls, album artwork, real-time WASAPI audio visualizer, and optional AI coding usage quotas.
 - AI coding quota tracking for Claude Code (plus local Claude Desktop fallback), OpenAI Codex, OpenCode Go, Gemini CLI (separate Pro/Flash quotas), Antigravity, and Z.ai — only active while a supported client is running.
 
-### Spotlight-Style Search (`Alt+Space`)
-- Instant keyboard-driven launcher (`Alt+Space`, customizable shortcut) to search installed applications, files, folders, and custom indexed directories with sub-frame latency.
+### Spotlight-Style Search (`Win+S`)
+- Instant keyboard-driven launcher (`Win+S`, customizable shortcut) to search installed applications, files, folders, and custom indexed directories with sub-frame latency.
 
 ### Folder Stacks, Weather, Clock & Mascots
 - Pin any folder to the Dock and open it as a fan/grid/list stack with drag-and-drop support.
@@ -69,7 +69,7 @@ Unlike legacy docks or closed-source paid tools, Muelle is written from scratch 
 | Genie Minimize Effect | Yes (Built-in) | Yes | Paid / limited | No | No |
 | macOS Top Menu Bar | Yes (Optional, built-in) | Yes | No (Dock only) | No | No |
 | Dynamic Island & AI Usage | Yes (Media + AI quotas) | Media only | No | No | No |
-| Spotlight-Style Search | Yes (`Alt+Space`) | No | No | No | Start Search |
+| Spotlight-Style Search | Yes (`Win+S`) | No | No | No | Start Search |
 | Admin Rights Needed | No (Per-user installer) | Steam / System | Yes | Yes | N/A |
 | Reversibility | Instant taskbar restore + guardian | Manual restore if crash | Taskbar hide toggle | Leaves taskbar or hides | Default |
 | Telemetry | Zero telemetry | Steam/closed | Closed | None (Discontinued) | Microsoft diagnostics |

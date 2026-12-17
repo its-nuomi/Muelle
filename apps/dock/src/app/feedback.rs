@@ -499,12 +499,17 @@ impl App {
     pub(super) fn sync_taskband(&mut self) {
         let window = HWND(MAIN_WINDOW.load(Ordering::Relaxed) as *mut _);
         crate::overlays::start(window);
-        if self.attention_enabled {
-            // The badges Windows keeps for apps, which never reach a window
-            // of ours (Outlook and other web apps, Telegram...).
+        let need_watch =
+            self.attention_enabled || (self.config.menu_bar && self.config.menu_bar_notifications);
+        if need_watch {
+            // The badges and active toasts Windows keeps in its notification
+            // database (Outlook and other web apps, Chrome PWAs, Telegram...).
             if self.app_badges.is_none() {
                 self.app_badges =
                     muelle_shell::app_badges::Watch::start(window, APP_BADGES_CHANGED);
+            }
+            if !self.attention_enabled {
+                self.badge_counts.clear();
             }
         } else {
             self.app_badges = None;
@@ -512,14 +517,21 @@ impl App {
         }
     }
 
-    /// The badges in Windows' notification platform changed.
+    /// The badges or active toasts in Windows' notification platform changed.
     pub(super) fn app_badges_changed(&mut self) -> Result<()> {
         let Some(watch) = &self.app_badges else {
             return Ok(());
         };
-        self.badge_counts = watch.badges();
-        self.sync_badge_visuals()?;
-        self.render()
+        let toasts = watch.toasts();
+        if self.attention_enabled {
+            self.badge_counts = watch.badges();
+            self.sync_badge_visuals()?;
+            self.render()?;
+        }
+        if let Some(bar) = &mut self.menubar {
+            bar.set_notifications(&self.gfx, toasts)?;
+        }
+        Ok(())
     }
 
     /// Starts or stops the break reminder's minute (see `break_tick`).

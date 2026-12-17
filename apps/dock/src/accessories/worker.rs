@@ -26,14 +26,19 @@ use super::{Frame, usb, visibility};
 // Optional Windows compatibility property, not a device protocol or a public
 // promise of battery support. Missing/invalid values remain unknown.
 const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+const BT_ADDRESS: &str = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 1";
+const PRESENT: &str = "System.Devices.Present";
 const CONTAINER: &str = "System.Devices.ContainerId";
 const AEP_CONTAINER: &str = "System.Devices.Aep.ContainerId";
+const AEP_ADDRESS: &str = "System.Devices.Aep.DeviceAddress";
 const CONNECTED: &str = "System.Devices.Aep.IsConnected";
 const CATEGORY: &str = "System.Devices.Aep.Category";
 const AEP: &str = "(System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\") AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True";
-// The last clause is the Bluetooth hands-free node, where Windows keeps most
-// headphones' battery; the rest of the System class is left out.
-const NODES: &str = "System.Devices.ClassGuid:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.ClassGuid:=\"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}\" OR System.Devices.ClassGuid:=\"{4d36e96c-e325-11ce-bfc1-08002be10318}\" OR (System.Devices.ClassGuid:=\"{4d36e97d-e325-11ce-bfc1-08002be10318}\" AND System.Devices.DeviceInstanceId:~<\"BTHENUM\")";
+// Include Bluetooth, HID and MEDIA classes plus Bluetooth Classic/HFP/LE
+// enumerator nodes (`BTHENUM`, `BTHLE`/`BTHLEDEVICE`, `BTHHFENUM`) where
+// Windows keeps headphone and earbud batteries even under the System class
+// or without a class GUID, leaving unrelated System devices out (#234).
+const NODES: &str = "System.Devices.ClassGuid:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.ClassGuid:=\"{745a17a0-74d3-11d0-b6fe-00a0c90f57da}\" OR System.Devices.ClassGuid:=\"{4d36e96c-e325-11ce-bfc1-08002be10318}\" OR System.Devices.DeviceInstanceId:~<\"BTHENUM\" OR System.Devices.DeviceInstanceId:~<\"BTHLE\" OR System.Devices.DeviceInstanceId:~<\"BTHHFENUM\"";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Source {
@@ -184,8 +189,8 @@ fn watch(
 ) -> Result<Watch> {
     let origin = Origin { source, generation };
     let props: IIterable<HSTRING> = match source {
-        Source::Endpoint => vec![AEP_CONTAINER, CONNECTED, CATEGORY],
-        Source::Node => vec![CONTAINER, BATTERY],
+        Source::Endpoint => vec![AEP_CONTAINER, AEP_ADDRESS, CONNECTED, CATEGORY, BATTERY],
+        Source::Node => vec![CONTAINER, BATTERY, PRESENT, BT_ADDRESS],
         Source::Usb => vec![CONTAINER],
     }
     .into_iter()
@@ -273,23 +278,184 @@ fn container(info: &DeviceInformation, name: &str) -> Option<String> {
     (id != windows::core::GUID::zeroed()).then(|| format!("{id:?}"))
 }
 
+fn battery_percent(info: &DeviceInformation) -> Option<u8> {
+    let value = property(info, BATTERY)?;
+    let raw = value
+        .GetUInt8()
+        .ok()
+        .map(i64::from)
+        .or_else(|| value.GetUInt16().ok().map(i64::from))
+        .or_else(|| value.GetUInt32().ok().map(i64::from))
+        .or_else(|| value.GetInt32().ok().map(i64::from))?;
+    (0..=100).contains(&raw).then_some(raw as u8)
+}
+
+fn normalize_bt_address(raw: &str) -> Option<String> {
+    let hex: String = raw
+        .chars()
+        .filter(|c| !matches!(c, ':' | '-' | ' '))
+        .collect();
+    if hex.len() != 12 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let normalized = hex.to_ascii_uppercase();
+    (normalized != "000000000000").then_some(normalized)
+}
+
+fn address_from_instance_id(instance_id: &str) -> Option<String> {
+    let upper = instance_id.to_ascii_uppercase();
+    let rest = upper.split_once("DEV_")?.1;
+    let candidate = rest.split(['\\', '_', '&']).next()?;
+    normalize_bt_address(candidate)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transport {
+    Ble,
+    Classic,
+    Endpoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BatteryReading {
+    container: Option<String>,
+    address: Option<String>,
+    transport: Transport,
+    present: Option<bool>,
+    percent: u8,
+}
+
+fn node_transport(instance_id: &str) -> Transport {
+    if instance_id
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("BTHLE"))
+    {
+        Transport::Ble
+    } else {
+        Transport::Classic
+    }
+}
+
+#[derive(Default)]
+struct TieredLevels {
+    ble: BTreeSet<u8>,
+    classic: BTreeSet<u8>,
+    endpoint: BTreeSet<u8>,
+}
+
+impl TieredLevels {
+    fn insert(&mut self, transport: Transport, percent: u8) {
+        match transport {
+            Transport::Ble => {
+                self.ble.insert(percent);
+            }
+            Transport::Classic => {
+                self.classic.insert(percent);
+            }
+            Transport::Endpoint => {
+                self.endpoint.insert(percent);
+            }
+        }
+    }
+
+    fn best(&self) -> Option<&BTreeSet<u8>> {
+        if !self.ble.is_empty() {
+            Some(&self.ble)
+        } else if !self.classic.is_empty() {
+            Some(&self.classic)
+        } else if !self.endpoint.is_empty() {
+            Some(&self.endpoint)
+        } else {
+            None
+        }
+    }
+}
+
+/// Resolves live battery levels per endpoint `id`:
+/// - Drops non-present (`Present == Some(false)`) PnP nodes so stale cached
+///   registry values from disconnected devices never conflict with live ones.
+/// - Prefers BLE GATT (1% precision) over Classic HFP (often 10%-stepped) over
+///   AEP fallback so dual-mode earbuds do not falsely conflict across profiles.
+/// - Falls back to normalized 48-bit Bluetooth MAC address when a device's
+///   battery PnP node lives in a different container from its AEP endpoint.
+fn resolve_battery_levels(
+    readings: &[BatteryReading],
+    endpoint_addresses: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, BTreeSet<u8>> {
+    let mut by_container: BTreeMap<&str, TieredLevels> = BTreeMap::new();
+    let mut by_address: BTreeMap<&str, TieredLevels> = BTreeMap::new();
+    for reading in readings {
+        if reading.present == Some(false) || reading.percent > 100 {
+            continue;
+        }
+        if let Some(id) = reading.container.as_deref() {
+            by_container
+                .entry(id)
+                .or_default()
+                .insert(reading.transport, reading.percent);
+        }
+        if let Some(addr) = reading.address.as_deref() {
+            by_address
+                .entry(addr)
+                .or_default()
+                .insert(reading.transport, reading.percent);
+        }
+    }
+    let mut levels: BTreeMap<String, BTreeSet<u8>> = BTreeMap::new();
+    for (id, tiered) in &by_container {
+        if let Some(values) = tiered.best() {
+            levels.insert((*id).to_owned(), values.clone());
+        }
+    }
+    for (id, addresses) in endpoint_addresses {
+        if levels.contains_key(id) {
+            continue;
+        }
+        let mut combined = TieredLevels::default();
+        for addr in addresses {
+            if let Some(tiered) = by_address.get(addr.as_str()) {
+                for &v in &tiered.ble {
+                    combined.insert(Transport::Ble, v);
+                }
+                for &v in &tiered.classic {
+                    combined.insert(Transport::Classic, v);
+                }
+                for &v in &tiered.endpoint {
+                    combined.insert(Transport::Endpoint, v);
+                }
+            }
+        }
+        if let Some(values) = combined.best() {
+            levels.insert(id.clone(), values.clone());
+        }
+    }
+    levels
+}
+
 fn snapshot(
     endpoints: &BTreeMap<String, DeviceInformation>,
     nodes: &BTreeMap<String, DeviceInformation>,
     usb: &usb::Sources,
 ) -> Result<Snapshot> {
-    let mut levels: BTreeMap<String, BTreeSet<u8>> = BTreeMap::new();
-    for node in nodes.values() {
-        if let (Some(id), Some(percent)) = (
-            container(node, CONTAINER),
-            property(node, BATTERY)
-                .and_then(|value| value.GetUInt8().ok())
-                .filter(|value| *value <= 100),
-        ) {
-            levels.entry(id).or_default().insert(percent);
-        }
+    let mut readings = Vec::new();
+    for (instance_id, node) in nodes {
+        let Some(percent) = battery_percent(node) else {
+            continue;
+        };
+        let address = property(node, BT_ADDRESS)
+            .and_then(|value| value.GetString().ok())
+            .and_then(|raw| normalize_bt_address(&raw.to_string()))
+            .or_else(|| address_from_instance_id(instance_id));
+        readings.push(BatteryReading {
+            container: container(node, CONTAINER),
+            address,
+            transport: node_transport(instance_id),
+            present: property(node, PRESENT).and_then(|value| value.GetBoolean().ok()),
+            percent,
+        });
     }
     let mut found = Vec::new();
+    let mut endpoint_addresses: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for info in endpoints.values() {
         let mut categories = Array::<HSTRING>::new();
         if let Some(value) = property(info, CATEGORY) {
@@ -317,13 +483,35 @@ fn snapshot(
         if id.is_empty() || id.len() > 512 || name.is_empty() {
             continue;
         }
+        let connected = property(info, CONNECTED).and_then(|value| value.GetBoolean().ok());
+        let address = property(info, AEP_ADDRESS)
+            .and_then(|value| value.GetString().ok())
+            .and_then(|raw| normalize_bt_address(&raw.to_string()));
+        if connected == Some(true) {
+            if let Some(addr) = &address {
+                let entry = endpoint_addresses.entry(id.clone()).or_default();
+                if !entry.contains(addr) {
+                    entry.push(addr.clone());
+                }
+            }
+            if let Some(percent) = battery_percent(info) {
+                readings.push(BatteryReading {
+                    container: Some(id.clone()),
+                    address,
+                    transport: Transport::Endpoint,
+                    present: Some(true),
+                    percent,
+                });
+            }
+        }
         found.push(Endpoint {
             id,
             name,
             kind,
-            connected: property(info, CONNECTED).and_then(|value| value.GetBoolean().ok()),
+            connected,
         });
     }
+    let levels = resolve_battery_levels(&readings, &endpoint_addresses);
     let mut devices = assemble(found, levels);
     for reading in usb.devices() {
         if let Some(existing) = devices.iter_mut().find(|device| device.id == reading.id) {
@@ -529,6 +717,92 @@ pub fn run(visibility: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_earbuds_battery_across_ble_hfp_stale_nodes_and_mac_fallback() {
+        // 1. Stale disconnected node (Present == false) must not poison live HFP node.
+        let levels = resolve_battery_levels(
+            &[
+                BatteryReading {
+                    container: Some("c-stale".into()),
+                    address: None,
+                    transport: Transport::Classic,
+                    present: Some(false),
+                    percent: 30,
+                },
+                BatteryReading {
+                    container: Some("c-stale".into()),
+                    address: None,
+                    transport: Transport::Classic,
+                    present: Some(true),
+                    percent: 80,
+                },
+                // 2. Dual-mode earbuds: BLE GATT (1% precision: 84%) beats coarse HFP (80%).
+                BatteryReading {
+                    container: Some("c-dual".into()),
+                    address: Some("AABBCCDDEEFF".into()),
+                    transport: Transport::Classic,
+                    present: Some(true),
+                    percent: 80,
+                },
+                BatteryReading {
+                    container: Some("c-dual".into()),
+                    address: Some("AABBCCDDEEFF".into()),
+                    transport: Transport::Ble,
+                    present: Some(true),
+                    percent: 84,
+                },
+                // 3. BLE battery node in a separate PnP container matched by Bluetooth MAC.
+                BatteryReading {
+                    container: Some("c-ble-only".into()),
+                    address: Some("947BAEB1B871".into()),
+                    transport: Transport::Ble,
+                    present: Some(true),
+                    percent: 72,
+                },
+                // 4. Endpoint AEP battery fallback when no PnP node has battery.
+                BatteryReading {
+                    container: Some("c-aep".into()),
+                    address: None,
+                    transport: Transport::Endpoint,
+                    present: Some(true),
+                    percent: 65,
+                },
+            ],
+            &BTreeMap::from([("c-classic-aep".into(), vec!["947BAEB1B871".into()])]),
+        );
+
+        assert_eq!(levels.get("c-stale"), Some(&BTreeSet::from([80])));
+        assert_eq!(levels.get("c-dual"), Some(&BTreeSet::from([84])));
+        assert_eq!(levels.get("c-classic-aep"), Some(&BTreeSet::from([72])));
+        assert_eq!(levels.get("c-aep"), Some(&BTreeSet::from([65])));
+    }
+
+    #[test]
+    fn normalizes_bluetooth_addresses_and_extracts_dev_instance_mac() {
+        assert_eq!(
+            normalize_bt_address("94:7b:ae:b1:b8:71").as_deref(),
+            Some("947BAEB1B871")
+        );
+        assert_eq!(
+            normalize_bt_address("2C-6D-C1-DC-D9-AC").as_deref(),
+            Some("2C6DC1DCD9AC")
+        );
+        assert_eq!(normalize_bt_address("00:00:00:00:00:00"), None);
+        assert_eq!(normalize_bt_address("not-a-mac"), None);
+        assert_eq!(
+            address_from_instance_id(r"BTHLE\Dev_947baeb1b871\8&1234&0&947baeb1b871").as_deref(),
+            Some("947BAEB1B871")
+        );
+        assert_eq!(
+            node_transport(r"BTHLEDEVICE\{0000180f-0000-1000-8000-00805f9b34fb}\7&1"),
+            Transport::Ble
+        );
+        assert_eq!(
+            node_transport(r"BTHENUM\{0000111e-0000-1000-8000-00805f9b34fb}\7&1"),
+            Transport::Classic
+        );
+    }
 
     #[test]
     #[ignore = "Own metadata watchers only; never opens HID data handles"]

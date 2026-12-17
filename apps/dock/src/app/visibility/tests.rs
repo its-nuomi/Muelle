@@ -70,10 +70,12 @@ impl Fixture {
             target,
             appbar: None,
             dock_mirrors: Vec::new(),
+            desktop_corner: None,
             taskbar_worker: None,
             taskbar_retry: false,
             taskbar_attempts: 0,
             taskbar_owned: false,
+            taskbar_repaired: None,
             fullscreen: false,
             smart_hidden: false,
             peek_until: None,
@@ -99,6 +101,7 @@ impl Fixture {
             assets: HashMap::new(),
             assets_for: None,
             tiles_for: None,
+            glyphs: HashMap::new(),
             placeholder: None,
             remove_label: None,
             config,
@@ -146,6 +149,8 @@ impl Fixture {
             folder_stack_was_open: None,
             ghost: None,
             menu_open: false,
+            start_open: false,
+            win_key: None,
             mascot: None,
             companion: super::super::companion::State::default(),
             weather: super::super::weather::State::default(),
@@ -457,6 +462,13 @@ fn native_hiding_does_not_interrupt_a_pending_press_or_open_menu() -> Result<()>
             "an open menu must keep the dock visible"
         );
         app.menu_open = false;
+        app.start_open = true;
+        app.hide_if_unused()?;
+        assert_eq!(
+            app.slide.target, 0.0,
+            "Start in front must keep the dock visible"
+        );
+        app.start_open = false;
         app.hide_if_unused()?;
         assert_eq!(
             app.slide.target, 1.0,
@@ -524,6 +536,42 @@ fn native_hiding_clears_overlap_when_automatic_hiding_takes_precedence() -> Resu
 }
 
 #[test]
+#[ignore = "Hidden test-owned Dock; without its guard the worker never touches the taskbar"]
+fn native_a_taskbar_showing_again_is_hidden_once_per_retry_delay() -> Result<()> {
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    let join = |app: &mut App| {
+        let finished = app.taskbar_worker.take().map(std::thread::JoinHandle::join);
+        assert!(
+            !matches!(finished, Some(Err(_))),
+            "the taskbar worker panicked"
+        );
+    };
+    // Retries exhausted, as after a slow sign-in (#230).
+    app.taskbar_attempts = super::super::TASKBAR_MAX_ATTEMPTS;
+    app.repair_taskbar()?;
+    assert!(
+        app.taskbar_worker.is_some(),
+        "a taskbar showing asks again at once"
+    );
+    assert_eq!(app.taskbar_attempts, 1, "with a new set of retries");
+    join(app);
+    // The moves of one slide make no further requests.
+    app.repair_taskbar()?;
+    assert!(app.taskbar_worker.is_none());
+    let delay = std::time::Duration::from_millis(super::super::TASKBAR_DELAY_MS.into());
+    app.taskbar_repaired = app.taskbar_repaired.and_then(|at| at.checked_sub(delay));
+    app.repair_taskbar()?;
+    assert!(
+        app.taskbar_worker.is_some(),
+        "after the retry delay it asks again"
+    );
+    join(app);
+    Ok(())
+}
+
+#[test]
 fn only_the_menu_bars_of_other_displays_dim() {
     use super::menu_bar_dimmed_on;
     use windows::Win32::Foundation::RECT;
@@ -544,6 +592,49 @@ fn only_the_menu_bars_of_other_displays_dim() {
     assert!(!menu_bar_dimmed_on(None, right));
     assert!(!menu_bar_dimmed_on(Some(right), right));
     assert!(menu_bar_dimmed_on(Some(right), left));
+}
+
+#[test]
+fn another_displays_dock_hides_by_the_main_docks_rules() {
+    use super::{app_overlap, mirror_hidden};
+    use windows::Win32::Foundation::RECT;
+    // Never hiding: always out, with its strip reserved.
+    assert!(!mirror_hidden(false, false, true, false));
+    // Automatic: away unless the pointer or a menu holds it.
+    assert!(mirror_hidden(true, false, false, false));
+    assert!(!mirror_hidden(true, false, false, true));
+    // Intelligent: away while the app in front covers it (#235).
+    assert!(mirror_hidden(false, true, true, false));
+    assert!(!mirror_hidden(false, true, false, false));
+    assert!(!mirror_hidden(false, true, true, true));
+    // The report's layout: a Dock on the right edge of the second display,
+    // and an app maximized there under the menu bar.
+    let display = RECT {
+        left: 1920,
+        top: 0,
+        right: 3840,
+        bottom: 1080,
+    };
+    let dock = RECT {
+        left: 3772,
+        top: 150,
+        right: 3832,
+        bottom: 930,
+    };
+    let maximized = RECT { top: 36, ..display };
+    let beside = RECT {
+        right: 3700,
+        ..maximized
+    };
+    let elsewhere = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    assert_eq!(app_overlap(display, dock, Some(maximized)), Some(true));
+    assert_eq!(app_overlap(display, dock, Some(beside)), Some(false));
+    assert_eq!(app_overlap(display, dock, Some(elsewhere)), Some(true));
 }
 
 #[test]
@@ -601,6 +692,7 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
         revision: 0,
         language: muelle_config::Language::En,
         temperature_unit: Default::default(),
+        style: Default::default(),
     };
     let make_card = |gfx: &Gfx| {
         Card::new(

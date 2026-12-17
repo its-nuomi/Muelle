@@ -1,5 +1,6 @@
 ---
 import { Image } from "astro:assets";
+import footerBridge from "@/assets/backgrounds/footer-bridge.webp";
 import logo from "@/assets/brand/muelle-logo.webp";
 import Container from "@/components/layout/Container.astro";
 import Icon from "@/components/ui/Icon.astro";
@@ -7,8 +8,16 @@ import { footerGroups } from "@/data/navigation";
 import { author, organization, site } from "@/data/site";
 ---
 
-<footer class="mt-[100px] border-t border-line">
-  <Container class="py-14">
+<footer class="relative isolate mt-[100px] overflow-hidden border-t border-line">
+  <Image
+    src={footerBridge}
+    alt=""
+    aria-hidden="true"
+    loading="lazy"
+    decoding="async"
+    class="footer-bridge pointer-events-none absolute right-0 bottom-0 -z-10 select-none"
+  />
+  <Container class="relative z-10 py-14">
     <div class="grid gap-10 md:grid-cols-[1.6fr_1fr_1fr_1fr]">
       <div>
         <a href="/" aria-label={`${site.name} home`} class="inline-flex items-center">
@@ -53,3 +62,43 @@ import { author, organization, site } from "@/data/site";
     </div>
   </Container>
 </footer>
+
+<style>
+  .footer-bridge {
+    width: min(820px, 88vw);
+    max-height: 100%;
+    height: auto;
+    object-fit: contain;
+    object-position: right bottom;
+    opacity: 0.34;
+    filter: saturate(0.92);
+    -webkit-mask-image:
+      linear-gradient(to bottom left, #000 45%, transparent 80%),
+      linear-gradient(to top, transparent 0%, #000 12%, #000 84%, transparent 100%);
+    -webkit-mask-composite: source-in;
+    mask-image:
+      linear-gradient(to bottom left, #000 45%, transparent 80%),
+      linear-gradient(to top, transparent 0%, #000 12%, #000 84%, transparent 100%);
+    mask-composite: intersect;
+  }
+
+  @media (min-width: 768px) {
+    .footer-bridge {
+      width: min(860px, 58vw);
+      opacity: 0.4;
+    }
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .footer-bridge {
+      opacity: 0.42;
+      filter: brightness(0.92) saturate(0.95);
+    }
+  }
+
+  @media (prefers-color-scheme: dark) and (min-width: 768px) {
+    .footer-bridge {
+      opacity: 0.48;
+    }
+  }
+</style>

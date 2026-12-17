@@ -49,12 +49,27 @@ fn shell_panel(class: &str, image: &str) -> bool {
 }
 
 pub(super) fn foreground() -> Option<HWND> {
-    foreground_impl(false)
+    foreground_impl(shell_panel)
 }
 
 /// Placement excludes Start, Search and third-party CoreWindow applications.
 pub(super) fn foreground_panel() -> Option<HWND> {
-    foreground_impl(true)
+    foreground_impl(positionable)
+}
+
+/// Start's own window, in StartMenuExperienceHost: a host as large as the
+/// display's work area, with the menu drawn inside it. It never comes to the
+/// front, so it is matched whether or not it has the focus.
+pub(super) fn is_start_host(window: HWND) -> bool {
+    shell_window(window, start_host)
+}
+
+fn start_host(class: &str, image: &str) -> bool {
+    class == "Windows.UI.Core.CoreWindow"
+        && Path::new(image)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("StartMenuExperienceHost.exe"))
 }
 
 fn positionable(class: &str, image: &str) -> bool {
@@ -75,13 +90,19 @@ fn positionable(class: &str, image: &str) -> bool {
     }
 }
 
-fn foreground_impl(placement: bool) -> Option<HWND> {
+fn foreground_impl(accepts: fn(&str, &str) -> bool) -> Option<HWND> {
+    // SAFETY: Read-only queries.
+    let window = unsafe { GetForegroundWindow() };
+    if !unsafe { IsWindowVisible(window) }.as_bool() || crate::tracker::is_cloaked(window) {
+        return None;
+    }
+    shell_window(window, accepts).then_some(window)
+}
+
+/// Whether `window`'s class and process image pass `accepts`.
+fn shell_window(window: HWND, accepts: fn(&str, &str) -> bool) -> bool {
     // SAFETY: Read-only queries; the process handle is always closed.
     unsafe {
-        let window = GetForegroundWindow();
-        if !IsWindowVisible(window).as_bool() || crate::tracker::is_cloaked(window) {
-            return None;
-        }
         let mut class = [0u16; 128];
         let len = GetClassNameW(window, &mut class) as usize;
         let class = String::from_utf16_lossy(&class[..len]);
@@ -93,11 +114,13 @@ fn foreground_impl(placement: bool) -> Option<HWND> {
                 | "TopLevelWindowForOverflowXamlIsland"
                 | "NotifyIconOverflowWindow"
         ) {
-            return None;
+            return false;
         }
         let mut pid = 0;
         GetWindowThreadProcessId(window, Some(&mut pid));
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
         let mut image = [0u16; 1024];
         let mut len = image.len() as u32;
         let read = QueryFullProcessImageNameW(
@@ -107,14 +130,11 @@ fn foreground_impl(placement: bool) -> Option<HWND> {
             &mut len,
         );
         let _ = CloseHandle(process);
-        read.ok()?;
+        if read.is_err() {
+            return false;
+        }
         let image = String::from_utf16_lossy(&image[..len as usize]);
-        (if placement {
-            positionable(&class, &image)
-        } else {
-            shell_panel(&class, &image)
-        })
-        .then_some(window)
+        accepts(&class, &image)
     }
 }
 
@@ -189,6 +209,19 @@ mod tests {
             assert!(!positionable("Windows.UI.Core.CoreWindow", image));
         }
         assert!(!positionable("Chrome_WidgetWin_1", "ShellHost.exe"));
+    }
+
+    #[test]
+    fn start_is_only_its_own_host() {
+        assert!(start_host(
+            "Windows.UI.Core.CoreWindow",
+            "C:\\Windows\\SystemApps\\StartMenuExperienceHost.exe"
+        ));
+        assert!(!start_host("Windows.UI.Core.CoreWindow", "SearchHost.exe"));
+        assert!(!start_host(
+            "ControlCenterWindow",
+            "StartMenuExperienceHost.exe"
+        ));
     }
 
     #[test]

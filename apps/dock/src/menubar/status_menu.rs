@@ -35,7 +35,7 @@ impl MenuBar {
                     menu,
                     POINT {
                         x: self.bounds.left + ((left + right) * 0.5) as i32,
-                        y: self.bounds.bottom + 6,
+                        y: self.bounds.bottom + (6.0 * self.scale).round() as i32,
                     },
                 ))
             })

@@ -10,9 +10,10 @@ use windows::Win32::{
         WindowsAndMessaging::{
             CallNextHookEx, DefWindowProcW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, MSLLHOOKSTRUCT,
             PBT_POWERSETTINGCHANGE, PostMessageW, SetCursor, WM_ACTIVATE, WM_CAPTURECHANGED,
-            WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-            WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN,
-            WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WM_XBUTTONDOWN,
+            WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+            WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
+            WM_TIMECHANGE, WM_TIMER, WM_XBUTTONDOWN,
         },
     },
 };
@@ -24,9 +25,9 @@ use super::{
     DISMISS_ISLAND, HIDE_ANIMATION_DONE, HIDE_ANIMATION_TIMER, INPUT_TIMER, ISLAND_HOVER_TIMER,
     MEDIA_CHANGED, MONITOR_TIMER, MUSIC_FOCUS_LOST, MUSIC_LEVELS_CHANGED, MirrorEvent,
     NOTICE_TIMER, PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER, POINTER_TIMER, PROGRESS_TIMER,
-    REGISTRY_CHANGED, SECONDS_TIMER, SPI_SETWORKAREA, STATUS_CHANGED, TICK, TICK_PENDING,
-    TRACK_GAP_TIMER, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, VOLUME_CAPTURE_LOST,
-    VOLUME_TIMER, WIFI_CHANGED, WM_MOUSELEAVE, WM_POWERBROADCAST,
+    REGISTRY_CHANGED, SECONDS_TIMER, SHRINK_WINDOW, SPI_SETWORKAREA, STATUS_CHANGED, TICK,
+    TICK_PENDING, TRACK_GAP_TIMER, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED,
+    VOLUME_CAPTURE_LOST, VOLUME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST,
 };
 
 /// Where a bar's window takes the pointer and where its popup's hook sees a
@@ -108,6 +109,9 @@ pub(super) unsafe extern "system" fn mirror_proc(
     let at = || ((l.0 & 0xFFFF) as i16 as f32, (l.0 >> 16) as i16 as f32);
     let event = match msg {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        // DirectComposition renders the window (`WS_EX_NOREDIRECTIONBITMAP`);
+        // never let `DefWindowProcW` run GDI background erasure on resize.
+        WM_ERASEBKGND => return LRESULT(1),
         WM_CLOSE => MirrorEvent::Dismiss,
         WM_LBUTTONDOWN => {
             launcher::note_menu_bar_press();
@@ -148,7 +152,9 @@ pub(super) unsafe extern "system" fn mirror_proc(
         WM_TIMER if w.0 == PROGRESS_TIMER => MirrorEvent::ProgressTick,
         HIDE_ANIMATION_DONE => MirrorEvent::FinishHide(Some(w.0)),
         PANEL_CLOSE_DONE => MirrorEvent::FinishPanelClose(Some(w.0)),
+        SHRINK_WINDOW => MirrorEvent::FinishWindowShrink,
         DISMISS_ISLAND => MirrorEvent::Dismiss,
+        WM_DPICHANGED => MirrorEvent::DpiChanged,
         WM_CAPTURECHANGED => {
             // Avoid reentering the app borrow inside Set/ReleaseCapture.
             unsafe {
@@ -184,6 +190,9 @@ pub(super) unsafe extern "system" fn bar_proc(
         // Deliver the click without activating a persistent shell surface.
         // The music popup requests keyboard focus explicitly when opened.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        // DirectComposition renders the window (`WS_EX_NOREDIRECTIONBITMAP`);
+        // never let `DefWindowProcW` run GDI background erasure on resize.
+        WM_ERASEBKGND => return LRESULT(1),
         WM_CLOSE => {
             // Alt+F4 closes the focused popup, never the persistent bar window.
             app::menu_bar_dismiss_island();
@@ -263,6 +272,7 @@ pub(super) unsafe extern "system" fn bar_proc(
         HIDE_ANIMATION_DONE => app::menu_bar_finish_hide(Some(w.0)),
         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => app::menu_bar_finish_panel_close(None),
         PANEL_CLOSE_DONE => app::menu_bar_finish_panel_close(Some(w.0)),
+        SHRINK_WINDOW => app::menu_bar_finish_window_shrink(),
         DISMISS_ISLAND => app::menu_bar_dismiss_island(),
         REGISTRY_CHANGED => app::menu_bar_registry_changed(),
         ACCESSORIES_CHANGED => app::menu_bar_accessories_changed(),
@@ -275,7 +285,6 @@ pub(super) unsafe extern "system" fn bar_proc(
                 }
             }
         }
-        WIFI_CHANGED => app::menu_bar_wifi_changed(),
         MUSIC_LEVELS_CHANGED => {
             app::menu_bar_music_levels_changed();
         }
@@ -301,7 +310,7 @@ pub(super) unsafe extern "system" fn bar_proc(
         // busy, and a burst of them makes a single update.
         // WM_TIMECHANGE: the clock or time zone was changed.
         WM_TIMER | WM_POWERBROADCAST | WM_TIMECHANGE | STATUS_CHANGED | USAGE_CHANGED
-        | WM_SETTINGCHANGE => {
+        | WM_SETTINGCHANGE | WM_DPICHANGED => {
             if msg == WM_POWERBROADCAST && matches!(w.0, 7 | 18) {
                 app::menu_bar_accessories_reset();
             }

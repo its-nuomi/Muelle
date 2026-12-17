@@ -159,16 +159,25 @@ impl App {
         }
     }
 
+    /// Live card windows ordered top-to-bottom for atomic Z-order placement.
+    pub(super) fn card_hwnds_top_down(&self) -> Vec<HWND> {
+        let dragged = self.clock.drag.as_ref().map(|drag| drag.widget);
+        card_raise_order(dragged)
+            .into_iter()
+            .rev()
+            .filter_map(|widget| match widget {
+                DockWidget::Weather => self.weather.card.as_ref().map(Card::hwnd),
+                DockWidget::Clock => self.clock.card.as_ref().map(Card::hwnd),
+                DockWidget::Unknown => None,
+            })
+            .collect()
+    }
+
     pub(super) fn refresh_clock_backdrops(&self) -> Result<()> {
         if let Some(card) = &self.clock.card {
             card.refresh_backdrops(&self.gfx)?;
         }
         Ok(())
-    }
-
-    pub(super) fn drop_clock_card(&mut self) {
-        self.clock.card = None;
-        self.clock.failed = None;
     }
 
     pub(super) fn clock_resumed(&mut self) {
@@ -196,6 +205,8 @@ impl App {
             revision: minute,
             language: crate::strings::language(),
             temperature_unit: self.config.weather_temperature_unit,
+            // The clock is always on the glass.
+            style: muelle_config::WeatherStyle::Glass,
         };
         if key.visible_bounds().is_none() {
             self.suspend_clock();

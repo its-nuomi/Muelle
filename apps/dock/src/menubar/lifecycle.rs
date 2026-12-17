@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 use muelle_shell::{
+    app_badges::ToastSummary,
     appbar::AppBar,
     status::{self, AudioWatch, Network, NetworkWatch, Privacy, TaskbarButtons},
     system,
@@ -163,6 +164,7 @@ impl MenuBar {
             animation_epoch: 0,
             exit_animation: None,
             bounds: RECT::default(),
+            scale: 1.0,
             status: Status {
                 bluetooth_on: false,
                 network: Network::Offline,
@@ -234,7 +236,8 @@ impl MenuBar {
             notice: None,
             notice_closing: false,
             closed_island: Span::default(),
-            region: (0, 0),
+            placed_window: None,
+            pending_shrink: false,
             panel_span: Span::default(),
             walk_span: Span::default(),
             island_hits: Vec::new(),
@@ -247,8 +250,7 @@ impl MenuBar {
             held: None,
             picture: None,
             icon_center: None,
-            network_name: None,
-            network_list: false,
+            status_tip: None,
             _network: primary
                 .then(|| NetworkWatch::new(hwnd.0 as isize, STATUS_CHANGED))
                 .flatten(),
@@ -285,6 +287,8 @@ impl MenuBar {
             mirrors: Vec::new(),
             active_display: None,
             input_timer_active: false,
+            notifications: ToastSummary::default(),
+            notifications_seen: 0,
         };
         // A copy draws once the primary bar gives it something to draw.
         if primary {
@@ -863,14 +867,14 @@ impl MenuBar {
         self.open_icon_panel(gfx, Island::Volume)
     }
 
-    /// The network menu under the network icon.
-    pub(super) fn open_network_panel(&mut self, gfx: &Gfx) -> Result<()> {
-        self.network_name = muelle_shell::status::network_name();
-        self.network_list = false;
-        self.open_icon_panel(gfx, Island::Network)
-    }
-
     pub(super) fn open_icon_panel(&mut self, gfx: &Gfx, island: Island) -> Result<()> {
+        // A panel still closing, as the island the click dismissed, would
+        // take this one with it when its animation ends.
+        self.cancel_panel_close();
+        // The panel tells the figure: the tip over its icon goes.
+        if let Some(tip) = &mut self.status_tip {
+            tip.cover(None, 0, String::new);
+        }
         self.panel = Some(island);
         let mut track = TRACKMOUSEEVENT {
             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,

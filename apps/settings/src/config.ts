@@ -62,6 +62,8 @@ export interface LocatedWeather extends WeatherLocation {
 }
 export type WeatherLocationMode = "auto" | "city";
 export type WeatherTemperatureUnit = "celsius" | "fahrenheit";
+/** What the weather card is drawn on: its blue sky or the Dock's glass (#201). */
+export type WeatherStyle = "sky" | "glass";
 export interface WeatherCity { label: string; latitudeE2: number; longitudeE2: number; timezone?: string | null }
 
 export type SearchMonitor = "mouse" | "active" | "primary";
@@ -80,7 +82,6 @@ export interface SearchConfig {
   monitor: SearchMonitor;
   keepQuery: boolean;
   style: SearchStyle;
-  windowsKey: boolean;
   launchBlur: boolean;
   launchDim: number;
   theme: SearchTheme;
@@ -159,8 +160,12 @@ export interface Config {
   /** Tiles chosen by hand from an icon's menu: `#rrggbb`, or `none` to keep
    * that icon as it is. Keyed by the Dock item's id. */
   iconTileColors?: Record<string, string>;
+  /** Percentage scale for enclosed squircle Dock icons outside Compact spacing (#236). */
+  iconTileScale?: number;
   dockAutoHideSpeed: DockAutoHideSpeed;
   showStart: boolean;
+  /** A tap of the Windows key opens Start on the display with the pointer. */
+  startOnPointerDisplay?: boolean;
   showTrash: boolean;
   showDownloads: boolean;
   pinExplorer: boolean;
@@ -193,6 +198,7 @@ export interface Config {
   weather?: boolean;
   /** A shorter weather card: the degrees and the sky only (issue #198). */
   weatherCompact?: boolean;
+  weatherStyle?: WeatherStyle;
   /** The time and date in the Dock, beside the weather (issue #159). */
   dockClock?: boolean;
   /** The cards' order, as dragged in the Dock. */
@@ -240,6 +246,8 @@ export interface Config {
   /** The notch grows as one piece with its panel; off by default. */
   menuBarIslandMerged?: boolean;
   menuBarIslandCoverTint?: boolean;
+  /** Media and AI usage popups use the island's deep dark surface; off by default. */
+  menuBarIslandDarkPopups?: boolean;
   /** Claude Code notices in the bar; off by default, installs its hooks. */
   menuBarIslandAiNotices?: boolean;
   showIndicators: boolean;
@@ -267,6 +275,7 @@ export interface Config {
 }
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
+export const ICON_TILE_SCALE = { min: 75, max: 125, default: 100 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
 export const DOCK_WINDOW_GAP = { min: 0, max: 32 } as const;
 export const USAGE_SPACING = { min: 0, max: 48 } as const;

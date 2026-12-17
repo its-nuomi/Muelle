@@ -35,7 +35,7 @@ pub fn sync(enabled: bool) {
     }
 }
 
-/// The dock's Launchpad icon.
+/// The dock's Start button while Launchpad takes Start's place.
 pub fn open_launchpad() {
     if !search_link::show_launchpad() {
         // It stopped by itself; have it ready for next time.

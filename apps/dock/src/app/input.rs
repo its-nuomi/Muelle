@@ -362,8 +362,7 @@ impl App {
                 }
                 None
             }
-            Role::Start => Some(Outside::OpenStart),
-            Role::Launchpad => Some(Outside::OpenLaunchpad),
+            Role::Start => Some(self.open_start(self.start_anchor())),
             Role::Window => window_of(&id).and_then(|hwnd| self.activating(vec![hwnd])),
             Role::Shortcuts => self.folder_menu(id)?,
             Role::PinnedFolder => {

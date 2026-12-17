@@ -60,6 +60,21 @@ fn app_overlap(display: RECT, dock: RECT, front: Option<RECT>) -> Option<bool> {
     }
 }
 
+/// Whether another display's Dock (`dockAllDisplays`) stays away: by the
+/// main Dock's rules, judged on its own display (issue #235). Out while
+/// `held`: the pointer, or a menu or Start opened from it, is on it.
+fn mirror_hidden(auto_hide: bool, smart_hide: bool, covered: bool, held: bool) -> bool {
+    !held && (auto_hide || (smart_hide && covered))
+}
+
+/// Whether a mouse button is down: the Dock does not come out mid-drag.
+fn mouse_down() -> bool {
+    // SAFETY: Read-only mouse button state.
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+        .into_iter()
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 })
+}
+
 /// The display the dock was brought to, if it is still connected exactly as
 /// it was. Unplugged, turned off by Windows+P ("PC screen only") or moved in
 /// the arrangement, it is forgotten: the dock goes back to the primary display
@@ -88,6 +103,9 @@ pub(super) fn rects_overlap(a: RECT, b: RECT) -> bool {
 
 impl App {
     pub(super) fn hide_if_unused(&mut self) -> Result<()> {
+        // The other displays' Docks decide alone: what holds this one out
+        // (a menu, a drag, the weather) does not hold them.
+        self.hide_unused_dock_mirrors();
         // One decision for timer, settings and overlap changes. Automatic
         // hiding wins; intelligent hiding matters only in its absence.
         let hidden = self.config.auto_hide || (self.config.smart_hide && self.smart_hidden);
@@ -114,6 +132,7 @@ impl App {
                 || self.weather_holds_open()
                 || self.clock_holds_open()
                 || self.menu_open
+                || self.start_open
                 || self.press.is_some()
                 || self.drag_over
                 || self.hovering
@@ -139,6 +158,77 @@ impl App {
         self.slide.target = target;
         self.last_frame = Instant::now();
         self.place_windows()
+    }
+
+    /// Slides each other display's Dock away or back (issue #235). They
+    /// reserve no strip when the Dock hides, so one left out covered the
+    /// windows under it. No timer of its own: the main Dock's hide delay,
+    /// overlap and settings changes call it. One window query, and none
+    /// without such Docks.
+    pub(super) fn hide_unused_dock_mirrors(&mut self) {
+        if self.dock_mirrors.is_empty() {
+            return;
+        }
+        let (auto_hide, smart_hide) = (self.config.auto_hide, self.config.smart_hide);
+        // The app in front, as intelligent hiding judges it for the main Dock.
+        let front = tracker::foreground_window();
+        let judged = smart_hide && !auto_hide;
+        let front_rect = (judged && self.windows.iter().any(|window| window.hwnd == front))
+            .then(|| tracker::visible_rect(front));
+        let desktop = judged && tracker::is_wallpaper(HWND(front as *mut _));
+        let launcher = judged && tracker::is_launcher(HWND(front as *mut _));
+        let menus = self.menu_open || self.start_open;
+        let omega = self.config.dock_auto_hide_speed.omega();
+        let mut changed = false;
+        for mirror in &mut self.dock_mirrors {
+            let Some(stage) = &mirror.stage else {
+                continue;
+            };
+            let dock = stage.screen_rect(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: stage.layout.width,
+                height: stage.layout.height,
+            });
+            let overlap = front_rect.and_then(|rect| app_overlap(mirror.screen, dock, rect));
+            let away = mirror.slide.target == 1.0;
+            let covered = !launcher && smart_covered(overlap, desktop, away);
+            let hidden = mirror_hidden(auto_hide, smart_hide, covered, mirror.hovering || menus);
+            mirror.slide.omega = omega;
+            let target = if hidden { 1.0 } else { 0.0 };
+            if mirror.slide.target != target {
+                mirror.slide.target = target;
+                changed = true;
+                if let Err(error) = mirror.place_windows() {
+                    crate::recovery::graphics_error(&error);
+                }
+            }
+        }
+        if changed {
+            // The message loop animates it from here.
+            self.last_frame = Instant::now();
+        }
+    }
+
+    /// Another display's Dock comes out at its edge, as the main one does.
+    fn reveal_dock_mirror(&mut self, index: usize, point: POINT) -> Result<()> {
+        let hides = self.config.hides_automatically();
+        let mirror = &mut self.dock_mirrors[index];
+        if !hides
+            || mirror.fullscreen
+            || mirror.slide.target == 0.0
+            || mouse_down()
+            || monitor_at(point).is_none_or(|monitor| monitor.screen != mirror.screen)
+        {
+            return Ok(());
+        }
+        mirror.slide.target = 0.0;
+        mirror.place_windows()?;
+        self.last_frame = Instant::now();
+        // Away again unless the pointer goes on into it.
+        // SAFETY: Timer on the main Dock's window, see `hide_if_unused`.
+        unsafe { SetTimer(Some(self.input), HIDE_TIMER, HIDE_DELAY_MS, None) };
+        Ok(())
     }
 
     /// Brings a hidden dock out for `seconds`, while an app's icon bounces
@@ -270,7 +360,8 @@ impl App {
                 })
                 .collect()
         } else if self.config.hides_automatically() {
-            primary_monitor().map_or_else(Vec::new, |m| vec![m.screen])
+            // A Dock on each display, each brought out at its own edge (#235).
+            monitors
         } else {
             Vec::new()
         };
@@ -305,11 +396,8 @@ impl App {
     pub(super) fn edge_changed(&mut self) -> Result<()> {
         // Explorer can recreate a secondary taskbar while the dock is running.
         // Check on monitor entry so it is transparent before the edge dwell.
-        if self.config.hides_automatically()
-            && self.taskbar_worker.is_none()
-            && taskbar::needs_visibility_repair()
-        {
-            self.request_taskbar(false)?;
+        if self.config.hides_automatically() && taskbar::needs_visibility_repair() {
+            self.repair_taskbar()?;
         }
         let (target, wait) = edge_watch::pending();
         let on_dock_edge = matches!(target, Some(EdgeTarget::Dock(screen))
@@ -363,10 +451,20 @@ impl App {
     }
 
     pub(super) fn reveal_dock(&mut self, point: POINT, screen: RECT) -> Result<()> {
-        // SAFETY: Read-only mouse button state.
-        let mouse_down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
-            .into_iter()
-            .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 });
+        // With a Dock on every display, each comes out on its own: the main
+        // one never moves to another display.
+        if self.config.dock_all_displays
+            && self
+                .stage
+                .as_ref()
+                .is_some_and(|stage| stage.key.screen != screen)
+        {
+            return match self.dock_mirrors.iter().position(|m| m.screen == screen) {
+                Some(index) => self.reveal_dock_mirror(index, point),
+                None => Ok(()),
+            };
+        }
+        let mouse_down = mouse_down();
         // Why the dock stays away, if it does.
         let refused = if self.config.dock_monitor.is_some() && self.dock_display != Some(screen) {
             Some("pantalla no seleccionada")
@@ -557,6 +655,9 @@ impl App {
             self.smart_hidden = covered;
             self.hide_if_unused()?;
             self.render()?;
+        } else {
+            // The app in front may cover another display's Dock alone.
+            self.hide_unused_dock_mirrors();
         }
         Ok(())
     }
@@ -580,6 +681,7 @@ impl App {
         // another display.
         let bar_display_fullscreen =
             bar_fullscreen || tracker::display_is_fullscreen(monitor.screen);
+        self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
         let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
         let fullscreen = self.dock_monitor().map_or(bar_fullscreen, |dock| {
             if dock.screen == monitor.screen {
@@ -643,6 +745,7 @@ impl App {
         // SAFETY: `self.input` is a live window on this UI thread.
         unsafe {
             if fullscreen
+                || (bar_display_fullscreen && self.desktop_corner.is_some())
                 || ((bar_display_fullscreen || mirror_fullscreen) && self.menubar.is_some())
             {
                 SetTimer(
@@ -678,7 +781,10 @@ impl App {
                 return Err(error);
             }
         }
-        if !fullscreen && (!bar_fullscreen || self.menubar.is_none()) {
+        if !fullscreen
+            && (!bar_display_fullscreen || self.desktop_corner.is_none())
+            && (!bar_fullscreen || self.menubar.is_none())
+        {
             // SAFETY: This UI thread owns the timer.
             unsafe {
                 let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
@@ -694,6 +800,32 @@ impl App {
         self.sync_weather();
         self.schedule_bar_tint();
         Ok(())
+    }
+
+    pub(super) fn sync_desktop_corner(&mut self) {
+        let Some(monitor) = primary_monitor() else {
+            return;
+        };
+        let fullscreen = tracker::foreground_is_fullscreen(monitor.screen)
+            || tracker::display_is_fullscreen(monitor.screen);
+        self.sync_desktop_corner_state(monitor, !fullscreen);
+    }
+
+    pub(super) fn sync_desktop_corner_state(&mut self, monitor: Monitor, visible: bool) {
+        if self.desktop_corner.is_none() {
+            match crate::desktop_corner::DesktopCorner::create() {
+                Ok(corner) => self.desktop_corner = Some(corner),
+                Err(error) => {
+                    muelle_shell::log::line(&format!("esquina mostrar escritorio: {error:#}"));
+                    return;
+                }
+            }
+        }
+        if let Some(corner) = &mut self.desktop_corner
+            && let Err(error) = corner.sync(monitor.screen, monitor.scale, visible)
+        {
+            muelle_shell::log::line(&format!("esquina mostrar escritorio: {error:#}"));
+        }
     }
 
     pub(super) fn on_appbar_notice(&mut self, notice: usize) -> Result<()> {

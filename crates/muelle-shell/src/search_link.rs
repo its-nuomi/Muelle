@@ -30,6 +30,8 @@ pub const CLEAR_HISTORY: u32 = WM_APP + 23;
 pub const STATUS: u32 = WM_APP + 24;
 /// Open the full-screen launcher, or close it if it is open.
 pub const SHOW_LAUNCHPAD: u32 = WM_APP + 25;
+/// Toggle the search window from its keyboard shortcut (`Win+S`).
+pub const HOTKEY: u32 = WM_APP + 26;
 
 /// The running search process's window, if any.
 fn window() -> Option<HWND> {

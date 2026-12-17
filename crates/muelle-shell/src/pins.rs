@@ -1,8 +1,11 @@
 use std::{
+    collections::HashMap,
     env,
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 
 use windows::{
@@ -359,8 +362,13 @@ pub fn link_target(link: &Path) -> Option<String> {
 #[must_use]
 pub fn shortcut_id(link: &Path) -> Option<String> {
     let (target, arguments) = read_link(link)?;
-    let target = target.filter(|target| Path::new(target).exists())?;
     let aumid = link_app_id(link);
+    let Some(target) = target.filter(|target| Path::new(target).exists()) else {
+        // Store/MSIX shortcuts have no file target; they carry only an AUMID.
+        return aumid
+            .filter(|app| app_exists(&format!("{APPS_FOLDER}{app}")))
+            .map(|app| format!("{APPS_FOLDER}{app}"));
+    };
     if let Some(aumid) = aumid.as_deref()
         && let Some(id) = crate::browser_profiles::shortcut_id(link, &target, &arguments, aumid)
     {
@@ -585,6 +593,224 @@ fn taskbar_folder() -> Option<PathBuf> {
     )
 }
 
+fn user_start_menu_programs() -> Option<PathBuf> {
+    Some(PathBuf::from(env::var_os("APPDATA")?).join("Microsoft\\Windows\\Start Menu\\Programs"))
+}
+
+fn common_start_menu_programs() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(env::var_os("PROGRAMDATA")?).join("Microsoft\\Windows\\Start Menu\\Programs"),
+    )
+}
+
+#[derive(Clone, Debug)]
+struct ShortcutLinkEntry {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    custom_icon: Option<(String, i32)>,
+}
+
+#[derive(Default)]
+struct ShortcutIconIndex {
+    initialized: bool,
+    dir_stamps: Vec<(PathBuf, Option<SystemTime>)>,
+    /// Normalized executable path -> plain (no-argument) shortcuts targeting it,
+    /// ordered by priority (Muelle pins > Taskbar pins > user Start Menu > common Start Menu).
+    by_target: HashMap<String, Vec<ShortcutLinkEntry>>,
+}
+
+static SHORTCUT_ICON_INDEX: OnceLock<Mutex<ShortcutIconIndex>> = OnceLock::new();
+
+fn dir_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+fn collect_links_in_dir(
+    dir: &Path,
+    depth: usize,
+    dirs: &mut Vec<PathBuf>,
+    links: &mut Vec<PathBuf>,
+) {
+    dirs.push(dir.to_path_buf());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth > 0 {
+                subdirs.push(path);
+            }
+        } else if crate::tracker::is_shortcut(&path.to_string_lossy()) {
+            links.push(path);
+        }
+    }
+    subdirs.sort();
+    for subdir in subdirs {
+        collect_links_in_dir(&subdir, depth - 1, dirs, links);
+    }
+}
+
+impl ShortcutIconIndex {
+    fn dirs_changed(&self) -> bool {
+        if !self.initialized {
+            return true;
+        }
+        self.dir_stamps
+            .iter()
+            .any(|(dir, stamp)| dir_mtime(dir) != *stamp)
+    }
+
+    fn rebuild(&mut self) {
+        let roots: [(Option<PathBuf>, usize); 4] = [
+            (kept_folder(), 0),
+            (taskbar_folder(), 0),
+            (user_start_menu_programs(), 1),
+            (common_start_menu_programs(), 1),
+        ];
+        let mut dirs = Vec::new();
+        let mut links = Vec::new();
+        for (root, depth) in roots {
+            if let Some(root) = root {
+                collect_links_in_dir(&root, depth, &mut dirs, &mut links);
+            }
+        }
+        self.dir_stamps = dirs
+            .into_iter()
+            .map(|dir| {
+                let mtime = dir_mtime(&dir);
+                (dir, mtime)
+            })
+            .collect();
+        self.by_target.clear();
+        for link in links {
+            let Some(info) = read_link_with_icon(&link) else {
+                continue;
+            };
+            let Some(target) = info.target else {
+                continue;
+            };
+            if !info.arguments.is_empty() || !is_program(&target) {
+                continue;
+            }
+            let normalized = normalize_id(&target);
+            let custom_icon = info.icon.and_then(|(path, index)| {
+                custom_icon_from_location(&target, &info.arguments, &path, index, |p| p.is_file())
+            });
+            let mtime = dir_mtime(&link);
+            self.by_target
+                .entry(normalized)
+                .or_default()
+                .push(ShortcutLinkEntry {
+                    path: link,
+                    mtime,
+                    custom_icon,
+                });
+        }
+        self.initialized = true;
+    }
+
+    fn lookup(&mut self, normalized_exe: &str) -> Option<(String, i32)> {
+        if self.dirs_changed() {
+            self.rebuild();
+        }
+        let entries = self.by_target.get_mut(normalized_exe)?;
+        for entry in entries.iter_mut() {
+            let current_mtime = dir_mtime(&entry.path);
+            if current_mtime != entry.mtime {
+                entry.mtime = current_mtime;
+                entry.custom_icon = read_link_with_icon(&entry.path).and_then(|info| {
+                    let target = info.target?;
+                    if normalize_id(&target) != normalized_exe {
+                        return None;
+                    }
+                    let (path, index) = info.icon?;
+                    custom_icon_from_location(&target, &info.arguments, &path, index, |p| {
+                        p.is_file()
+                    })
+                });
+            }
+            if let Some(custom) = &entry.custom_icon {
+                return Some(custom.clone());
+            }
+        }
+        None
+    }
+}
+
+/// Custom icon location (`(file, index)`) configured on a plain Start Menu,
+/// Taskbar, or Muelle-kept shortcut for desktop program `id` (e.g. Firefox's
+/// built-in "Browser icon" switcher or a user-customized `.lnk` icon, issue #253).
+///
+/// Returns `None` when no shortcut sets a custom icon (leaving the executable's
+/// own index-0 icon), and ignores shortcuts with launch arguments (such as
+/// private browsing, profiles, or web apps).
+///
+/// Requires COM to be initialized on the calling thread.
+#[must_use]
+pub fn program_custom_icon(id: &str) -> Option<(String, i32)> {
+    if !is_program(id) || id.starts_with("shell:") || crate::browser_profiles::is_profile(id) {
+        return None;
+    }
+    let normalized = normalize_id(id);
+    let mut index = SHORTCUT_ICON_INDEX
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    index.lookup(&normalized)
+}
+
+fn expand_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        if !name.is_empty()
+            && let Ok(value) = env::var(name)
+        {
+            out.push_str(&value);
+        } else {
+            out.push('%');
+            out.push_str(name);
+            out.push('%');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn custom_icon_from_location(
+    target_exe: &str,
+    arguments: &str,
+    icon_path: &str,
+    icon_index: i32,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<(String, i32)> {
+    if !arguments.trim().is_empty() {
+        return None;
+    }
+    let raw = icon_path.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let expanded = expand_env_vars(raw);
+    let same_exe = expanded
+        .replace('/', "\\")
+        .eq_ignore_ascii_case(&target_exe.replace('/', "\\"));
+    if same_exe && icon_index == 0 {
+        return None;
+    }
+    exists(Path::new(&expanded)).then_some((expanded, icon_index))
+}
+
 /// Pins the shortcut `link`, dropped on the dock, and returns the pin id
 /// ([`shortcut_id`]). When the shortcut is needed to open it (it is the pin
 /// itself, or it carries arguments), Muelle keeps a copy: the pin keeps
@@ -671,9 +897,22 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
+struct ShortcutInfo {
+    target: Option<String>,
+    arguments: String,
+    icon: Option<(String, i32)>,
+}
+
 /// The program a shortcut opens (`None` when it points at no file, such as
 /// a Control Panel item) and its arguments.
 fn read_link(link: &Path) -> Option<(Option<String>, String)> {
+    let info = read_link_with_icon(link)?;
+    Some((info.target, info.arguments))
+}
+
+/// Like [`read_link`], also returning the shortcut's explicit icon location
+/// (`IShellLinkW::GetIconLocation`) when non-empty.
+fn read_link_with_icon(link: &Path) -> Option<ShortcutInfo> {
     // SAFETY: COM calls use buffers and strings that remain alive for the duration of each call.
     unsafe {
         let shell_link: IShellLinkW =
@@ -698,7 +937,19 @@ fn read_link(link: &Path) -> Option<(Option<String>, String)> {
         let arguments = shell_link
             .GetArguments(&mut arguments)
             .map_or_else(|_| String::new(), |()| text(&arguments));
-        Some((target, arguments.trim().to_owned()))
+        let mut icon_buf = [0u16; 1024];
+        let mut icon_index = 0i32;
+        let icon = shell_link
+            .GetIconLocation(&mut icon_buf, &mut icon_index)
+            .ok()
+            .map(|()| text(&icon_buf))
+            .filter(|icon_path| !icon_path.trim().is_empty())
+            .map(|icon_path| (icon_path, icon_index));
+        Some(ShortcutInfo {
+            target,
+            arguments: arguments.trim().to_owned(),
+            icon,
+        })
     }
 }
 
@@ -752,5 +1003,44 @@ mod tests {
             "Microsoft.ZuneMusic_11.2312.8.0_x64__8wekyb3d8bbwe"
         ));
         assert!(!is_app_user_model_id("Name_8wekyb3d8bbwe!"));
+    }
+
+    #[test]
+    fn custom_shortcut_icon_accepts_custom_files_and_alternate_exe_indices_only() {
+        let exe = r"C:\Program Files\Mozilla Firefox\firefox.exe";
+        let always_exists = |_: &Path| true;
+
+        // Default index 0 of the same executable is NOT a custom icon.
+        assert_eq!(
+            custom_icon_from_location(exe, "", exe, 0, always_exists),
+            None
+        );
+        assert_eq!(
+            custom_icon_from_location(exe, "", "", 0, always_exists),
+            None
+        );
+
+        // Alternate resource index in firefox.exe (e.g. Firefox Browser Icon switcher) IS custom.
+        assert_eq!(
+            custom_icon_from_location(exe, "", exe, 3, always_exists),
+            Some((exe.to_owned(), 3))
+        );
+        // Separate .ico file IS custom.
+        let ico = r"C:\Users\demo\AppData\Roaming\Mozilla\Firefox\retro.ico";
+        assert_eq!(
+            custom_icon_from_location(exe, "", ico, 0, always_exists),
+            Some((ico.to_owned(), 0))
+        );
+        // Shortcuts with arguments (private browsing, web apps, profiles) must NOT override the main icon.
+        assert_eq!(
+            custom_icon_from_location(exe, "-private-window", ico, 0, always_exists),
+            None
+        );
+        assert_eq!(
+            custom_icon_from_location(exe, "-taskbar-tab abc", ico, 0, always_exists),
+            None
+        );
+        // Missing icon file is ignored cleanly.
+        assert_eq!(custom_icon_from_location(exe, "", ico, 0, |_| false), None);
     }
 }

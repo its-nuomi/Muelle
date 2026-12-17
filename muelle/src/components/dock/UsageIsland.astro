@@ -27,7 +27,7 @@ const showcaseProviders = usageProviders.slice(0, 2);
         <>
           {index > 0 && <i class="island-divider" />}
           <span class="island-provider">
-            <Image src={provider.logo} alt="" width={16} height={16} />
+            <Image src={provider.logo} alt="" class="size-3.5" />
             <b class="tabular-nums">{provider.primary.used}%</b>
             <svg class="island-ring" viewBox="0 0 16 16" aria-hidden="true" style={`--ring: ${provider.color}`}>
               <circle cx="8" cy="8" r="6" pathLength="100" />
@@ -53,7 +53,7 @@ const showcaseProviders = usageProviders.slice(0, 2);
     {
       showcaseProviders.map((provider) => (
         <div class="island-row">
-          <Image src={provider.logo} alt="" width={20} height={20} />
+          <Image src={provider.logo} alt="" class="size-[18px]" />
           <div class="island-detail">
             <p>
               <b>{provider.name}</b>

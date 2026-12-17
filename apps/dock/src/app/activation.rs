@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::atomic::Ordering, time::Instant};
 use anyhow::Result;
 use muelle_core::{bounce, frame::DockEdge, layout::Rect, roster::Roster};
 use muelle_shell::{
-    launcher, status,
+    launcher, power, status,
     system::{animations_enabled, monitor_at, set_window_transitions, window_screen},
     tracker::{self, TrackedWindow},
 };
@@ -23,8 +23,9 @@ use windows::Win32::{
 use crate::flight::{Flight, Placement as FlightPlacement};
 
 use super::{
-    App, Bounce, EXTERNAL_LAUNCH_HOPS, HIDE_TIMER, LAST_FRONT, MAX_PENDING_CREATED, Outside, Role,
-    SWITCHER_APPEAR, SWITCHER_ECHO, SWITCHER_POLL_MS, SWITCHER_TIMER, SwitcherFollow,
+    App, Bounce, EXTERNAL_LAUNCH_HOPS, HIDE_DELAY_MS, HIDE_TIMER, LAST_FRONT, MAX_PENDING_CREATED,
+    Outside, Role, SWITCHER_APPEAR, SWITCHER_ECHO, SWITCHER_POLL_MS, SWITCHER_TIMER,
+    SwitcherFollow,
     feedback::active_attention_window,
     preferences::{explorer_id, save_settings},
     window_id,
@@ -321,7 +322,7 @@ impl App {
             || self.stage.as_ref().map_or(1.0, |stage| stage.scale),
             |monitor| monitor.scale,
         );
-        let icon_px = self.config.icon_size as f32 * scale;
+        let icon_px = self.config.effective_icon_size() as f32 * scale;
         Some(FlightTarget {
             slot: edge_fallback_slot(screen, self.position_on(screen), icon_px, aspect),
             behind: bar,
@@ -381,8 +382,10 @@ impl App {
     /// Turns off the system's transitions for every tracked window. Windows
     /// starts its own minimize animation before the dock hears about the
     /// minimize, and it cannot be cancelled afterwards, so it has to be off in
-    /// advance for the genie to be the only animation. The cost: those windows
-    /// also lose the system's maximize and close animations while the dock runs.
+    /// advance for the genie to be the only animation. Re-asserted on sync
+    /// because some apps (such as Firefox's `nsWindow`) reset
+    /// `DWMWA_TRANSITIONS_FORCEDISABLED` back to `FALSE` during frame or state
+    /// changes (issue #253).
     pub(super) fn calm_windows(&mut self) {
         if !self.config.genie || !animations_enabled() {
             return;
@@ -391,10 +394,26 @@ impl App {
         self.calmed
             .retain(|hwnd| windows.iter().any(|window| window.hwnd == *hwnd));
         for window in windows {
+            set_window_transitions(window.hwnd, false);
             if !self.calmed.contains(&window.hwnd) {
-                set_window_transitions(window.hwnd, false);
                 self.calmed.push(window.hwnd);
             }
+        }
+    }
+
+    /// Re-disables DWM transitions on one tracked window (e.g. right after it
+    /// gains focus or before a genie restore flight hands back to the real
+    /// window, issue #253).
+    pub(super) fn calm_window(&mut self, hwnd: isize) {
+        if !self.config.genie
+            || !animations_enabled()
+            || !self.windows.iter().any(|window| window.hwnd == hwnd)
+        {
+            return;
+        }
+        set_window_transitions(hwnd, false);
+        if !self.calmed.contains(&hwnd) {
+            self.calmed.push(hwnd);
         }
     }
 
@@ -523,7 +542,8 @@ impl App {
         // Respect "Animation effects" being turned off in Windows settings.
         // One genie at a time: minimizing everything at once (Win+D) would
         // otherwise take a screen snapshot per window.
-        if !self.config.genie
+        if windows.is_empty()
+            || !self.config.genie
             || !animations_enabled()
             || self.flights.iter().any(|flight| !flight.is_settling())
         {
@@ -532,6 +552,13 @@ impl App {
         let Some(primary_screen) = self.stage.as_ref().map(|stage| stage.key.screen) else {
             return;
         };
+        // `on_minimize_start` arrives while the idle message loop is still in
+        // EcoQoS. Boost immediately so the stand-in beats the next DWM VSync,
+        // and restore efficiency mode if no animation actually starts.
+        let boosted = !self.is_animating();
+        if boosted {
+            power::set_thread_efficiency(false);
+        }
         for &hwnd in windows {
             let last_seen = self.last_rects.get(&hwnd).copied();
             let Some((from, frame)) = tracker::rect_before_minimize(hwnd, last_seen) else {
@@ -564,6 +591,9 @@ impl App {
                 self.last_frame = Instant::now();
                 break;
             }
+        }
+        if boosted && !self.is_animating() {
+            power::set_thread_efficiency(true);
         }
     }
 
@@ -982,6 +1012,7 @@ impl App {
         // Refresh their order so the next dock activation selects the actual
         // most recently used window rather than a stale group leader.
         let attention_changed = self.read_windows();
+        self.calm_window(foreground);
         #[cfg(feature = "recover-browser-z-order")]
         tracker::recover_browser_z_order(&self.windows, foreground);
         self.follow_focus();
@@ -991,6 +1022,38 @@ impl App {
             self.render()?;
         }
         Ok(())
+    }
+
+    /// Start's window was shown or hidden. An auto-hiding dock comes out with
+    /// Start, on Start's display, as the Windows taskbar does; it stays out
+    /// while Start is open and goes once Start closes, after the usual delay
+    /// unless the pointer is on it.
+    pub(super) fn start_shown(&mut self, open: bool) -> Result<()> {
+        if open == self.start_open {
+            return Ok(());
+        }
+        self.start_open = open;
+        if open
+            && self.config.hides_automatically()
+            && let Some(point) = launcher::start_point()
+            && let Some(monitor) = monitor_at(point)
+        {
+            self.reveal_dock(point, monitor.screen)?;
+        }
+        if !open && !self.hovering && self.config.hides_automatically() {
+            // SAFETY: Timer on our own window.
+            unsafe { SetTimer(Some(self.input), HIDE_TIMER, HIDE_DELAY_MS, None) };
+        }
+        Ok(())
+    }
+
+    /// Start's hide event can be missed: dropped while the dock was busy, or
+    /// never sent when Start's host restarted while open. Checked before the
+    /// dock hides, so it does not stay out for a Start that is gone.
+    pub(super) fn forget_hidden_start(&mut self) {
+        if self.start_open && !launcher::start_is_shown() {
+            self.start_open = false;
+        }
     }
 
     /// The hidden taskbar got the focus (see `taskbar::is_hidden`): it goes

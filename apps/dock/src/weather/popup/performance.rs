@@ -184,6 +184,7 @@ fn measure_weather_retained_ui_in_release() -> Result<()> {
             scale: context.scale,
             language: context.language,
             temperature_unit: Default::default(),
+            style: Default::default(),
             revision: 0,
         },
         &card_model,

@@ -30,6 +30,7 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::Ime::ISC_SHOWUICOMPOSITIONWINDOW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LBUTTON, VK_NEXT, VK_OEM_COMMA,
     VK_PRIOR, VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
@@ -42,7 +43,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     SetForegroundWindow, SetPropW, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
     TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCHAR, WM_SYSCOMMAND,
     WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -52,6 +54,7 @@ use crate::contents;
 use crate::dictionary::{self, Definition, Dictionary};
 use crate::history::History;
 use crate::icons::{self, Loaded};
+use crate::ime;
 use crate::index;
 use crate::input::{self, Edit, Typing, key_down};
 use crate::launchpad::{Hidden, Pins, Slot};
@@ -64,9 +67,9 @@ use crate::state::{DROP_MS, HOLD_MS, Held, Launch};
 use crate::strings::{self, Strings};
 use crate::textfield::TextField;
 use crate::uninstall::{self, Removal};
-use crate::winkey::WinKey;
 use crate::{dates, hotkey, shell, surface};
 use muelle_shell::tiles;
+use muelle_shell::winkey::WinKey;
 
 mod launch;
 
@@ -74,6 +77,8 @@ const WM_APP_INDEX: u32 = WM_APP + 2;
 const WM_APP_ICON: u32 = WM_APP + 3;
 const WM_APP_CONTENTS: u32 = WM_APP + 5;
 const WM_APP_DICTIONARY: u32 = WM_APP + 6;
+/// What Start shows has been read for the launcher.
+const WM_APP_START: u32 = WM_APP + 7;
 const DICTIONARY_CACHE_LIMIT: usize = 128;
 
 /// The tallest a full definition gets before it scrolls.
@@ -162,6 +167,8 @@ enum Action {
     Redraw,
     /// Hide the window, then open the target.
     Open(String),
+    /// Hide the window, then focus an existing window of the app or launch it (#244).
+    OpenApp(String),
     Reveal(String),
     RunAsAdmin(String),
     Uninstall(Removal),
@@ -204,6 +211,10 @@ struct App {
     wheel: i32,
     turned: Option<Instant>,
     pins: Pins,
+    /// What Start showed when last read, and the way to read it again.
+    start: launch::StartView,
+    start_requests: Sender<()>,
+    start_views: Receiver<launch::StartView>,
     /// The dock's pinned apps, suggested to the launcher.
     dock_pins: Vec<String>,
     /// The dock's process, whose windows stay above the launcher.
@@ -254,8 +265,9 @@ struct App {
     max_rows: usize,
     max_panel: f32,
 
-    /// The shortcut that was actually registered.
+    /// The shortcut currently in effect.
     hotkey: Option<Hotkey>,
+    hotkey_suspended: bool,
     /// The wallpaper behind the launcher, while it is open over one.
     mirror: Option<Mirror>,
     /// Set while the Windows key opens the launcher.
@@ -267,6 +279,9 @@ struct App {
     caret_visible: bool,
     last_mouse: (i32, i32),
     typing: Typing,
+    /// How many characters before the caret an input method is still
+    /// composing (see `ime`).
+    composed: usize,
 }
 
 thread_local! {
@@ -369,13 +384,13 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
     let (indexer, index_updates) = spawn_indexer(window);
     let (icon_requests, icon_results) = icons::spawn(window, WM_APP_ICON);
     let (content_requests, content_responses) = contents::spawn(window, WM_APP_CONTENTS);
+    let (start_requests, start_views) = launch::spawn_start_reader(window, WM_APP_START);
     let strings = strings::for_language(config.language);
     let appearance = config.appearance;
     let tiles = chosen_tiles(&config);
     let dock_pins = config.pinned;
     let config = config.search;
     let look = look(&config, appearance, tiles);
-    let registered = hotkey::register(window, config.shortcut());
     let history_path = config_path.with_file_name("search-history.tsv");
     let host_backdrop = init_window_style(window);
     let mut app = App {
@@ -403,6 +418,9 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
         wheel: 0,
         turned: None,
         pins: Pins::load(history_path.with_file_name("launchpad-pins.txt")),
+        start: launch::StartView::default(),
+        start_requests,
+        start_views,
         dock_pins,
         dock,
         apps: index::settings(strings),
@@ -433,7 +451,8 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
         window_size: (1, 1),
         max_rows: MAX_ROWS,
         max_panel: MAX_PANEL,
-        hotkey: registered,
+        hotkey: None,
+        hotkey_suspended: false,
         mirror: None,
         win_key: None,
         scale: 1.0,
@@ -442,8 +461,13 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
         caret_visible: true,
         last_mouse: (0, 0),
         typing: Typing::default(),
+        composed: 0,
     };
-    app.watch_win_key();
+    app.sync_hotkey();
+    // Start's pins are there for the launcher's first opening.
+    if app.config.launchpad() {
+        app.read_start();
+    }
     app.rebuild_index(true);
     app.look.glass = effective_glass(
         app.look.glass,
@@ -573,14 +597,56 @@ fn style_window(window: HWND, look: Look, host_backdrop: bool, auto_theme: bool)
 }
 
 impl App {
-    /// Takes the Windows key for the launcher, or gives it back, as the
-    /// settings say.
-    fn watch_win_key(&mut self) {
-        let wanted = self.config.windows_key && self.config.style != SearchStyle::Spotlight;
-        if !wanted {
+    /// Takes the Windows key (for Launchpad) and/or `Win+S` (for Spotlight),
+    /// or gives them back.
+    fn watch_win_key(&mut self, search: bool) {
+        let tap = self
+            .config
+            .launchpad()
+            .then_some(search_link::SHOW_LAUNCHPAD);
+        let search_msg = search.then_some(search_link::HOTKEY);
+        if tap.is_none() && search_msg.is_none() {
             self.win_key = None;
-        } else if self.win_key.is_none() {
-            self.win_key = WinKey::watch(self.window);
+            return;
+        }
+        if self
+            .win_key
+            .as_ref()
+            .is_some_and(|hook| !hook.watches(tap, search_msg))
+        {
+            self.win_key = None;
+        }
+        if self.win_key.is_none() {
+            self.win_key = WinKey::watch_with_search(self.window, tap, search_msg);
+        }
+    }
+
+    /// Claims the shortcut, or releases it while Settings records a new one.
+    fn sync_hotkey(&mut self) {
+        let shortcut = self.config.shortcut();
+        let search =
+            !self.hotkey_suspended && self.config.spotlight() && shortcut == Hotkey::WINDOWS_SEARCH;
+        self.watch_win_key(search);
+        if self.hotkey_suspended {
+            hotkey::unregister(self.window);
+            self.hotkey = None;
+        } else if search {
+            hotkey::unregister(self.window);
+            let tap = self
+                .config
+                .launchpad()
+                .then_some(search_link::SHOW_LAUNCHPAD);
+            self.hotkey = if self
+                .win_key
+                .as_ref()
+                .is_some_and(|hook| hook.watches(tap, Some(search_link::HOTKEY)))
+            {
+                Some(shortcut)
+            } else {
+                hotkey::fallback(self.window)
+            };
+        } else {
+            self.hotkey = hotkey::claim(self.window, &self.config);
         }
     }
 
@@ -592,12 +658,8 @@ impl App {
         self.appearance = config.appearance;
         self.tiles = chosen_tiles(&config);
         self.dock_pins = config.pinned;
-        let shortcut_changed = config.search.shortcut() != self.config.shortcut();
         self.config = config.search;
-        if shortcut_changed || self.hotkey.is_none() {
-            self.hotkey = hotkey::register(self.window, self.config.shortcut());
-        }
-        self.watch_win_key();
+        self.sync_hotkey();
         if language_changed {
             // The settings pages are listed under their translated names.
             self.apps.retain(|entry| entry.kind != Kind::Setting);
@@ -924,6 +986,7 @@ impl App {
         }
         self.caret_visible = true;
         self.typing = Typing::default();
+        self.composed = 0;
 
         let mut cursor = POINT::default();
         let mut info = MONITORINFO {
@@ -1071,7 +1134,7 @@ impl App {
         }
     }
 
-    fn activate(&mut self, reveal: bool) -> Action {
+    fn activate(&mut self, reveal: bool, force_new: bool) -> Action {
         self.ensure_search_current();
         let Some(row) = self.rows.get(self.selected) else {
             return Action::None;
@@ -1105,6 +1168,8 @@ impl App {
         self.field.clear();
         if reveal {
             Action::Reveal(entry.target)
+        } else if entry.kind == Kind::App && !force_new {
+            Action::OpenApp(entry.target)
         } else {
             Action::Open(entry.target)
         }
@@ -1164,7 +1229,7 @@ impl App {
                 self.field.clear();
                 self.edited()
             }
-            VK_RETURN => self.activate(control),
+            VK_RETURN => self.activate(control, key_down(VK_SHIFT)),
             VK_UP => self.move_selection(-1),
             VK_DOWN => self.move_selection(1),
             VK_TAB => self.move_selection(if key_down(VK_SHIFT) { -1 } else { 1 }),
@@ -1206,6 +1271,13 @@ impl App {
             }
             None => (x, y),
         }
+    }
+
+    /// The input method's text, in place of what it was composing so far.
+    fn ime_composition(&mut self, composition: ime::Composition) -> Action {
+        self.composed = ime::apply(&mut self.field, self.composed, composition);
+        self.caret_visible = true;
+        self.edited()
     }
 
     /// The row under a mouse message, if any.
@@ -1267,7 +1339,7 @@ impl App {
                 if self.rows[row].entry.kind == Kind::FullDefinition {
                     return Action::Redraw;
                 }
-                self.activate(key_down(VK_CONTROL))
+                self.activate(key_down(VK_CONTROL), key_down(VK_SHIFT))
             }
             None => Action::None,
         }
@@ -1369,12 +1441,12 @@ fn show(window: HWND, launcher: bool) {
 /// Puts the dock back above the launcher, now and for a moment afterwards: a
 /// dock that was hidden slides in only once the launcher is in front.
 fn keep_below_dock(window: HWND) {
-    let dock = with_app(|app| {
+    let target = with_app(|app| {
         app.raises = RAISE_TIMES;
-        app.dock
+        (app.dock, app.mirror.as_ref().map(Mirror::hwnd))
     });
-    if let Some(dock) = dock {
-        launch::raise(dock);
+    if let Some((dock, mirror)) = target {
+        launch::place_below_dock(dock, window, mirror);
         // SAFETY: A timer on our own window.
         unsafe {
             SetTimer(Some(window), RAISE_TIMER, RAISE_EVERY_MS, None);
@@ -1398,6 +1470,8 @@ fn animations_on() -> bool {
 }
 
 fn hide(window: HWND) {
+    // A word left half composed would come back on showing.
+    ime::cancel(window);
     // SAFETY: A query on our own window.
     let visible = unsafe { IsWindowVisible(window).as_bool() };
     // The launcher fades out first; asking again meanwhile changes nothing.
@@ -1469,6 +1543,7 @@ fn rest(window: HWND) {
         && with_app(|app| {
             app.narrowing.clear();
             app.renderer.release();
+            app.forget_launcher_icons();
         })
         .is_some();
     if released {
@@ -1517,7 +1592,7 @@ fn reload(window: HWND) {
             && config.appearance == app.appearance
             && chosen_tiles(&config) == app.tiles
             && std::ptr::eq(strings::for_language(config.language), app.strings)
-            && app.hotkey.is_some();
+            && app.hotkey.is_some() == app.config.spotlight();
         if !same {
             app.apply(config);
         }
@@ -1548,7 +1623,10 @@ fn suspend_hotkey(window: HWND, suspend: bool) {
         let _ = KillTimer(Some(window), RESUME_TIMER);
     }
     if suspend {
-        hotkey::unregister(window);
+        with_app(|app| {
+            app.hotkey_suspended = true;
+            app.sync_hotkey();
+        });
         // SAFETY: As above.
         unsafe {
             SetTimer(Some(window), RESUME_TIMER, RESUME_AFTER_MS, None);
@@ -1556,7 +1634,10 @@ fn suspend_hotkey(window: HWND, suspend: bool) {
     } else {
         // The new shortcut may have been saved while this one was released.
         reload(window);
-        with_app(|app| app.hotkey = hotkey::register(window, app.config.shortcut()));
+        with_app(|app| {
+            app.hotkey_suspended = false;
+            app.sync_hotkey();
+        });
     }
 }
 
@@ -1623,6 +1704,13 @@ fn perform(window: HWND, action: Action) {
             shell::open(target);
             hide(window);
         }
+        Action::OpenApp(target) => {
+            hand_over_foreground();
+            if !shell::focus_existing_app(&target) {
+                shell::open(target);
+            }
+            hide(window);
+        }
         Action::Reveal(path) => {
             hand_over_foreground();
             shell::reveal(path);
@@ -1656,6 +1744,7 @@ fn wakes(message: u32) -> bool {
     matches!(
         message,
         WM_APP_INDEX
+            | WM_APP_START
             | WM_APP_ICON
             | WM_APP_CONTENTS
             | WM_APP_DICTIONARY
@@ -1664,10 +1753,12 @@ fn wakes(message: u32) -> bool {
             | search_link::REBUILD_INDEX
             | search_link::CLEAR_HISTORY
             | search_link::STATUS
+            | search_link::HOTKEY
     )
 }
 
-/// What the shortcut and the menu bar's button open.
+/// What the menu bar's button opens: the search window, or the launcher
+/// when it is alone. The shortcut is claimed only for the search window.
 fn opening() -> Action {
     match with_app(|app| app.config.style) {
         Some(SearchStyle::Launchpad) => Action::Launch,
@@ -1678,7 +1769,7 @@ fn opening() -> Action {
 /// Handles a message, returning `None` to fall back to the default handling.
 fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     let action = match message {
-        WM_HOTKEY => {
+        WM_HOTKEY | search_link::HOTKEY => {
             let open =
                 unsafe { IsWindowVisible(window).as_bool() && GetForegroundWindow() == window };
             if open { Action::Hide } else { opening() }
@@ -1718,6 +1809,7 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
             return Some(LRESULT(search_link::encode_hotkey(hotkey)));
         }
         WM_APP_INDEX => with_app(App::receive_index)?,
+        WM_APP_START => with_app(App::receive_start)?,
         WM_APP_ICON => with_app(App::receive_icons)?,
         WM_APP_CONTENTS => with_app(App::receive_contents)?,
         WM_APP_DICTIONARY => with_app(App::receive_dictionary)?,
@@ -1783,11 +1875,11 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
             Action::Redraw
         })?,
         WM_TIMER if wparam.0 == RAISE_TIMER => {
-            let (dock, left) = with_app(|app| {
+            let (dock, mirror, left) = with_app(|app| {
                 app.raises = app.raises.saturating_sub(1);
-                (app.dock, app.raises)
+                (app.dock, app.mirror.as_ref().map(Mirror::hwnd), app.raises)
             })?;
-            launch::raise(dock);
+            launch::place_below_dock(dock, window, mirror);
             if left == 0 {
                 // SAFETY: Our own timer.
                 unsafe {
@@ -1828,6 +1920,36 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
         }
         WM_KEYUP if wparam.0 == usize::from(VK_CONTROL.0) => Action::Redraw,
         WM_CHAR => with_app(|app| app.character(wparam.0 as u16))?,
+        // Input methods (Vietnamese Telex, Japanese): the field shows what is
+        // being composed, so Windows' floating composition window stays away.
+        WM_IME_SETCONTEXT => {
+            let shown = LPARAM(lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize));
+            // SAFETY: Default handling for our own window, with that one flag off.
+            return Some(unsafe { DefWindowProcW(window, message, wparam, shown) });
+        }
+        WM_IME_STARTCOMPOSITION => {
+            let scale = with_app(|app| app.scale)?;
+            ime::place_candidates(
+                window,
+                (render::TEXT_LEFT * scale) as i32,
+                (render::BAR_HEIGHT * scale) as i32,
+            );
+            return Some(LRESULT(0));
+        }
+        // Handled here, not by default: that would also send the result again
+        // as WM_CHAR.
+        WM_IME_COMPOSITION => {
+            let composition = ime::read(window, lparam.0 as u32);
+            with_app(|app| app.ime_composition(composition))?
+        }
+        // Ended without a result (cancelled): what was composing goes.
+        WM_IME_ENDCOMPOSITION => with_app(|app| {
+            if app.composed == 0 {
+                Action::None
+            } else {
+                app.ime_composition(ime::Composition::default())
+            }
+        })?,
         WM_MOUSEMOVE => with_app(|app| {
             let (x, y) = app.point(lparam);
             if app

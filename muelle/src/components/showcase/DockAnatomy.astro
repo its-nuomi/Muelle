@@ -27,7 +27,7 @@ const columns: (AnatomyGroup | "divider")[] = anatomy.flatMap((group) =>
                 {column.tiles.map((tile) =>
                   tile.kind === "app" ? (
                     <span class="anatomy-tile">
-                      <Image src={tile.icon} alt={tile.label} width={128} height={128} />
+                      <Image src={tile.icon} alt={tile.label} class="size-full" />
                       {tile.open && <i class="anatomy-dot" aria-hidden="true" />}
                     </span>
                   ) : tile.kind === "start" ? (

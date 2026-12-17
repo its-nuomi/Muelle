@@ -1,9 +1,12 @@
 mod flyouts;
 mod panels;
-pub use panels::{Origin, follow_panel};
+pub use panels::{Origin, Side, StartAnchor, follow_panel};
 
 use std::{
-    sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicIsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -281,6 +284,41 @@ fn tap(keys: &[VIRTUAL_KEY]) {
     }
 }
 
+/// Opens Start beside the dock icon at `anchor`, on that icon's display.
+pub fn open_start_menu_from(anchor: StartAnchor) {
+    panels::arm_start(anchor);
+    open_start_menu();
+}
+
+/// Whether `window` is Start's own window, which Windows shows (uncloaks)
+/// when Start opens and hides (cloaks) when it closes.
+pub fn is_start_window(window: HWND) -> bool {
+    panels::is_start_window(window)
+}
+
+/// Whether Start is showing, for a check after a show or hide event of its
+/// window was missed.
+pub fn start_is_shown() -> bool {
+    panels::start_is_shown()
+}
+
+/// A point on the display Start shows on.
+pub fn start_point() -> Option<POINT> {
+    panels::start_point()
+}
+
+/// A window was hidden (`EVENT_OBJECT_CLOAKED`): Start's host goes back to
+/// where Windows keeps it, if Start was opened on another display.
+pub fn start_hidden(window: HWND) {
+    panels::start_hidden(window);
+}
+
+/// Puts Start's host back where Windows keeps it, when the dock starts or
+/// exits.
+pub fn restore_start_menu() {
+    panels::restore_start();
+}
+
 /// Opens the Windows Start menu, or closes it if it is open, as the Windows
 /// key does. It asks the taskbar for it directly: a simulated Windows key
 /// did nothing after a click on the dock with no window open, only the
@@ -408,22 +446,6 @@ pub fn open_network_list() {
     }
 }
 
-/// Windows' Network & internet settings.
-pub fn open_network_settings() {
-    let _ = open("ms-settings:network");
-}
-
-/// Windows' Wi-Fi settings.
-pub fn open_wifi_settings() {
-    let _ = open("ms-settings:network-wifi");
-}
-
-/// Windows' location settings, where desktop apps are let list Wi-Fi
-/// networks.
-pub fn open_location_settings() {
-    let _ = open("ms-settings:privacy-location");
-}
-
 /// Shows the desktop, or brings the windows back: what the taskbar's corner
 /// button does (Win+D).
 pub fn show_desktop() {
@@ -434,6 +456,9 @@ pub fn show_desktop() {
 /// notification area has keyboard focus even if the taskbar was already
 /// foreground before the click.
 const HIDDEN_ICONS_SETTLE: Duration = Duration::from_millis(50);
+/// If a cold Windows 11 XAML taskbar was still moving keyboard focus to the
+/// chevron when the first Space arrived, send one retry once it settles.
+const HIDDEN_ICONS_RETRY: Duration = Duration::from_millis(220);
 /// How long Win+B may take to give the taskbar the focus at all; past it the
 /// key that opens the flyout is not sent, since it would reach another app.
 const HIDDEN_ICONS_FOCUS_WAIT: Duration = Duration::from_millis(800);
@@ -460,6 +485,16 @@ fn hidden_icons_timings(animations: bool) -> (Duration, Duration) {
         (Duration::ZERO, Duration::ZERO)
     }
 }
+
+fn should_retry_hidden_icons(
+    appeared: bool,
+    retried: bool,
+    closing: bool,
+    elapsed: Duration,
+    taskbar_focused: bool,
+) -> bool {
+    !appeared && !retried && !closing && elapsed >= HIDDEN_ICONS_RETRY && taskbar_focused
+}
 /// The notification area's hidden icons, the taskbar's "^" button: Win+B
 /// moves the focus to that button and Space opens it. Not Enter: the button
 /// opens on Enter's key-down, the flyout then puts the focus on its first
@@ -477,17 +512,7 @@ fn hidden_icons_timings(animations: bool) -> (Duration, Duration) {
 pub fn toggle_hidden_icons(anchor: (i32, i32)) {
     let was_open = OVERFLOW_OPEN_AT_PRESS.swap(false, Ordering::Relaxed);
     if let Some(flyout) = open_overflow() {
-        // SAFETY: Focuses the flyout so that Escape reaches it and not the
-        // app the user was working in.
-        unsafe {
-            if GetForegroundWindow() != flyout {
-                bring_to_front(flyout);
-            }
-            if GetForegroundWindow() == flyout {
-                veil_closing(flyout);
-                tap(&[VK_ESCAPE]);
-            }
-        }
+        dismiss_overflow(flyout);
         return;
     }
     if was_open {
@@ -498,6 +523,7 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
     // leave it there until Enter has opened the flyout.
     // Publish the new anchor before Win+B can generate show/location events.
     HELD_FLYOUT.store(0, Ordering::Relaxed);
+    clear_overflow_origin();
     HELD_ANCHOR.store(pack(anchor), Ordering::Relaxed);
     CLOSING_FLYOUT.store(false, Ordering::Relaxed);
     FLYOUT_FOCUSED.store(false, Ordering::Relaxed);
@@ -538,6 +564,8 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
         // The show event identifies the actual instance. A retained, hidden
         // panel from another display must not take ownership of the veil.
         tap(&[VK_SPACE]);
+        let space_sent = Instant::now();
+        let mut retried_space = false;
         let (veil_duration, fade_duration) =
             hidden_icons_timings(crate::system::animations_enabled());
         let until = Instant::now() + HIDDEN_ICONS_HOLD;
@@ -559,6 +587,16 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
                 HELD_FLYOUT.store(flyout.0 as isize, Ordering::Relaxed);
                 keep_under(flyout, anchor);
                 appeared.get_or_insert_with(Instant::now);
+            } else if should_retry_hidden_icons(
+                appeared.is_some(),
+                retried_space,
+                CLOSING_FLYOUT.load(Ordering::Relaxed),
+                space_sent.elapsed(),
+                // SAFETY: Read-only foreground check so Space never reaches another app.
+                crate::taskbar::is_taskbar(unsafe { GetForegroundWindow() }),
+            ) {
+                retried_space = true;
+                tap(&[VK_SPACE]);
             }
             // Once faded in, the veil is no longer this opening's: closing
             // the flyout veils it again (`veil_closing`), and must stay so.
@@ -584,9 +622,162 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
     });
 }
 
+/// Closes `flyout` as Escape does, which it hears only in front.
+fn dismiss_overflow(flyout: HWND) -> bool {
+    // SAFETY: Focuses the flyout so that Escape reaches it and not the app
+    // the user was working in.
+    unsafe {
+        if GetForegroundWindow() != flyout {
+            bring_to_front(flyout);
+        }
+        if GetForegroundWindow() != flyout {
+            return false;
+        }
+    }
+    veil_closing(flyout);
+    tap(&[VK_ESCAPE]);
+    true
+}
+
+/// Closes the hidden-icons flyout, if open, before the menu bar opens
+/// another menu or panel, as one taskbar flyout closes another. The flyout
+/// never loses the focus to the menu bar, which takes none, so it would stay
+/// open behind. Waits, a few frames at most, until it is gone: the Escape
+/// that closes it must not reach the menu opening next.
+pub fn close_hidden_icons() {
+    let Some(flyout) = open_overflow() else {
+        return;
+    };
+    if !dismiss_overflow(flyout) {
+        return;
+    }
+    let started = Instant::now();
+    // SAFETY: Read-only check of a window that may be gone.
+    while unsafe { IsWindowVisible(flyout) }.as_bool() && started.elapsed() < HIDDEN_ICONS_DISMISS {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The most `close_hidden_icons` waits for the flyout to go.
+const HIDDEN_ICONS_DISMISS: Duration = Duration::from_millis(150);
+
 /// The hidden-icons flyout Muelle opened, and the arrow it hangs under.
 static HELD_FLYOUT: AtomicIsize = AtomicIsize::new(0);
 static HELD_ANCHOR: AtomicI64 = AtomicI64::new(0);
+static HELD_ORIGIN: Mutex<Option<OverflowOrigin>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OverflowOrigin {
+    hwnd: isize,
+    dpi: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OverflowPlacement {
+    left: i32,
+    top: i32,
+    size: Option<(i32, i32)>,
+}
+
+fn clear_overflow_origin() {
+    *HELD_ORIGIN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+fn record_overflow_origin(
+    hwnd: isize,
+    dpi: i32,
+    width: i32,
+    height: i32,
+) -> Option<OverflowOrigin> {
+    if width <= 0 || height <= 0 || dpi <= 0 {
+        return None;
+    }
+    let mut guard = HELD_ORIGIN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.is_none_or(|origin| origin.hwnd != hwnd) {
+        *guard = Some(OverflowOrigin {
+            hwnd,
+            dpi,
+            width,
+            height,
+        });
+    }
+    *guard
+}
+
+fn scale_dimension(value: i32, from_dpi: i32, to_dpi: i32) -> i32 {
+    if value <= 0 || from_dpi <= 0 || to_dpi <= 0 || from_dpi == to_dpi {
+        return value;
+    }
+    ((i64::from(value) * i64::from(to_dpi) + i64::from(from_dpi) / 2) / i64::from(from_dpi))
+        .clamp(1, i64::from(i32::MAX)) as i32
+}
+
+/// Computes the target position (and optional DPI-corrected size) for the
+/// hidden-icons flyout under `anchor` on `screen` at `target_scale`.
+///
+/// Moving `TopLevelWindowForOverflowXamlIsland` across displays with different
+/// DPI scales using `SWP_NOSIZE` rescales its XAML Island content without
+/// resizing its host HWND, clipping the right column and bottom edge (#234).
+/// To avoid `WM_DPICHANGED` double-scaling, the first move crosses displays
+/// with `SWP_NOSIZE` positioned for the expected scaled size; once the window's
+/// DPI matches the target display, if Explorer left the HWND stuck at the
+/// origin DPI's dimensions, it is resized in place to match the target DPI.
+fn overflow_layout(
+    rect: RECT,
+    current_dpi: i32,
+    origin: Option<OverflowOrigin>,
+    screen: RECT,
+    target_scale: f32,
+    (center, anchor_top): (i32, i32),
+    is_xaml_island: bool,
+) -> Option<OverflowPlacement> {
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let target_dpi = (target_scale * 96.0).round().max(96.0) as i32;
+    let (layout_size, resize_to) = match origin {
+        Some(origin)
+            if is_xaml_island
+                && origin.dpi > 0
+                && origin.dpi != target_dpi
+                && (width, height) == (origin.width, origin.height) =>
+        {
+            let scaled = (
+                scale_dimension(origin.width, origin.dpi, target_dpi),
+                scale_dimension(origin.height, origin.dpi, target_dpi),
+            );
+            if current_dpi == target_dpi && scaled != (width, height) {
+                (scaled, Some(scaled))
+            } else {
+                (scaled, None)
+            }
+        }
+        _ => ((width, height), None),
+    };
+    let inset = if is_xaml_island {
+        (HIDDEN_ICONS_INSET * target_dpi + 48) / 96
+    } else {
+        0
+    };
+    let margin = (HIDDEN_ICONS_MARGIN * target_dpi + 48) / 96;
+    let (left, top) = panels::position(screen, layout_size, (center, anchor_top - inset), margin);
+    if (rect.left, rect.top) == (left, top) && resize_to.is_none() {
+        return None;
+    }
+    Some(OverflowPlacement {
+        left,
+        top,
+        size: resize_to,
+    })
+}
 
 fn pack((center, top): (i32, i32)) -> i64 {
     (i64::from(center) << 32) | i64::from(top as u32)
@@ -619,6 +810,7 @@ pub fn follow_hidden_icons(window: HWND) {
         keep_under(window, unpack(HELD_ANCHOR.load(Ordering::Relaxed)));
     } else {
         HELD_FLYOUT.store(0, Ordering::Relaxed);
+        clear_overflow_origin();
         FLYOUT_FOCUSED.store(false, Ordering::Relaxed);
     }
 }
@@ -981,8 +1173,9 @@ fn open_overflow() -> Option<HWND> {
     (!found.0.is_null()).then_some(found)
 }
 
-/// Moves `flyout` (keeping its size) so it hangs centred under `anchor`,
-/// inside the display of that menu bar. Does nothing once it is there.
+/// Moves `flyout` so it hangs centred under `anchor`, inside the display of
+/// that menu bar, rescaling its host window if Explorer kept the primary
+/// monitor's pixel dimensions after moving to a display with a different DPI.
 fn keep_under(flyout: HWND, (center, top): (i32, i32)) {
     let _dpi = panels::PhysicalCoordinates::new();
     // The bar's last row of pixels: `top` is its bottom edge.
@@ -997,36 +1190,36 @@ fn keep_under(flyout: HWND, (center, top): (i32, i32)) {
     if unsafe { GetWindowRect(flyout, &mut rect) }.is_err() {
         return;
     }
+    // SAFETY: Read-only; 0 for a window that is gone.
+    let current_dpi = unsafe { GetDpiForWindow(flyout) } as i32;
     let width = rect.right - rect.left;
-    // Windows 10's flyout has no such space.
-    let inset = if crate::tracker::class_name(flyout) == "TopLevelWindowForOverflowXamlIsland" {
-        // SAFETY: Read-only; 0 for a window that is gone, then no inset.
-        HIDDEN_ICONS_INSET * unsafe { GetDpiForWindow(flyout) } as i32 / 96
-    } else {
-        0
-    };
-    let screen = monitor.screen;
-    let (left, top) = panels::position(
-        screen,
-        (width, rect.bottom - rect.top),
-        (center, top - inset),
-        HIDDEN_ICONS_MARGIN,
-    );
-    if (rect.left, rect.top) == (left, top) {
+    let height = rect.bottom - rect.top;
+    let origin = record_overflow_origin(flyout.0 as isize, current_dpi, width, height);
+    let is_xaml_island =
+        crate::tracker::class_name(flyout) == "TopLevelWindowForOverflowXamlIsland";
+    let Some(placement) = overflow_layout(
+        rect,
+        current_dpi,
+        origin,
+        monitor.screen,
+        monitor.scale,
+        (center, top),
+        is_xaml_island,
+    ) else {
         return;
-    }
-    // SAFETY: Moves a window of the same user session; its size and
-    // z-order stay as Windows set them.
-    unsafe {
-        let _ = SetWindowPos(
-            flyout,
-            None,
-            left,
-            top,
+    };
+    let (cx, cy, flags) = match placement.size {
+        Some((w, h)) => (w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS),
+        None => (
             0,
             0,
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-        );
+        ),
+    };
+    // SAFETY: Moves (and, when crossing mixed-DPI displays, DPI-rescales) a
+    // window of the same user session; its z-order stays as Windows set it.
+    unsafe {
+        let _ = SetWindowPos(flyout, None, placement.left, placement.top, cx, cy, flags);
     }
 }
 
@@ -1285,6 +1478,54 @@ mod tests {
             hidden_icons_timings(true),
             (HIDDEN_ICONS_VEIL, HIDDEN_ICONS_FADE)
         );
+    }
+
+    #[test]
+    fn hidden_icons_retries_space_once_only_while_taskbar_stays_focused() {
+        assert!(!should_retry_hidden_icons(
+            false,
+            false,
+            false,
+            Duration::from_millis(100),
+            true,
+        ));
+        assert!(should_retry_hidden_icons(
+            false,
+            false,
+            false,
+            HIDDEN_ICONS_RETRY,
+            true,
+        ));
+        // Never retry if the flyout already appeared, already retried, closing,
+        // or the user focused another window.
+        assert!(!should_retry_hidden_icons(
+            true,
+            false,
+            false,
+            HIDDEN_ICONS_RETRY,
+            true,
+        ));
+        assert!(!should_retry_hidden_icons(
+            false,
+            true,
+            false,
+            HIDDEN_ICONS_RETRY,
+            true,
+        ));
+        assert!(!should_retry_hidden_icons(
+            false,
+            false,
+            true,
+            HIDDEN_ICONS_RETRY,
+            true,
+        ));
+        assert!(!should_retry_hidden_icons(
+            false,
+            false,
+            false,
+            HIDDEN_ICONS_RETRY,
+            false,
+        ));
     }
 
     #[test]
@@ -1632,5 +1873,95 @@ mod tests {
             is_shell_desktop: false,
             covers_monitor: true,
         }));
+    }
+
+    #[test]
+    fn overflow_layout_rescales_stuck_xaml_flyout_on_mixed_dpi_secondary_monitor() {
+        let secondary = RECT {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        let anchor = (3200, 42); // 150% DPI secondary monitor (144 DPI)
+        let origin = Some(OverflowOrigin {
+            hwnd: 1,
+            dpi: 96,
+            width: 184,
+            height: 152,
+        });
+        // Step 1: still on 96 DPI primary monitor -> move without resizing yet
+        // (avoids WM_DPICHANGED double-scaling), centered for 150% size (276x228).
+        let primary_rect = RECT {
+            left: 1700,
+            top: 900,
+            right: 1884,
+            bottom: 1052,
+        };
+        let step1 = OverflowPlacement {
+            left: 3200 - 276 / 2,
+            top: 42 - 18, // 12 * 1.5 = 18 px shadow inset
+            size: None,
+        };
+        assert_eq!(
+            overflow_layout(primary_rect, 96, origin, secondary, 1.5, anchor, true),
+            Some(step1)
+        );
+
+        // Step 2: arrived on 144 DPI secondary monitor, Explorer left HWND at 184x152 ->
+        // resize in place to 276x228.
+        let stuck_rect = RECT {
+            left: step1.left,
+            top: step1.top,
+            right: step1.left + 184,
+            bottom: step1.top + 152,
+        };
+        let step2 = OverflowPlacement {
+            left: step1.left,
+            top: step1.top,
+            size: Some((276, 228)),
+        };
+        assert_eq!(
+            overflow_layout(stuck_rect, 144, origin, secondary, 1.5, anchor, true),
+            Some(step2)
+        );
+
+        // Step 3: now at 276x228 on 144 DPI -> already settled (no-op).
+        let settled = RECT {
+            left: step2.left,
+            top: step2.top,
+            right: step2.left + 276,
+            bottom: step2.top + 228,
+        };
+        assert_eq!(
+            overflow_layout(settled, 144, origin, secondary, 1.5, anchor, true),
+            None
+        );
+
+        // If Explorer already resized the window itself on WM_DPICHANGED, keep its size.
+        let self_resized = RECT {
+            left: step1.left,
+            top: step1.top,
+            right: step1.left + 272,
+            bottom: step1.top + 224,
+        };
+        assert_eq!(
+            overflow_layout(self_resized, 144, origin, secondary, 1.5, anchor, true),
+            Some(OverflowPlacement {
+                left: 3200 - 272 / 2,
+                top: step1.top,
+                size: None,
+            })
+        );
+
+        // Same-DPI move never resizes.
+        assert_eq!(
+            overflow_layout(primary_rect, 96, origin, secondary, 1.0, anchor, true),
+            Some(OverflowPlacement {
+                left: 3200 - 184 / 2,
+                top: 42 - 12,
+                size: None,
+            })
+        );
     }
 }

@@ -49,6 +49,13 @@ impl IslandGeometry {
         }
     }
 
+    pub(super) fn for_island_popup(span: Span, top: f32, look: &Look) -> Self {
+        Self {
+            light: look.island_popup_light(),
+            ..Self::new(span, top, look)
+        }
+    }
+
     pub(super) fn hit(
         self,
         x: f32,
@@ -101,7 +108,7 @@ pub(super) fn available_panel(
         Island::Music => music,
         Island::Usage => usage,
         Island::Volume => volume,
-        Island::Notice | Island::Network | Island::Hint(_) => true,
+        Island::Notice => true,
     })
 }
 

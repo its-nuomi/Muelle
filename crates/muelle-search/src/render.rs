@@ -48,7 +48,7 @@ use muelle_shell::icons::IconImage;
 use muelle_shell::tiles;
 
 /// All sizes are in device independent pixels.
-const BAR_HEIGHT: f32 = 56.0;
+pub(crate) const BAR_HEIGHT: f32 = 56.0;
 /// The row of category chips under the search bar.
 const CHIPS_HEIGHT: f32 = 36.0;
 const CHIP_HEIGHT: f32 = 22.0;
@@ -61,7 +61,7 @@ const COMPACT_ROW_HEIGHT: f32 = 34.0;
 const BOTTOM_PADDING: f32 = 8.0;
 /// Space under the search bar when there are no section headings.
 const TOP_PADDING: f32 = 2.0;
-const TEXT_LEFT: f32 = 58.0;
+pub(crate) const TEXT_LEFT: f32 = 58.0;
 const MARGIN_RIGHT: f32 = 20.0;
 /// Space above and below the text of a full definition.
 const PANEL_PADDING: f32 = 8.0;
@@ -557,6 +557,11 @@ impl Renderer {
 
     pub fn add_icon(&mut self, key: String, icon: Icon) {
         self.icons.insert(key, icon);
+    }
+
+    /// Drops the icons `stays` does not answer for.
+    pub fn retain_icons(&mut self, stays: impl Fn(&str) -> bool) {
+        self.icons.retain(|key, _| stays(key));
     }
 
     pub fn clear_icons(&mut self) {

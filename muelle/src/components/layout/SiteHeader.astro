@@ -1,113 +1,244 @@
 ---
 import { Image } from "astro:assets";
-import logo from "@/assets/brand/muelle-logo.webp";
-import Container from "@/components/layout/Container.astro";
-import Button from "@/components/ui/Button.astro";
+import appIcon from "@/assets/brand/muelle-app.webp";
+import AppTile from "@/components/layout/AppTile.astro";
 import DownloadCount from "@/components/ui/DownloadCount.astro";
 import Icon from "@/components/ui/Icon.astro";
-import { navigation } from "@/data/navigation";
+import {
+  dockApps,
+  downloadApp,
+  githubApp,
+  launchpadApps,
+  optionalDockApps,
+} from "@/data/site-dock";
 import { site } from "@/data/site";
+import "@/styles/site-dock.css";
+
+/** Refraction map of the glass: red bends sideways, green up and down; 0x80 leaves a pixel alone. */
+const lensMap = (axis: "x" | "y", colour: (level: string) => string, edge: number) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" preserveAspectRatio="none"><linearGradient id="g" x1="0" y1="0" x2="${axis === "x" ? 1 : 0}" y2="${axis === "y" ? 1 : 0}"><stop offset="0" stop-color="${colour("ff")}"/><stop offset="${edge}" stop-color="${colour("80")}"/><stop offset="${1 - edge}" stop-color="${colour("80")}"/><stop offset="1" stop-color="${colour("00")}"/></linearGradient><rect width="100" height="100" fill="url(#g)"/></svg>`,
+  )}`;
+const lensX = lensMap("x", (level) => `#${level}0000`, 0.1);
+const lensY = lensMap("y", (level) => `#00${level}00`, 0.32);
 ---
 
-<header class="sticky top-0 z-50 border-b border-line bg-bg/85 backdrop-blur-xl">
-  <Container class="flex h-14 items-center justify-between gap-4">
-    <a href="/" aria-label={`${site.name} home`} class="flex shrink-0 items-center">
-      <Image src={logo} alt={site.name} class="w-50" />
+<header class="site-dock-bar" data-site-dock-bar>
+  <svg class="site-dock-defs" aria-hidden="true" focusable="false">
+    <filter
+      id="siteDockLens"
+      x="0"
+      y="0"
+      width="1"
+      height="1"
+      filterUnits="objectBoundingBox"
+      primitiveUnits="userSpaceOnUse"
+      color-interpolation-filters="sRGB"
+    >
+      <feImage href={lensX} preserveAspectRatio="none" result="lensX"></feImage>
+      <feImage href={lensY} preserveAspectRatio="none" result="lensY"></feImage>
+      <feComposite in="lensX" in2="lensY" operator="arithmetic" k2="1" k3="1" result="lens"
+      ></feComposite>
+      <feDisplacementMap
+        data-site-dock-lens
+        in="SourceGraphic"
+        in2="lens"
+        scale="14"
+        xChannelSelector="R"
+        yChannelSelector="G"></feDisplacementMap>
+    </filter>
+  </svg>
+
+  <nav class="site-dock" aria-label="Main navigation" data-site-dock>
+    <span
+      class="site-dock-video mask-r-from-40% mask-l-from-60% mask-b-from-30% mask-b-to-90%"
+      aria-hidden="true"
+    >
+      <video
+        data-site-dock-video
+        poster="/site-dock-poster.webp"
+        muted
+        loop
+        playsinline
+        preload="none"
+      >
+        <source src="/site-dock-bg.mp4" type="video/mp4" />
+      </video>
+    </span>
+
+    <span class="site-dock-glass" aria-hidden="true">
+      <span class="site-dock-frost"></span>
+      <span class="site-dock-lens"></span>
+      <span class="site-dock-tint"></span>
+      <span class="site-dock-rim"></span>
+    </span>
+
+    <a href="/" class="site-dock-item" data-dock-item data-href="/" aria-label={`${site.name} home`}>
+      <span class="site-dock-icon">
+        <Image src={appIcon} alt="" width={128} height={128} loading="eager" draggable="false" />
+      </span>
+      <span class="site-dock-label" aria-hidden="true">{site.name}</span>
+      <i class="site-dock-dot" aria-hidden="true"></i>
     </a>
 
-    <nav
-      aria-label="Main navigation"
-      class="hidden items-center gap-7 font-mono text-[12px] tracking-[0.08em] text-mute uppercase lg:flex"
+    {
+      dockApps.map(({ label, href, glyph, tint }) => (
+        <a
+          href={href}
+          class="site-dock-item"
+          data-dock-item
+          data-href={href}
+          data-optional={optionalDockApps.has(href) || undefined}
+          aria-label={label}
+        >
+          <span class="site-dock-icon">
+            <AppTile glyph={glyph} tint={tint} />
+          </span>
+          <span class="site-dock-label" aria-hidden="true">
+            {label}
+          </span>
+          <i class="site-dock-dot" aria-hidden="true" />
+        </a>
+      ))
+    }
+
+    <span class="site-dock-divider" aria-hidden="true"></span>
+
+    <a
+      href={githubApp.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="site-dock-item"
+      data-dock-item
+      data-optional
+      aria-label={`${site.name} on GitHub (opens in a new tab)`}
     >
-      {
-        navigation.map(({ label, href }) => (
-          <a
-            href={href}
-            class="transition-colors hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
-          >
-            {label}
-          </a>
-        ))
-      }
-    </nav>
+      <span class="site-dock-icon">
+        <AppTile glyph={githubApp.glyph} tint={githubApp.tint} />
+      </span>
+      <span class="site-dock-label" aria-hidden="true">GitHub</span>
+    </a>
 
-    <div class="flex items-center gap-1">
-      <a
-        href={site.repository}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={`${site.name} on GitHub`}
-        class="squircle-pill p-2 text-fg/80 transition-colors hover:bg-card hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-      >
-        <Icon name="github" size={20} />
-      </a>
-      <Button href={site.download} size="sm" class="ml-1 max-sm:hidden">
-        Download
-        <DownloadCount />
-        <Icon name="arrow-right" size={16} />
-      </Button>
-      <button
-        type="button"
-        data-menu-button
-        aria-expanded="false"
-        aria-controls="mobile-menu"
-        aria-label="Open menu"
-        class="ml-1 squircle-pill p-2 text-fg transition-colors hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
-      >
-        <Icon name="menu" size={20} class="icon-menu" />
-        <Icon name="close" size={20} class="icon-close hidden" />
-      </button>
+    <button
+      type="button"
+      class="site-dock-item"
+      data-dock-item
+      data-launchpad-open
+      aria-haspopup="dialog"
+      aria-keyshortcuts="Control+K Meta+K"
+      aria-label="Apps: every page"
+    >
+      <span class="site-dock-icon">
+        <AppTile glyph="grid" tint="launchpad" />
+      </span>
+      <span class="site-dock-label" aria-hidden="true">
+        Apps
+      </span>
+    </button>
+
+    <a
+      href={downloadApp.href}
+      class="site-dock-item"
+      data-dock-item
+      aria-label={downloadApp.label}
+    >
+      <span class="site-dock-icon">
+        <AppTile glyph={downloadApp.glyph} tint={downloadApp.tint} />
+        <DownloadCount variant="inline" class="site-dock-badge" />
+      </span>
+      <span class="site-dock-label" aria-hidden="true">Download</span>
+    </a>
+  </nav>
+
+  <dialog class="launchpad" aria-label="Apps" data-launchpad>
+    <div class="launchpad-body" data-launchpad-body>
+      <label class="launchpad-search">
+        <Icon name="search" size={14} />
+        <input
+          type="search"
+          placeholder="Search"
+          aria-label="Search Muelle's pages"
+          autocomplete="off"
+          spellcheck="false"
+          data-launchpad-search
+        />
+        <kbd class="launchpad-kbd" data-launchpad-shortcut>Ctrl K</kbd>
+      </label>
+
+      <ul class="launchpad-grid" data-launchpad-grid>
+        <li style="--i: 0">
+          <a href="/" class="launchpad-app" data-launchpad-app data-name={`${site.name} home`}>
+            <span class="launchpad-icon">
+              <Image src={appIcon} alt="" width={160} height={160} draggable="false" />
+            </span>
+            <span class="launchpad-name">{site.name}</span>
+          </a>
+        </li>
+        {
+          launchpadApps.map(({ label, href, glyph, tint, external }, index) => (
+            <li style={`--i: ${index + 1}`}>
+              <a
+                href={href}
+                class="launchpad-app"
+                data-launchpad-app
+                data-name={label}
+                {...(external && { target: "_blank", rel: "noopener noreferrer" })}
+              >
+                <span class="launchpad-icon">
+                  <AppTile glyph={glyph} tint={tint} />
+                </span>
+                <span class="launchpad-name">
+                  {label}
+                  {external && <span class="sr-only"> (opens in a new tab)</span>}
+                </span>
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+      <p class="launchpad-empty" data-launchpad-empty hidden>No Results</p>
     </div>
-  </Container>
+  </dialog>
 
-  <div id="mobile-menu" hidden class="border-t border-line lg:hidden">
-    <Container class="flex flex-col gap-1 py-4">
-      {
-        navigation.map(({ label, href }) => (
-          <a
-            href={href}
-            class="squircle-sm px-2 py-2.5 font-mono text-[12px] tracking-[0.08em] text-mute uppercase transition-colors hover:bg-card hover:text-fg"
-          >
-            {label}
-          </a>
-        ))
-      }
-      <Button href={site.download} class="mt-3">
-        Download for Windows
-        <DownloadCount />
-        <Icon name="arrow-right" size={18} />
-      </Button>
-    </Container>
+  <div class="dock-menu" role="menu" aria-label="Link options" data-dock-menu hidden>
+    <button type="button" role="menuitem" data-dock-action="open">Open</button>
+    <button type="button" role="menuitem" data-dock-action="tab">Open in New Tab</button>
+    <span class="dock-menu-separator" role="separator"></span>
+    <button type="button" role="menuitem" data-dock-action="copy">Copy Link</button>
   </div>
 </header>
 
 <script>
   import { initDownloadCounts } from "@/scripts/downloads";
+  import { initSiteDock } from "@/scripts/site-dock";
 
-  initDownloadCounts();
+  const dockVideo = document.querySelector<HTMLVideoElement>("[data-site-dock-video]");
+  if (dockVideo) {
+    const dockBar = dockVideo.closest<HTMLElement>("[data-site-dock-bar]");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const updateDockVideo = () => {
+      const atTop = window.scrollY <= 0;
+      dockBar?.classList.toggle("has-scrolled", !atTop);
 
-  const button = document.querySelector<HTMLButtonElement>("[data-menu-button]");
-  const panel = document.querySelector<HTMLElement>("#mobile-menu");
-  const menuIcon = button?.querySelector<SVGElement>(".icon-menu");
-  const closeIcon = button?.querySelector<SVGElement>(".icon-close");
+      if (reducedMotion.matches || !atTop) {
+        dockVideo.pause();
+        return;
+      }
 
-  if (button && panel) {
-    const setOpen = (open: boolean) => {
-      button.setAttribute("aria-expanded", String(open));
-      button.setAttribute("aria-label", open ? "Close menu" : "Open menu");
-      panel.hidden = !open;
-      menuIcon?.classList.toggle("hidden", open);
-      closeIcon?.classList.toggle("hidden", !open);
+      if (!dockVideo.paused) return;
+
+      void dockVideo.play().catch((error: unknown) => {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          console.error("Could not play the site dock background video.", error);
+        }
+      });
     };
 
-    button.addEventListener("click", () => setOpen(button.getAttribute("aria-expanded") !== "true"));
-    // Anchors navigate away from the panel, so it must not stay open behind them.
-    panel.addEventListener("click", (event) => {
-      // The click can land on an icon inside the link, so look for the closest anchor.
-      if (event.target instanceof Element && event.target.closest("a")) setOpen(false);
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") setOpen(false);
-    });
+    reducedMotion.addEventListener("change", updateDockVideo);
+    window.addEventListener("scroll", updateDockVideo, { passive: true });
+    updateDockVideo();
   }
+
+  initDownloadCounts();
+  initSiteDock();
 </script>

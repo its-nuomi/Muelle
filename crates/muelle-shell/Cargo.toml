@@ -15,7 +15,6 @@ thiserror.workspace = true
 # `#[implement]` (COM callbacks in `status`) expands to paths in windows-core.
 windows-core.workspace = true
 windows = { workspace = true, features = [
-    "Devices_Radios",
     "Foundation",
     "Wdk_System_Threading",
     "Networking_Connectivity",
@@ -33,7 +32,6 @@ windows = { workspace = true, features = [
     "Win32_Media_Audio_Endpoints",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
-    "Win32_NetworkManagement_WiFi",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
