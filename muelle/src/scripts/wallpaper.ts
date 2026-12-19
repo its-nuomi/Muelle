@@ -35,7 +35,7 @@ export function initWallpaper(root: HTMLElement, reduceMotion: boolean) {
   let shown = Math.floor(Math.random() * urls.length);
   let visible = 0;
 
-  layers[visible].setAttribute("src", urls[shown]);
+  layers[visible].style.backgroundImage = `url("${urls[shown]}")`;
   layers[visible].classList.add("is-active");
 
   // A slideshow is decoration: with reduced motion one picture stays and no timer runs.
@@ -70,7 +70,7 @@ export function initWallpaper(root: HTMLElement, reduceMotion: boolean) {
 
     // Without the decoded picture the fade would reveal an empty layer.
     await preload(urls[nextShown]);
-    incoming.setAttribute("src", urls[nextShown]);
+    incoming.style.backgroundImage = `url("${urls[nextShown]}")`;
     void incoming.offsetWidth;
     incoming.classList.add("is-active");
     layers[visible].classList.remove("is-active");

@@ -60,6 +60,17 @@ pub fn query_main() -> Result<()> {
 pub fn selector() -> Result<String> {
     let mut selectors = Vec::new();
     for profile in protocol::PROFILES {
+        if profile.model == Model::Razer {
+            // Razer exposes its 90-byte feature report on one collection per
+            // dongle (often Generic Desktop Mouse 01:02 or a vendor page).
+            // Discovery stays strictly pinned to exact VID/PID; descriptor
+            // length 91 is validated on metadata-only handles before any I/O.
+            selectors.push(format!(
+                "System.Devices.InterfaceClassGuid:=\"{{4d1e55b2-f16f-11cf-88cb-001111000030}}\" AND System.DeviceInterface.Hid.VendorId:={} AND System.DeviceInterface.Hid.ProductId:={}",
+                profile.vendor, profile.product
+            ));
+            continue;
+        }
         if profile.page == 0 {
             // Only the two exact HyperX revisions whose usage is not fixed in
             // their protocol notes. No global HID enumeration or vendor-wide IO.
@@ -154,7 +165,10 @@ fn decode_response(output: &[u8], paths: &[String]) -> Result<Vec<Reading>> {
                 && r.percent.is_none_or(|n| n <= 100)
                 && match profile.model {
                     Model::Logitech => (1..=profile.slots).contains(&r.slot),
-                    Model::Compx => r.slot == 1 && r.kind == Kind::Mouse,
+                    Model::Compx | Model::Razer => r.slot == 1 && r.kind == Kind::Mouse,
+                    Model::Yichip => {
+                        r.slot == 1 && matches!(r.kind, Kind::Keyboard | Kind::Mouse)
+                    }
                     _ => r.slot == 0 && r.kind == Kind::Headset,
                 }),
         "invalid USB response"
@@ -195,12 +209,15 @@ pub struct Sources {
 }
 impl Sources {
     pub fn add(&mut self, path: String, id: String) {
+        let Some(profile) = protocol::profile_path(&path) else {
+            return;
+        };
         let Some(key) = protocol::receiver_key(&path) else {
             return;
         };
         let path = path.to_ascii_lowercase();
         if let Some(entry) = self.entries.get_mut(&key) {
-            if entry.paths.contains(&path) || entry.paths.len() >= 2 {
+            if entry.paths.contains(&path) || entry.paths.len() >= profile.max_collections() {
                 return;
             }
             self.generation = self.generation.wrapping_add(1);
@@ -367,8 +384,7 @@ impl Sources {
                     diagnostic = Some("USB accessory query recovered".into());
                 }
                 entry.failures = 0;
-                let compx = protocol::profile_path(&response.path)
-                    .is_some_and(|profile| profile.model == Model::Compx);
+                let model = protocol::profile_path(&response.path).map(|profile| profile.model);
                 entry.devices = readings
                     .into_iter()
                     .map(|reading| Held {
@@ -380,12 +396,13 @@ impl Sources {
                             } else {
                                 format!("{}/{}", entry.id, reading.slot)
                             },
-                            name: if compx {
-                                "Compx 2.4 GHz mouse".into()
-                            } else if reading.kind == Kind::Mouse {
-                                "Logitech HID++".into()
-                            } else {
-                                "Wireless headset".into()
+                            name: match (model, reading.kind) {
+                                (Some(Model::Compx), _) => "Compx 2.4 GHz mouse".into(),
+                                (Some(Model::Razer), _) => "Razer wireless mouse".into(),
+                                (Some(Model::Yichip), Kind::Keyboard) => "2.4 GHz keyboard".into(),
+                                (Some(Model::Yichip), _) => "2.4 GHz mouse".into(),
+                                (_, Kind::Mouse | Kind::Keyboard) => "Logitech HID++".into(),
+                                (_, Kind::Headset) => "Wireless headset".into(),
                             },
                             kind: reading.kind,
                             percent: reading.percent,
@@ -776,5 +793,78 @@ mod tests {
         assert_eq!(retry_delay(0), Duration::from_secs(60));
         assert!(retry_delay(1) >= Duration::from_secs(60));
         assert_eq!(retry_delay(255), Duration::from_secs(900));
+    }
+
+    #[test]
+    fn razer_yichip_and_g535_ipc_validation_and_collection_grouping() -> Result<()> {
+        let encode =
+            |result: std::result::Result<Vec<Reading>, String>| serde_json::to_vec(&result);
+
+        // Razer groups multiple HID interfaces into one receiver entry and accepts slot 1 mouse.
+        let razer_mi0 = r"\\?\hid#vid_1532&pid_00c5&mi_00#7&1111&0&0000#{hid-guid}";
+        let razer_mi1 = r"\\?\hid#vid_1532&pid_00c5&mi_01#7&2222&0&0000#{hid-guid}";
+        let mut sources = Sources::default();
+        sources.add(razer_mi0.into(), "razer".into());
+        sources.add(razer_mi1.into(), "razer".into());
+        assert_eq!(sources.entries.len(), 1);
+        let razer_entry = sources.entries.values().next().context("missing razer")?;
+        assert_eq!(razer_entry.paths.len(), 2);
+        let razer_reading = Reading {
+            slot: 1,
+            kind: Kind::Mouse,
+            percent: Some(82),
+        };
+        assert_eq!(
+            decode_response(
+                &encode(Ok(vec![razer_reading.clone()]))?,
+                &[razer_mi0.into()]
+            )?,
+            vec![razer_reading]
+        );
+
+        // Yichip accepts slot 1 keyboard or mouse.
+        let yichip_path = r"\\?\hid#vid_3151&pid_5026&mi_01&col02#7&3333&0&0001#{hid-guid}";
+        let yichip_reading = Reading {
+            slot: 1,
+            kind: Kind::Keyboard,
+            percent: Some(73),
+        };
+        assert_eq!(
+            decode_response(
+                &encode(Ok(vec![yichip_reading.clone()]))?,
+                &[yichip_path.into()]
+            )?,
+            vec![yichip_reading]
+        );
+
+        // G535 accepts slot 0 headset.
+        let g535_path = r"\\?\hid#vid_046d&pid_0ac4&mi_03#7&4444&0&0000#{hid-guid}";
+        let g535_reading = Reading {
+            slot: 0,
+            kind: Kind::Headset,
+            percent: Some(50),
+        };
+        assert_eq!(
+            decode_response(
+                &encode(Ok(vec![g535_reading.clone()]))?,
+                &[g535_path.into()]
+            )?,
+            vec![g535_reading]
+        );
+        assert!(
+            decode_response(
+                &encode(Ok(vec![Reading {
+                    slot: 1,
+                    kind: Kind::Headset,
+                    percent: Some(50),
+                }]))?,
+                &[g535_path.into()]
+            )
+            .is_err()
+        );
+
+        let query = selector()?;
+        assert!(query.contains("VendorId:=5426") && query.contains("ProductId:=197"));
+        Ok(())
     }
 }

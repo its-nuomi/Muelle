@@ -463,53 +463,53 @@ export function App() {
     waiting !== null && (!bannerDismissed || updateState.kind !== "available");
 
   return (
-    <div className="window" lang={language} dir={language === "ar" ? "rtl" : "ltr"}>
+    <div className="window" lang={language} dir={language === "ar" || language === "fa" ? "rtl" : "ltr"}>
+      <div className="traffic">
+        <button
+          type="button"
+          className="light light-close"
+          aria-label={t.close}
+          onClick={() => appWindow.close()}
+        >
+          <svg viewBox="0 0 12 12" className="light-icon" aria-hidden="true">
+            <path
+              d="M 3.5 3.5 L 8.5 8.5 M 8.5 3.5 L 3.5 8.5"
+              stroke="#4c0002"
+              strokeWidth="1.2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className="light light-minimize"
+          aria-label={t.minimize}
+          onClick={() => appWindow.minimize()}
+        >
+          <svg viewBox="0 0 12 12" className="light-icon" aria-hidden="true">
+            <path
+              d="M 2.5 6 L 9.5 6"
+              stroke="#995700"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className="light light-zoom"
+          aria-label={t.zoom}
+          onClick={() => appWindow.toggleMaximize()}
+        >
+          <svg viewBox="0 0 12 12" className="light-icon" aria-hidden="true">
+            <path
+              d="M 9.5 2.5 L 9.5 6.5 L 5.5 2.5 Z M 2.5 9.5 L 2.5 5.5 L 6.5 9.5 Z"
+              fill="#006500"
+            />
+          </svg>
+        </button>
+      </div>
       <aside className="sidebar" data-tauri-drag-region>
-        <div className="traffic">
-          <button
-            type="button"
-            className="light light-close"
-            aria-label={t.close}
-            onClick={() => appWindow.close()}
-          >
-            <svg viewBox="0 0 12 12" className="light-icon" aria-hidden="true">
-              <path
-                d="M 3.5 3.5 L 8.5 8.5 M 8.5 3.5 L 3.5 8.5"
-                stroke="#4c0002"
-                strokeWidth="1.2"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="light light-minimize"
-            aria-label={t.minimize}
-            onClick={() => appWindow.minimize()}
-          >
-            <svg viewBox="0 0 12 12" className="light-icon" aria-hidden="true">
-              <path
-                d="M 2.5 6 L 9.5 6"
-                stroke="#995700"
-                strokeWidth="1.3"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="light light-zoom"
-            aria-label={t.zoom}
-            onClick={() => appWindow.toggleMaximize()}
-          >
-            <svg viewBox="0 0 12 12" className="light-icon" aria-hidden="true">
-              <path
-                d="M 9.5 2.5 L 9.5 6.5 L 5.5 2.5 Z M 2.5 9.5 L 2.5 5.5 L 6.5 9.5 Z"
-                fill="#006500"
-              />
-            </svg>
-          </button>
-        </div>
         <nav>
           {SECTIONS.map((id) => (
             <NavItem
@@ -701,7 +701,7 @@ export function App() {
                       ["dark", t.iconStyleDark, undefined],
                       ["tinted", t.iconStyleTinted, undefined],
                     ] as const
-                  ).map(([value, label, hint]) => ({ value, label, hint, preview: <IconStylePreview style={value} tint={config.iconTint ?? ""} /> }))}
+                  ).map(([value, label, hint]) => ({ value, label, hint, preview: <IconStylePreview style={value} tint={config.iconTint ?? ""} tileScale={config.iconTileScale ?? ICON_TILE_SCALE.default} /> }))}
                   onChange={(style) => update(style === "original" ? { iconTiles: false } : { iconTiles: true, iconTileStyle: style })}
                 />
                 <SubRow label={t.iconTint} open={Boolean(config.iconTiles) && config.iconTileStyle === "tinted"}>
@@ -716,7 +716,7 @@ export function App() {
                   stacked
                   label={t.iconTileScale}
                   hint={t.iconTileScaleHint}
-                  open={Boolean(config.iconTiles) && (config.dockDensity ?? "normal") !== "compact"}
+                  open={Boolean(config.iconTiles)}
                 >
                   <div className="slider-with-reset">
                     <Slider
@@ -798,6 +798,13 @@ export function App() {
                     label={t.bounceOnOpen}
                     checked={config.bounceOnOpen}
                     onChange={(bounceOnOpen) => update({ bounceOnOpen })}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="shimmer" />} label={t.dockShimmer} hint={t.dockShimmerHint}>
+                  <Toggle
+                    label={t.dockShimmer}
+                    checked={config.dockShimmer ?? true}
+                    onChange={(dockShimmer) => update({ dockShimmer })}
                   />
                 </Row>
                 <Row icon={<SettingIcon name="mascot" />} label={t.mascot} hint={t.mascotHint}>
@@ -1276,7 +1283,7 @@ export function App() {
                   >
                     <Toggle
                       label={t.menuBarIslandDarkPopups}
-                      checked={config.menuBarIslandDarkPopups ?? false}
+                      checked={config.menuBarIslandDarkPopups ?? true}
                       onChange={(menuBarIslandDarkPopups) => update({ menuBarIslandDarkPopups })}
                     />
                   </SubRow>

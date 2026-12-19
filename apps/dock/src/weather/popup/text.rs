@@ -103,6 +103,16 @@ pub fn text(language: Language) -> Text {
             "강수",
             "오프라인",
         ],
+        Language::Fa => [
+            "ساعت‌های آینده",
+            "روزهای آینده",
+            "امروز",
+            "اکنون",
+            "دمای محسوس",
+            "باد",
+            "باران",
+            "آفلاین",
+        ],
         _ => [
             "Next hours",
             "Next days",
@@ -124,6 +134,7 @@ pub fn text(language: Language) -> Text {
         Language::Ar => "كل ساعة",
         Language::Bn => "প্রতি ঘণ্টা",
         Language::Ko => "시간별",
+        Language::Fa => "ساعتی",
         _ => "Hourly",
     };
     Text {

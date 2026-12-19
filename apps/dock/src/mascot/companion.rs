@@ -325,7 +325,7 @@ impl Companion {
         } else {
             6.0 * cell
         };
-        let hwnd = create_window(rect, owner)?;
+        let hwnd = create_window(rect, owner, place)?;
         // Upright only: a side dock turns the scene, and it takes no pointer.
         let hit = (turn.matrix().is_none())
             .then(|| create_hit_window(owner))

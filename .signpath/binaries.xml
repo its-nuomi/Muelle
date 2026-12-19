@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  SignPath artifact configuration "binaries": the two programs inside the
-  installer, uploaded by .github/workflows/release.yml as one ZIP artifact.
+  SignPath artifact configuration "binaries": the two programs and the genie's
+  hook DLL inside the installer, uploaded by .github/workflows/release.yml as
+  one ZIP artifact.
   Update it in SignPath: Project > Artifact configurations > Edit, slug "binaries".
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
@@ -13,6 +14,9 @@
       <authenticode-sign />
     </pe-file>
     <pe-file path="muelle-settings.exe" product-name="Muelle" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="muelle_hook.dll" product-name="Muelle" product-version="${version}">
       <authenticode-sign />
     </pe-file>
   </zip-file>

@@ -35,6 +35,7 @@
   z-index: 50;
   display: flex;
   justify-content: center;
+  contain: layout style;
   --dock-scale: 1.14;
   --icon: 48px;
   --caption: 16px;
@@ -62,12 +63,11 @@
 
 .site-dock-video {
   position: absolute;
-  inset: calc(-32px * var(--dock-scale)) calc(-102px * var(--dock-scale)) calc(-120px * var(--dock-scale));
+  inset: calc(-32px * var(--dock-scale)) calc(-102px * var(--dock-scale)) calc(-140px * var(--dock-scale));
   border-radius: calc(64px * var(--dock-scale));
   z-index: -2;
   overflow: hidden;
   background: var(--site-dock-glass-tint);
-  filter: blur(1px);
   pointer-events: none;
   transition:
     opacity 0.18s ease,
@@ -88,19 +88,21 @@
 
 /* Auto-hide: the Dock slides up under the screen edge, as macOS hides it. */
 .site-dock-bar.is-hidden .site-dock {
-  transform: translateY(calc(-100% - 1rem));
+  transform: translate3d(0, calc(-100% - 1rem), 0);
   opacity: 0;
   transition:
     transform 0.4s cubic-bezier(0.6, 0, 0.8, 0.4),
     opacity 0.25s ease 0.12s;
 }
 
-/* -- The glass plate: frost, lens, tint and rim, under the icons. */
+/* -- The glass plate: single-pass frost + refraction, tint and rim, under the icons.
+   Expands symmetrically via `--dock-expand` without reflowing any icon or video. */
 .site-dock-glass {
   position: absolute;
-  inset: 0;
+  inset: 0 calc(var(--dock-expand, 0px) * -1);
   z-index: -1;
   border-radius: inherit;
+  contain: layout style;
   box-shadow:
     0 0 0 0.5px rgb(0 0 0 / 0.14),
     0 calc(12px * var(--dock-scale)) calc(32px * var(--dock-scale)) calc(-10px * var(--dock-scale)) rgb(0 0 0 / 0.38),
@@ -111,6 +113,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
+  pointer-events: none;
 }
 
 .site-dock-frost {
@@ -118,10 +121,15 @@
   backdrop-filter: blur(calc(var(--site-dock-glass-blur) * var(--dock-scale))) saturate(180%);
 }
 
-/* Bends the frosted page at the rim (Chromium). Elsewhere the declaration is
-   dropped and the plain frost above remains. */
-.site-dock-lens {
-  backdrop-filter: url(#siteDockLens);
+/* Single-pass frost + refraction on Chromium (one framebuffer readback instead of two).
+   Safari and Firefox keep the hardware-accelerated frost above without dropping blur. */
+@supports (corner-shape: squircle) {
+  .site-dock-frost {
+    backdrop-filter:
+      blur(calc(var(--site-dock-glass-blur) * var(--dock-scale)))
+      saturate(180%)
+      url(#siteDockLens);
+  }
 }
 
 .site-dock-tint {
@@ -157,11 +165,20 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* The part that bounces; the item itself only changes size. */
+/* The part that magnifies (transform: scale) and bounces (WAAPI translate).
+   Growing via GPU transform keeps every item's layout box constant at 60-240 Hz. */
 .site-dock-icon {
   position: absolute;
   inset: 0;
   display: block;
+  transform-origin: 50% 0%;
+}
+
+/* Promote transform layers only while actively magnifying to avoid idle VRAM cost. */
+.site-dock.is-magnifying .site-dock-item,
+.site-dock.is-magnifying .site-dock-label,
+.site-dock.is-magnifying .site-dock-divider {
+  will-change: transform;
 }
 
 .site-dock-icon>img {
@@ -213,12 +230,13 @@
   background: color-mix(in srgb, var(--color-fg) 22%, transparent);
 }
 
-/* Every icon keeps its name in view under it; it follows the icon as it grows. */
+/* Every icon keeps its name in view under it; it follows the icon as it grows
+   via GPU transform without scaling or blurring the font. */
 .site-dock-label {
   position: absolute;
   top: calc(100% + 2px * var(--dock-scale));
   left: 50%;
-  translate: -50% 0;
+  transform: translate3d(-50%, 0, 0);
   color: color-mix(in srgb, var(--color-fg) 68%, transparent);
   font:
     500 calc(10px * var(--dock-scale)) / calc(13px * var(--dock-scale)) var(--font-sans);

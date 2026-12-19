@@ -1,0 +1,23 @@
+[package]
+name = "muelle-hook"
+description = "Tells the Muelle dock a window is about to minimize, before Windows hides it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "muelle_hook"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"

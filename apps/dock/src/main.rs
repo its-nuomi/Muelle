@@ -32,6 +32,7 @@ mod mascot;
 mod media;
 mod menu;
 mod menubar;
+mod minimize_hook;
 mod moments;
 mod multi_window_view;
 mod overlays;

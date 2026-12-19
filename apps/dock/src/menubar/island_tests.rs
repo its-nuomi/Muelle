@@ -332,7 +332,7 @@ fn native_status_items_follow_windows_preferences_without_overrides() -> Result<
         charging: false,
         saver: false,
     });
-    look.accessories = [None, None];
+    look.accessories = [None, None, None];
     look.status.bluetooth_on = false;
     let mut battery_width = [0.0; 2];
     for mask in 0..16 {
@@ -1529,7 +1529,7 @@ fn accessory_opt_out_blocks_startup_resume_and_retry() -> Result<()> {
     assert!(
         bar.look
             .as_ref()
-            .is_some_and(|look| look.accessories == [None, None])
+            .is_some_and(|look| look.accessories == [None, None, None])
     );
     Ok(())
 }
@@ -1541,7 +1541,7 @@ fn accessory_status_ignores_hidden_metadata_and_hides_incomplete_readings() {
         state: State::Ready,
         ..Default::default()
     };
-    assert_eq!(accessory_readings(&snapshot), [None, None]);
+    assert_eq!(accessory_readings(&snapshot), [None, None, None]);
     snapshot.devices = vec![
         Device {
             id: "mouse".into(),
@@ -1559,15 +1559,24 @@ fn accessory_status_ignores_hidden_metadata_and_hides_incomplete_readings() {
             conflicting: false,
             active_audio: true,
         },
+        Device {
+            id: "keyboard".into(),
+            name: "Keyboard".into(),
+            kind: AccessoryKind::Keyboard,
+            percent: Some(84),
+            conflicting: false,
+            active_audio: false,
+        },
     ];
     let before = accessory_readings(&snapshot);
     assert!(before[0].is_some_and(|reading| reading.percent == Some(0)));
     assert!(before[1].is_some_and(|reading| reading.percent.is_none()));
+    assert!(before[2].is_some_and(|reading| reading.percent == Some(84)));
     snapshot.devices[0].name = "New name".into();
     assert!(accessory_readings(&snapshot) == before);
     for state in [State::Loading, State::Unavailable] {
         snapshot.state = state;
-        assert_eq!(accessory_readings(&snapshot), [None, None]);
+        assert_eq!(accessory_readings(&snapshot), [None, None, None]);
     }
 }
 
@@ -1599,7 +1608,7 @@ fn accessory_indicators_render_without_controls_or_popups() -> Result<()> {
                 look.material = material;
                 look.light = light;
                 look.glass = glass;
-                look.accessories = [None, None];
+                look.accessories = [None, None, None];
                 bar.build(&gfx, &look)?;
                 let root: ContainerVisual = bar.surface.Children()?.First()?.Current()?.cast()?;
                 let empty_visuals = root.Children()?.Count()?;
@@ -1613,10 +1622,14 @@ fn accessory_indicators_render_without_controls_or_popups() -> Result<()> {
                         kind: AccessoryKind::Headset,
                         percent: Some(58),
                     }),
+                    Some(AccessoryReading {
+                        kind: AccessoryKind::Keyboard,
+                        percent: Some(91),
+                    }),
                 ];
                 bar.build(&gfx, &look)?;
                 let root: ContainerVisual = bar.surface.Children()?.First()?.Current()?.cast()?;
-                assert_eq!(root.Children()?.Count()?, empty_visuals + 4);
+                assert_eq!(root.Children()?.Count()?, empty_visuals + 6);
                 assert_eq!(bar.zones.len(), controls);
                 assert!(bar.island_hits.is_empty());
                 assert!(bar.outside_click_hook.is_none());

@@ -361,6 +361,21 @@ pub fn link_target(link: &Path) -> Option<String> {
 /// Requires COM to be initialized on the calling thread.
 #[must_use]
 pub fn shortcut_id(link: &Path) -> Option<String> {
+    shortcut_id_with(link, false)
+}
+
+/// Like [`shortcut_id`], for a shortcut dragged onto the dock: shortcuts that
+/// pass arguments to a program (and are neither a browser profile nor a
+/// registered web app) keep their own `.lnk` identity so multiple entries for
+/// the same program with different parameters and icons can coexist.
+///
+/// Requires COM to be initialized on the calling thread.
+#[must_use]
+pub fn dropped_shortcut_id(link: &Path) -> Option<String> {
+    shortcut_id_with(link, true)
+}
+
+fn shortcut_id_with(link: &Path, keep_argument_links: bool) -> Option<String> {
     let (target, arguments) = read_link(link)?;
     let aumid = link_app_id(link);
     let Some(target) = target.filter(|target| Path::new(target).exists()) else {
@@ -385,7 +400,8 @@ pub fn shortcut_id(link: &Path) -> Option<String> {
     {
         return Some(format!("{APPS_FOLDER}{app}"));
     }
-    Some(if is_program(&target) {
+    let collapse_to_program = is_program(&target) && (!keep_argument_links || arguments.is_empty());
+    Some(if collapse_to_program {
         normalize_id(&target)
     } else {
         normalize_id(&link.to_string_lossy())
@@ -584,6 +600,14 @@ pub fn kept_shortcut_for(id: &str) -> Option<String> {
 /// the pin keeps working if the original is moved or deleted.
 fn kept_folder() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("APPDATA")?).join("Muelle\\Pins"))
+}
+
+/// Subfolder of [`kept_folder`] for standalone `.lnk` pins (scripts, documents,
+/// and shortcuts that launch a program with custom arguments). Kept separate
+/// from top-level `Pins` so program-level lookups (`launch_target`,
+/// `kept_shortcut_for`, `forget_shortcut`) never hijack or delete them.
+fn kept_shortcuts_folder() -> Option<PathBuf> {
+    Some(kept_folder()?.join("Shortcuts"))
 }
 
 fn taskbar_folder() -> Option<PathBuf> {
@@ -812,13 +836,29 @@ fn custom_icon_from_location(
 }
 
 /// Pins the shortcut `link`, dropped on the dock, and returns the pin id
-/// ([`shortcut_id`]). When the shortcut is needed to open it (it is the pin
-/// itself, or it carries arguments), Muelle keeps a copy: the pin keeps
-/// working if the original is moved or deleted. One kept shortcut per
-/// program, as on the taskbar: the newest replaces the older one.
+/// ([`dropped_shortcut_id`]). When the shortcut is needed to open it (it is
+/// the pin itself, including program shortcuts with custom arguments, or a web
+/// app shortcut), Muelle keeps a copy so the pin keeps working if the original
+/// is moved or deleted.
 #[must_use]
 pub fn keep_shortcut(link: &Path) -> Option<String> {
-    let id = shortcut_id(link)?;
+    let folder = kept_folder()?;
+    let shortcuts_folder = kept_shortcuts_folder()?;
+    keep_shortcut_in(
+        link,
+        &folder,
+        &shortcuts_folder,
+        taskbar_folder().as_deref(),
+    )
+}
+
+fn keep_shortcut_in(
+    link: &Path,
+    folder: &Path,
+    shortcuts_folder: &Path,
+    taskbar: Option<&Path>,
+) -> Option<String> {
+    let id = dropped_shortcut_id(link)?;
     if crate::browser_profiles::is_profile(&id) {
         return Some(id);
     }
@@ -827,9 +867,8 @@ pub fn keep_shortcut(link: &Path) -> Option<String> {
     if !is_link && arguments.is_empty() {
         return Some(id);
     }
-    let folder = kept_folder()?;
     let parent = link.parent()?;
-    if [Some(&folder), taskbar_folder().as_ref()]
+    if [Some(folder), Some(shortcuts_folder), taskbar]
         .into_iter()
         .flatten()
         .any(|managed| same_path(parent, managed))
@@ -837,9 +876,10 @@ pub fn keep_shortcut(link: &Path) -> Option<String> {
         return Some(id);
     }
     let contents = fs::read(link).ok()?;
-    fs::create_dir_all(&folder).ok()?;
+    let destination = if is_link { shortcuts_folder } else { folder };
+    fs::create_dir_all(destination).ok()?;
     if !is_link {
-        forget_shortcut(&id);
+        forget_shortcut_in(&id, folder, shortcuts_folder);
     }
     let stem = link.file_stem()?.to_string_lossy().into_owned();
     for attempt in 1..100 {
@@ -848,7 +888,7 @@ pub fn keep_shortcut(link: &Path) -> Option<String> {
         } else {
             format!("{stem} ({attempt}).lnk")
         };
-        let kept = folder.join(name);
+        let kept = destination.join(name);
         match fs::read(&kept) {
             Ok(existing) if existing == contents => {}
             Ok(_) => continue,
@@ -869,23 +909,28 @@ pub fn keep_shortcut(link: &Path) -> Option<String> {
 ///
 /// Requires COM to be initialized on the calling thread.
 pub fn forget_shortcut(id: &str) {
-    let Some(folder) = kept_folder() else {
+    let (Some(folder), Some(shortcuts_folder)) = (kept_folder(), kept_shortcuts_folder()) else {
         return;
     };
+    forget_shortcut_in(id, &folder, &shortcuts_folder);
+}
+
+fn forget_shortcut_in(id: &str, folder: &Path, shortcuts_folder: &Path) {
     if crate::tracker::is_shortcut(id) {
         let path = Path::new(id);
         if path
             .parent()
-            .is_some_and(|parent| same_path(parent, &folder))
+            .is_some_and(|parent| same_path(parent, folder) || same_path(parent, shortcuts_folder))
         {
             let _ = fs::remove_file(path);
         }
         return;
     }
-    for link in fs::read_dir(&folder)
+    for link in fs::read_dir(folder)
         .into_iter()
         .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| crate::tracker::is_shortcut(&path.to_string_lossy()))
     {
         if opens(&link, id) {
             let _ = fs::remove_file(link);
@@ -1042,5 +1087,120 @@ mod tests {
         );
         // Missing icon file is ignored cleanly.
         assert_eq!(custom_icon_from_location(exe, "", ico, 0, |_| false), None);
+    }
+
+    #[test]
+    fn dropped_shortcuts_with_different_arguments_keep_distinct_pins_and_icons()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::time::UNIX_EPOCH;
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        };
+
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                // SAFETY: Balances successful initialization on this test thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+        struct Folder(PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        }
+        let _apartment = Apartment;
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root =
+            env::temp_dir().join(format!("muelle-multi-lnk-{}-{unique}", std::process::id()));
+        let desktop = root.join("desktop");
+        let extra = root.join("extra");
+        let pins_dir = root.join("pins");
+        let shortcuts_dir = pins_dir.join("Shortcuts");
+        fs::create_dir_all(&desktop)?;
+        fs::create_dir_all(&extra)?;
+        let _cleanup = Folder(root);
+
+        let exe = desktop.join("editor.exe");
+        fs::write(&exe, [])?;
+        let make_link = |path: &Path, args: &str, icon_index: i32| -> windows::core::Result<()> {
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+                if !args.is_empty() {
+                    link.SetArguments(&HSTRING::from(args))?;
+                }
+                link.SetIconLocation(&HSTRING::from(exe.as_os_str()), icon_index)?;
+                link.cast::<IPersistFile>()?
+                    .Save(&HSTRING::from(path.as_os_str()), true)?;
+            }
+            Ok(())
+        };
+
+        let plain = desktop.join("Editor.lnk");
+        let one = desktop.join("Note1.lnk");
+        let two = desktop.join("Note2.lnk");
+        let same_stem_diff_args = extra.join("Note1.lnk");
+        make_link(&plain, "", 0)?;
+        make_link(&one, "text1.txt", 1)?;
+        make_link(&two, "text2.txt", 2)?;
+        make_link(&same_stem_diff_args, "text3.txt", 3)?;
+
+        // Plain shortcut without arguments still collapses to the program id.
+        let plain_id =
+            keep_shortcut_in(&plain, &pins_dir, &shortcuts_dir, None).ok_or("plain shortcut id")?;
+        assert!(plain_id.ends_with("editor.exe"));
+        assert!(!crate::tracker::is_shortcut(&plain_id));
+
+        // Taskbar shortcut_id keeps existing single-program grouping behavior.
+        let taskbar_id = shortcut_id(&one).ok_or("taskbar shortcut id")?;
+        assert_eq!(taskbar_id, plain_id);
+
+        // Dropped shortcuts with arguments keep distinct managed `.lnk` pin ids.
+        let id1 = keep_shortcut_in(&one, &pins_dir, &shortcuts_dir, None).ok_or("pin 1")?;
+        let id2 = keep_shortcut_in(&two, &pins_dir, &shortcuts_dir, None).ok_or("pin 2")?;
+        let id3 = keep_shortcut_in(&same_stem_diff_args, &pins_dir, &shortcuts_dir, None)
+            .ok_or("pin 3")?;
+        assert!(crate::tracker::is_shortcut(&id1));
+        assert!(crate::tracker::is_shortcut(&id2));
+        assert!(crate::tracker::is_shortcut(&id3));
+        assert_ne!(id1, id2);
+        assert_ne!(id1, id3);
+        assert_ne!(id2, id3);
+
+        // Re-dropping the exact same shortcut reuses its kept copy without duplicating.
+        assert_eq!(
+            keep_shortcut_in(&one, &pins_dir, &shortcuts_dir, None).as_deref(),
+            Some(id1.as_str())
+        );
+
+        // Each kept shortcut preserves its own arguments and icon index.
+        let info1 = read_link_with_icon(Path::new(&id1)).ok_or("read kept 1")?;
+        let info2 = read_link_with_icon(Path::new(&id2)).ok_or("read kept 2")?;
+        let info3 = read_link_with_icon(Path::new(&id3)).ok_or("read kept 3")?;
+        assert_eq!(info1.arguments, "text1.txt");
+        assert_eq!(info2.arguments, "text2.txt");
+        assert_eq!(info3.arguments, "text3.txt");
+        assert_eq!(info1.icon.map(|(_, idx)| idx), Some(1));
+        assert_eq!(info2.icon.map(|(_, idx)| idx), Some(2));
+        assert_eq!(info3.icon.map(|(_, idx)| idx), Some(3));
+
+        // Forgetting the plain program must NOT delete standalone shortcut pins.
+        forget_shortcut_in(&plain_id, &pins_dir, &shortcuts_dir);
+        assert!(Path::new(&id1).exists());
+        assert!(Path::new(&id2).exists());
+        assert!(Path::new(&id3).exists());
+
+        // Forgetting one shortcut removes only that shortcut's kept copy.
+        forget_shortcut_in(&id2, &pins_dir, &shortcuts_dir);
+        assert!(Path::new(&id1).exists());
+        assert!(!Path::new(&id2).exists());
+        assert!(Path::new(&id3).exists());
+        Ok(())
     }
 }

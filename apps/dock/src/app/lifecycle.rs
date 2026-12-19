@@ -40,7 +40,7 @@ use windows::{
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
                 EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
-                EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+                EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
                 FindWindowW, GetMessageW, IDC_ARROW, KillTimer, LoadCursorW, MSG, PM_REMOVE,
                 PeekMessageW, PostMessageW, RegisterClassW, RegisterShellHookWindow,
@@ -500,10 +500,13 @@ pub fn run() -> Result<()> {
         // The hidden-icons flyout as soon as Windows creates or shows it,
         // before it draws at the bottom of the screen (see
         // `launcher::follow_hidden_icons`). The range includes
-        // EVENT_OBJECT_DESTROY, which `on_win_event` ignores.
+        // EVENT_OBJECT_DESTROY, which `on_win_event` ignores. The range
+        // runs to EVENT_OBJECT_NAMECHANGE: Explorer reuses its tooltip
+        // window across hovers, changing its text (and place) without a
+        // fresh SHOW (issue #258).
         let show_hook = SetWinEventHook(
             EVENT_OBJECT_CREATE,
-            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_NAMECHANGE,
             None,
             Some(on_win_event),
             0,
@@ -560,6 +563,8 @@ pub fn run() -> Result<()> {
             let _ = UnhookWinEvent(HWINEVENTHOOK(hook.load(Ordering::Relaxed) as *mut _));
         }
     }
+    // Out of the other programs before the dock is gone.
+    crate::minimize_hook::set_enabled(false);
     // Start opened on another display goes back where Windows keeps it.
     muelle_shell::launcher::restore_start_menu();
     let taking_over = APP.with_borrow_mut(|app| {

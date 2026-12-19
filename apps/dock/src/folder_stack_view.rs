@@ -22,7 +22,10 @@ use windows::{
     },
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
+        System::{
+            LibraryLoader::GetModuleHandleW, SystemServices::MK_LBUTTON,
+            WinRT::Composition::ICompositorDesktopInterop,
+        },
         UI::{
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_BACK, VK_ESCAPE,
@@ -151,6 +154,26 @@ struct CellVisual {
     highlight: SpriteVisual,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pressed {
+    target: HitTarget,
+    at: POINT,
+    /// Whether `GetAsyncKeyState` observed the primary button down on press.
+    /// An elevated foreground window blocks `GetAsyncKeyState` via UIPI, so
+    /// timer ticks must not cancel a live press when async polling reads 0.
+    async_observable: bool,
+}
+
+/// Whether the timer tick should clear `pressed` as a stale press whose
+/// button-up was missed outside the popup.
+fn should_cancel_stale_press(
+    pressed: Option<Pressed>,
+    over_popup: bool,
+    async_primary_down: bool,
+) -> bool {
+    pressed.is_some_and(|press| press.async_observable && !over_popup && !async_primary_down)
+}
+
 pub struct FolderStackView {
     pub root_folder: String,
     hwnd: HWND,
@@ -179,7 +202,7 @@ pub struct FolderStackView {
     opened: Instant,
     animated: bool,
     drawn: Option<Option<HitTarget>>,
-    pressed: Option<(HitTarget, POINT)>,
+    pressed: Option<Pressed>,
     mouse_was_down: bool,
     back_was_down: bool,
     foreground: isize,
@@ -741,7 +764,7 @@ impl FolderStackView {
     pub fn update(&mut self, _gfx: &Gfx) -> Result<()> {
         let elapsed = self.opened.elapsed().as_secs_f32();
         let hovered = self.hit(self.local_cursor()?);
-        let lit = self.pressed.map(|(target, _)| target).or(hovered);
+        let lit = self.pressed.map(|press| press.target).or(hovered);
         let moving = if self.layout.is_fan() {
             let last_start = self.entries.len().saturating_sub(1) as f32 * STAGGER_SECONDS;
             self.animated && elapsed < last_start + OPEN_SECONDS
@@ -757,7 +780,7 @@ impl FolderStackView {
             SetTimer(
                 Some(self.hwnd),
                 TIMER,
-                if moving || self.pressed.is_some() {
+                if moving || self.pressed.is_some_and(|press| press.async_observable) {
                     16
                 } else {
                     50
@@ -860,8 +883,8 @@ impl FolderStackView {
                 WindowFromPoint(point) == self.dock,
             )
         };
-        let inside =
-            over_dock || contains(self.layout.bounds(), point) || contains(self.anchor, point);
+        let over_popup = contains(self.layout.bounds(), point);
+        let inside = over_dock || over_popup || contains(self.anchor, point);
         if escape || (mouse_down && !self.mouse_was_down && !inside) {
             return Ok(false);
         }
@@ -872,7 +895,7 @@ impl FolderStackView {
             return Ok(true);
         }
         self.back_was_down = back;
-        if self.pressed.is_some() && !app::primary_button_down() {
+        if should_cancel_stale_press(self.pressed, over_popup, app::primary_button_down()) {
             self.cancel_press();
         }
         self.update(gfx)?;
@@ -883,7 +906,12 @@ impl FolderStackView {
         let mut point = POINT::default();
         // SAFETY: Valid output buffer for a read-only query.
         unsafe { GetCursorPos(&mut point)? };
-        self.pressed = self.hit(self.to_local(point)).map(|target| (target, point));
+        let async_observable = app::primary_button_down();
+        self.pressed = self.hit(self.to_local(point)).map(|target| Pressed {
+            target,
+            at: point,
+            async_observable,
+        });
         if self.pressed.is_some() {
             // SAFETY: Our own popup window on the UI thread.
             unsafe {
@@ -893,11 +921,20 @@ impl FolderStackView {
         self.update(gfx)
     }
 
-    pub fn drag_started(&self) -> Result<Option<String>> {
-        let Some((HitTarget::Item(index), at)) = self.pressed else {
+    pub fn has_pressed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
+    pub fn drag_started(&self, button_down: bool) -> Result<Option<String>> {
+        let Some(Pressed {
+            target: HitTarget::Item(index),
+            at,
+            ..
+        }) = self.pressed
+        else {
             return Ok(None);
         };
-        if !app::primary_button_down() {
+        if !button_down {
             return Ok(None);
         }
         let mut point = POINT::default();
@@ -912,6 +949,13 @@ impl FolderStackView {
             .flatten())
     }
 
+    pub fn drag_started_from_tick(&self) -> Result<Option<String>> {
+        let Some(press) = self.pressed else {
+            return Ok(None);
+        };
+        self.drag_started(press.async_observable && app::primary_button_down())
+    }
+
     pub fn release(&mut self, gfx: &Gfx) -> Result<StackAction> {
         let point = self.local_cursor()?;
         let pressed = self.pressed.take();
@@ -922,15 +966,15 @@ impl FolderStackView {
             }
         }
         let hit = self.hit(point);
-        match pressed {
-            Some((HitTarget::Back, _)) if hit == Some(HitTarget::Back) => {
+        match pressed.map(|press| press.target) {
+            Some(HitTarget::Back) if hit == Some(HitTarget::Back) => {
                 self.navigate_back(gfx)?;
                 Ok(StackAction::Nothing)
             }
-            Some((HitTarget::OpenExplorer, _)) if hit == Some(HitTarget::OpenExplorer) => {
+            Some(HitTarget::OpenExplorer) if hit == Some(HitTarget::OpenExplorer) => {
                 Ok(StackAction::Open(self.current_folder().to_owned()))
             }
-            Some((HitTarget::Item(index), _)) if hit == Some(HitTarget::Item(index)) => {
+            Some(HitTarget::Item(index)) if hit == Some(HitTarget::Item(index)) => {
                 let Some(entry) = self.entries.get(index).cloned() else {
                     return Ok(StackAction::Nothing);
                 };
@@ -1370,7 +1414,7 @@ unsafe extern "system" fn folder_stack_proc(hwnd: HWND, msg: u32, w: WPARAM, l: 
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER if w.0 == TIMER => app::folder_stack_tick(),
         WM_LBUTTONDOWN => app::folder_stack_press(),
-        WM_MOUSEMOVE => app::folder_stack_moved(),
+        WM_MOUSEMOVE => app::folder_stack_moved((w.0 & MK_LBUTTON.0 as usize) != 0),
         WM_LBUTTONUP => app::folder_stack_release(),
         WM_RBUTTONUP => app::folder_stack_menu(),
         WM_MOUSEWHEEL => {
@@ -1570,5 +1614,26 @@ mod tests {
         assert_eq!(ex_style & WS_EX_LAYERED.0, 0);
         assert_eq!(ex_style & WS_EX_TRANSPARENT.0, 0);
         Ok(())
+    }
+
+    #[test]
+    fn stale_press_cancel_preserves_clicks_under_uipi_and_inside_popup() {
+        let uipi_press = Some(Pressed {
+            target: HitTarget::Item(0),
+            at: POINT { x: 10, y: 10 },
+            async_observable: false,
+        });
+        assert!(!should_cancel_stale_press(uipi_press, true, false));
+        assert!(!should_cancel_stale_press(uipi_press, false, false));
+
+        let observable_press = Some(Pressed {
+            target: HitTarget::Item(0),
+            at: POINT { x: 10, y: 10 },
+            async_observable: true,
+        });
+        assert!(!should_cancel_stale_press(observable_press, true, false));
+        assert!(!should_cancel_stale_press(observable_press, false, true));
+        assert!(should_cancel_stale_press(observable_press, false, false));
+        assert!(!should_cancel_stale_press(None, false, false));
     }
 }

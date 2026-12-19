@@ -1,18 +1,21 @@
 /**
- * The header as a macOS Dock: magnification around the pointer, a bounce when
- * an icon is pressed, the open-app dot on the page or section in view, auto-hide
- * while reading, Launchpad (Ctrl/⌘ K) and a right-click menu.
+ * The header as a macOS Dock: GPU-composited magnification around the pointer,
+ * a bounce when an icon is pressed, the open-app dot on the page or section in
+ * view, auto-hide while reading, Launchpad (Ctrl/⌘ K), ambient video gating
+ * and a right-click menu.
  *
- * Everything is event-driven. The frame loop runs only while icons or the lens
- * are still moving, and the edge listener exists only while the Dock is hidden,
- * so a page left alone costs nothing.
+ * Everything is event-driven and zero-reflow during hover. The frame loop uses
+ * dt-independent exponential smoothing so 60, 120, 144 and 240 Hz displays feel
+ * identical, and stops immediately once settled.
  */
 
-/** Same gaussian as the hero's dock (`dock.ts`), a little calmer for a header. */
 const PEAK_SCALE = 1.55;
 const SIGMA = 70 / 52;
-const EASING = 0.28;
-const SETTLE = 0.05;
+/** Exponential rates (s^-1) matching 0.28 and 0.18 per frame at 60 Hz. */
+const MAGNIFY_RATE = 19.7;
+const LENS_RATE = 11.9;
+const SETTLE_SCALE = 0.001;
+const SETTLE_LENS = 0.05;
 /** Refraction of the glass at rest and under the pointer, in px (`#siteDockLens`). */
 const LENS_REST = 14;
 const LENS_HOVER = 22;
@@ -26,14 +29,48 @@ const SCROLL_INTENT = 8;
 const EDGE_REVEAL = 6;
 const COPIED_MS = 650;
 
+interface DockNode {
+  item: HTMLElement;
+  icon: HTMLElement | null;
+  label: HTMLElement | null;
+  href: string | undefined;
+  isPageLink: boolean;
+}
+
+interface NetworkInformationLike {
+  saveData?: boolean;
+  effectiveType?: string;
+}
+
 export function initSiteDock() {
   const bar = document.querySelector<HTMLElement>("[data-site-dock-bar]");
   const dock = bar?.querySelector<HTMLElement>("[data-site-dock]");
   if (!bar || !dock || dock.dataset.ready === "true") return;
   dock.dataset.ready = "true";
 
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const items = Array.from(dock.querySelectorAll<HTMLElement>("[data-dock-item]"));
+  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let reduceMotion = reducedMotionQuery.matches;
+
+  const nodes: DockNode[] = Array.from(dock.querySelectorAll<HTMLElement>("[data-dock-item]")).map(
+    (item) => {
+      const href = item.dataset.href;
+      return {
+        item,
+        icon: item.querySelector<HTMLElement>(".site-dock-icon"),
+        label: item.querySelector<HTMLElement>(".site-dock-label"),
+        href,
+        isPageLink: Boolean(href && !href.includes("#")),
+      };
+    },
+  );
+  const glass = dock.querySelector<HTMLElement>("[data-site-dock-glass]");
+  const divider = dock.querySelector<HTMLElement>("[data-dock-divider]");
+  const dividerIndex = divider
+    ? nodes.filter(
+        ({ item }) => (item.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      ).length
+    : -1;
+  const dockVideo = dock.querySelector<HTMLVideoElement>("[data-site-dock-video]");
   const launchpad = bar.querySelector<HTMLDialogElement>("[data-launchpad]");
   const menu = bar.querySelector<HTMLElement>("[data-dock-menu]");
 
@@ -44,129 +81,265 @@ export function initSiteDock() {
   const lens = bar.querySelector<SVGElement>("[data-site-dock-lens]");
   const canHover = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
   let resting = restSize();
-  let widths = items.map(() => resting);
-  let centers: number[] = [];
+  const scales = new Float64Array(nodes.length).fill(1);
+  const centers = new Float64Array(nodes.length);
+  const visible = new Uint8Array(nodes.length);
+  const lastDx = new Float64Array(nodes.length);
+  const lastScale = new Float64Array(nodes.length).fill(1);
+  let lastDividerDx = 0;
+  let lastExpand = 0;
+  let lastLensAttr = String(LENS_REST);
+  let layoutDirty = true;
   let pointer: number | null = null;
   let lensScale = LENS_REST;
   let frame = 0;
+  let lastFrameTime = 0;
+  let magnifying = false;
 
+  /**
+   * Computes resting viewport centers from `offsetLeft` / `offsetWidth`, which
+   * ignore CSS transforms so mid-animation resizes or fast pointer re-entry
+   * never corrupt item centers.
+   */
   const measure = () => {
     resting = restSize();
-    centers = items.map((item) => {
-      const rect = item.getBoundingClientRect();
-      return rect.left + rect.width / 2;
-    });
+    const dockRect = dock.getBoundingClientRect();
+    for (let i = 0; i < nodes.length; i += 1) {
+      const { item } = nodes[i];
+      const w = item.offsetWidth;
+      visible[i] = w > 0 ? 1 : 0;
+      centers[i] = dockRect.left + item.offsetLeft + w * 0.5;
+    }
+    layoutDirty = false;
   };
 
-  const step = () => {
-    frame = 0;
-    let moving = false;
-    const sigma = SIGMA * resting;
+  const clearMagnification = () => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      scales[i] = 1;
+      lastScale[i] = 1;
+      lastDx[i] = 0;
+      const { item, icon, label } = nodes[i];
+      item.style.transform = "";
+      if (icon) icon.style.transform = "";
+      if (label) label.style.transform = "";
+    }
+    if (divider && lastDividerDx !== 0) {
+      divider.style.transform = "";
+      lastDividerDx = 0;
+    }
+    if (glass && lastExpand !== 0) {
+      glass.style.removeProperty("--dock-expand");
+      lastExpand = 0;
+    }
+    lensScale = LENS_REST;
+    const restAttr = String(LENS_REST);
+    if (lens && lastLensAttr !== restAttr) {
+      lens.setAttribute("scale", restAttr);
+      lastLensAttr = restAttr;
+    }
+    if (magnifying) {
+      magnifying = false;
+      dock.classList.remove("is-magnifying");
+    }
+  };
 
-    centers.forEach((center, index) => {
-      const distance = pointer === null ? 0 : pointer - center;
-      const target =
-        pointer === null
-          ? resting
-          : resting * (1 + (PEAK_SCALE - 1) * Math.exp(-(distance * distance) / (2 * sigma * sigma)));
-      const delta = target - widths[index];
-      if (Math.abs(delta) > SETTLE) {
-        widths[index] += delta * EASING;
+  const step = (now: number) => {
+    frame = 0;
+    const dt = lastFrameTime > 0 ? Math.min(Math.max((now - lastFrameTime) / 1000, 0.001), 0.05) : 1 / 60;
+    lastFrameTime = now;
+
+    if (layoutDirty) measure();
+
+    const itemAlpha = 1 - Math.exp(-MAGNIFY_RATE * dt);
+    const lensAlpha = 1 - Math.exp(-LENS_RATE * dt);
+    const sigma = SIGMA * resting;
+    const invTwoSigmaSq = 1 / (2 * sigma * sigma);
+
+    let moving = false;
+    let totalExtra = 0;
+
+    for (let i = 0; i < nodes.length; i += 1) {
+      let target = 1;
+      if (pointer !== null && visible[i]) {
+        const d = pointer - centers[i];
+        target = 1 + (PEAK_SCALE - 1) * Math.exp(-(d * d) * invTwoSigmaSq);
+      }
+      const delta = target - scales[i];
+      if (Math.abs(delta) > SETTLE_SCALE) {
+        scales[i] += delta * itemAlpha;
         moving = true;
       } else {
-        widths[index] = target;
+        scales[i] = target;
       }
-    });
+      if (visible[i]) {
+        totalExtra += (scales[i] - 1) * resting;
+      }
+    }
 
     const lensTarget = pointer === null ? LENS_REST : LENS_HOVER;
-    if (Math.abs(lensTarget - lensScale) > 0.05) {
-      lensScale += (lensTarget - lensScale) * 0.18;
+    const lensDelta = lensTarget - lensScale;
+    if (Math.abs(lensDelta) > SETTLE_LENS) {
+      lensScale += lensDelta * lensAlpha;
       moving = true;
     } else {
       lensScale = lensTarget;
     }
-    lens?.setAttribute("scale", lensScale.toFixed(2));
 
-    // Back at rest, the stylesheet owns the size again, so a later breakpoint still applies.
-    const atRest = pointer === null && !moving;
-    items.forEach((item, index) => {
-      item.style.width = atRest ? "" : `${widths[index]}px`;
-      item.style.height = atRest ? "" : `${widths[index]}px`;
-    });
+    if (pointer === null && !moving) {
+      lastFrameTime = 0;
+      clearMagnification();
+      return;
+    }
+
+    if (!magnifying) {
+      magnifying = true;
+      dock.classList.add("is-magnifying");
+    }
+
+    const halfExtra = totalExtra * 0.5;
+    let accum = 0;
+    let dividerDx = 0;
+
+    for (let i = 0; i < nodes.length; i += 1) {
+      if (i === dividerIndex) dividerDx = accum - halfExtra;
+      const { item, icon, label } = nodes[i];
+      if (!visible[i]) continue;
+
+      const s = scales[i];
+      const extra = (s - 1) * resting;
+      const dx = Math.round((accum + extra * 0.5 - halfExtra) * 100) / 100;
+      const roundedS = Math.round(s * 1000) / 1000;
+      accum += extra;
+
+      if (dx !== lastDx[i]) {
+        item.style.transform = dx === 0 ? "" : `translate3d(${dx}px, 0, 0)`;
+        lastDx[i] = dx;
+      }
+      if (roundedS !== lastScale[i]) {
+        if (icon) icon.style.transform = roundedS === 1 ? "" : `scale(${roundedS})`;
+        if (label) {
+          const dy = Math.round(extra * 100) / 100;
+          label.style.transform = dy === 0 ? "" : `translate3d(-50%, ${dy}px, 0)`;
+        }
+        lastScale[i] = roundedS;
+      }
+    }
+
+    if (divider) {
+      const roundedDiv = Math.round(dividerDx * 100) / 100;
+      if (roundedDiv !== lastDividerDx) {
+        divider.style.transform = roundedDiv === 0 ? "" : `translate3d(${roundedDiv}px, 0, 0)`;
+        lastDividerDx = roundedDiv;
+      }
+    }
+
+    if (glass) {
+      const expand = Math.round(halfExtra * 100) / 100;
+      if (expand !== lastExpand) {
+        glass.style.setProperty("--dock-expand", `${expand}px`);
+        lastExpand = expand;
+      }
+    }
+
+    if (lens) {
+      const nextLens = lensScale.toFixed(1);
+      if (nextLens !== lastLensAttr) {
+        lens.setAttribute("scale", nextLens);
+        lastLensAttr = nextLens;
+      }
+    }
 
     if (moving) frame = requestAnimationFrame(step);
+    else lastFrameTime = 0;
   };
 
   const follow = (x: number | null) => {
-    // Sizes move the centres, so an entry measures the resting row once.
-    if (x !== null && pointer === null) {
-      measure();
-      // Settled icons start from today's resting size, which a resize may have changed.
-      if (!frame) widths = items.map(() => resting);
-    }
+    if (reduceMotion) return;
+    if (x !== null && layoutDirty) measure();
     pointer = x;
-    if (!frame) frame = requestAnimationFrame(step);
+    if (!frame) {
+      lastFrameTime = 0;
+      frame = requestAnimationFrame(step);
+    }
   };
 
-  if (canHover && !reduceMotion) {
+  if (canHover) {
     dock.addEventListener(
       "pointermove",
       (event) => {
-        if (event.pointerType === "mouse" && !menuOpen()) follow(event.clientX);
+        if (
+          !reduceMotion &&
+          (event.pointerType === "mouse" || event.pointerType === "pen") &&
+          !menuOpen()
+        ) {
+          follow(event.clientX);
+        }
       },
       { passive: true },
     );
-    dock.addEventListener("pointerleave", () => follow(null));
-    window.addEventListener("resize", () => pointer !== null && measure(), { passive: true });
+    dock.addEventListener("pointerleave", () => {
+      if (pointer !== null) follow(null);
+    });
+    window.addEventListener(
+      "resize",
+      () => {
+        layoutDirty = true;
+      },
+      { passive: true },
+    );
   }
 
   // ------------------------------------------------------------------ Bounce
-  const bounce = (item: HTMLElement) => {
-    const icon = item.querySelector<HTMLElement>(".site-dock-icon");
+  const bounce = (node: DockNode) => {
+    const icon = node.icon;
     if (!icon || reduceMotion || typeof icon.animate !== "function") return;
-    const height = item.getBoundingClientRect().height * BOUNCE_SHARE;
-    // Up fast and easing out, down accelerating, as macOS bounces a launching app.
+    const height = resting * BOUNCE_SHARE;
+    // Animate CSS `translate` so it composes cleanly alongside `transform: scale(...)`.
     icon.animate(
       [
-        { transform: "translateY(0)", easing: "cubic-bezier(0.2, 0.7, 0.3, 1)" },
-        { transform: `translateY(${height}px)`, easing: "cubic-bezier(0.6, 0, 0.8, 0.3)" },
-        { transform: "translateY(0)" },
+        { translate: "0 0", easing: "cubic-bezier(0.2, 0.7, 0.3, 1)" },
+        { translate: `0 ${height}px`, easing: "cubic-bezier(0.6, 0, 0.8, 0.3)" },
+        { translate: "0 0" },
       ],
       { duration: BOUNCE_MS, iterations: 2 },
     );
   };
 
   dock.addEventListener("click", (event) => {
-    const item = event.target instanceof Element ? event.target.closest<HTMLElement>("a[data-dock-item]") : null;
-    // A cross-page link keeps bouncing until the next page replaces this one.
-    if (item) bounce(item);
+    const link = event.target instanceof Element ? event.target.closest<HTMLElement>("a[data-dock-item]") : null;
+    if (!link) return;
+    const node = nodes.find((entry) => entry.item === link);
+    if (node) bounce(node);
   });
 
   // ---------------------------------------------- Open-app dot: where you are
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  let activeHref: string | null | undefined = undefined;
   const setActive = (href: string | null) => {
-    items.forEach((item) => {
-      const active = item.dataset.href !== undefined && item.dataset.href === href;
+    if (href === activeHref) return;
+    activeHref = href;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const { item, href: itemHref, isPageLink } = nodes[i];
+      const active = itemHref !== undefined && itemHref === href;
       item.toggleAttribute("data-active", active);
-      if (item.dataset.href && !item.dataset.href.includes("#")) {
+      if (isPageLink) {
         if (active) item.setAttribute("aria-current", "page");
         else item.removeAttribute("aria-current");
       }
-    });
+    }
   };
 
-  const sectionLinks = items.filter((item) => item.dataset.href?.startsWith("/#"));
+  const sectionLinks = nodes.filter(({ href }) => href?.startsWith("/#"));
   const sections =
     path === "/"
       ? sectionLinks
-          .map((item) => document.getElementById(item.dataset.href?.slice(2) ?? ""))
+          .map(({ href }) => document.getElementById(href?.slice(2) ?? ""))
           .filter((section): section is HTMLElement => section !== null)
       : [];
 
   setActive(path);
   if (sections.length > 0) {
     const inView = new Set<string>();
-    // A section counts once it crosses the middle band of the window.
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
@@ -181,10 +354,77 @@ export function initSiteDock() {
     sections.forEach((section) => observer.observe(section));
   }
 
-  // -------------------------------------------------------------- Auto-hide
+  // ---------------------------------------------- Auto-hide & ambient video
   let hidden = false;
   let lastY = window.scrollY;
+  let lastAtTop: boolean | null = null;
   let scrollFrame = 0;
+  let videoAllowedToLoad = false;
+
+  const connection = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
+  const saveData =
+    connection?.saveData === true ||
+    connection?.effectiveType === "slow-2g" ||
+    connection?.effectiveType === "2g";
+
+  const syncAmbientVideo = () => {
+    const atTop = window.scrollY <= 0;
+    if (atTop !== lastAtTop) {
+      lastAtTop = atTop;
+      bar.classList.toggle("has-scrolled", !atTop);
+    }
+    if (!dockVideo) return;
+
+    const shouldPlay =
+      videoAllowedToLoad &&
+      atTop &&
+      !hidden &&
+      !reduceMotion &&
+      !saveData &&
+      !document.hidden &&
+      launchpad?.open !== true;
+
+    if (!shouldPlay) {
+      if (!dockVideo.paused) dockVideo.pause();
+      return;
+    }
+    if (!dockVideo.paused) return;
+
+    void dockVideo.play().catch((error: unknown) => {
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        console.error("Could not play the site dock background video.", error);
+      }
+    });
+  };
+
+  // Defer downloading the 3.8 MB ambient video until after initial paint so LCP
+  // (fonts, hero image, poster) is never contended.
+  if (dockVideo && !saveData) {
+    const enableVideo = () => {
+      videoAllowedToLoad = true;
+      syncAmbientVideo();
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(enableVideo, { timeout: 1200 });
+    } else {
+      globalThis.setTimeout(enableVideo, 200);
+    }
+  }
+  syncAmbientVideo();
+
+  document.addEventListener("visibilitychange", syncAmbientVideo);
+  reducedMotionQuery.addEventListener("change", (event) => {
+    reduceMotion = event.matches;
+    if (reduceMotion) {
+      pointer = null;
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      clearMagnification();
+    }
+    syncAmbientVideo();
+  });
 
   const revealAtEdge = (event: PointerEvent) => {
     if (event.clientY <= EDGE_REVEAL) show();
@@ -195,12 +435,12 @@ export function initSiteDock() {
     hidden = false;
     bar.classList.remove("is-hidden");
     document.removeEventListener("pointermove", revealAtEdge);
+    syncAmbientVideo();
   };
 
   const hide = () => {
     const busy =
       dock.matches(":hover") ||
-      // Keyboard focus only: a link clicked with the mouse keeps focus too.
       dock.querySelector(":focus-visible") !== null ||
       launchpad?.open === true ||
       menuOpen();
@@ -208,8 +448,10 @@ export function initSiteDock() {
     hidden = true;
     bar.classList.add("is-hidden");
     document.addEventListener("pointermove", revealAtEdge, { passive: true });
+    syncAmbientVideo();
   };
 
+  // Single rAF-throttled scroll handler for both ambient video and auto-hide.
   window.addEventListener(
     "scroll",
     () => {
@@ -222,6 +464,7 @@ export function initSiteDock() {
         else if (delta > SCROLL_INTENT) hide();
         else if (delta < -SCROLL_INTENT) show();
         if (Math.abs(delta) > SCROLL_INTENT || y < HIDE_AFTER) lastY = y;
+        syncAmbientVideo();
       });
     },
     { passive: true },
@@ -232,7 +475,13 @@ export function initSiteDock() {
 
   // ---------------------------------------------------------------- Launchpad
   const search = launchpad?.querySelector<HTMLInputElement>("[data-launchpad-search]") ?? null;
-  const apps = Array.from(launchpad?.querySelectorAll<HTMLAnchorElement>("[data-launchpad-app]") ?? []);
+  const launchItems = Array.from(
+    launchpad?.querySelectorAll<HTMLAnchorElement>("[data-launchpad-app]") ?? [],
+  ).map((app) => ({
+    app,
+    cell: app.parentElement,
+    name: (app.dataset.name ?? "").toLocaleLowerCase(),
+  }));
   const empty = launchpad?.querySelector<HTMLElement>("[data-launchpad-empty]") ?? null;
   const shortcut = bar.querySelector<HTMLElement>("[data-launchpad-shortcut]");
   if (shortcut && /Mac|iPhone|iPad/.test(navigator.platform)) shortcut.textContent = "⌘K";
@@ -240,12 +489,12 @@ export function initSiteDock() {
   const filter = (query: string) => {
     const needle = query.trim().toLocaleLowerCase();
     let shown = 0;
-    apps.forEach((app) => {
-      const match = (app.dataset.name ?? "").toLocaleLowerCase().includes(needle);
-      const cell = app.parentElement;
+    for (let i = 0; i < launchItems.length; i += 1) {
+      const { cell, name } = launchItems[i];
+      const match = needle.length === 0 || name.includes(needle);
       if (cell) cell.hidden = !match;
       if (match) shown += 1;
-    });
+    }
     if (empty) empty.hidden = shown > 0;
   };
 
@@ -256,24 +505,25 @@ export function initSiteDock() {
     if (search) search.value = "";
     filter("");
     launchpad.showModal();
+    syncAmbientVideo();
     search?.focus();
   };
 
   const closeLaunchpad = (animate = true) => {
     if (!launchpad?.open || launchpad.classList.contains("is-closing")) return;
-    if (!animate || reduceMotion) {
+    const finish = () => {
+      launchpad.classList.remove("is-closing");
       launchpad.close();
+      syncAmbientVideo();
+    };
+    if (!animate || reduceMotion) {
+      finish();
       return;
     }
     launchpad.classList.add("is-closing");
-    const done = () => {
-      launchpad.classList.remove("is-closing");
-      launchpad.close();
-    };
     const body = launchpad.querySelector<HTMLElement>("[data-launchpad-body]");
-    body?.addEventListener("animationend", done, { once: true });
-    // In case the animation never runs (hidden tab, overridden styles).
-    window.setTimeout(() => launchpad.open && done(), 320);
+    body?.addEventListener("animationend", finish, { once: true });
+    window.setTimeout(() => launchpad.open && finish(), 320);
   };
 
   bar.querySelector("[data-launchpad-open]")?.addEventListener("click", openLaunchpad);
@@ -283,7 +533,6 @@ export function initSiteDock() {
       event.preventDefault();
       closeLaunchpad();
     });
-    // A click on the empty glass, not on an app or the search field, closes it.
     launchpad.addEventListener("click", (event) => {
       const target = event.target as Element;
       if (target.closest("[data-launchpad-app]")) closeLaunchpad(false);
@@ -292,10 +541,10 @@ export function initSiteDock() {
     search?.addEventListener("input", () => filter(search.value));
     search?.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
-      const first = apps.find((app) => !app.parentElement?.hidden);
+      const first = launchItems.find(({ cell }) => !cell?.hidden);
       if (first) {
         event.preventDefault();
-        first.click();
+        first.app.click();
       }
     });
   }
@@ -352,7 +601,6 @@ export function initSiteDock() {
   };
 
   dock.addEventListener("contextmenu", (event) => {
-    // Shift keeps the browser's own menu within reach.
     if (event.shiftKey || !menu) return;
     const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[data-dock-item]") : null;
     if (!link) return;

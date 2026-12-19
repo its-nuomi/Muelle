@@ -194,7 +194,9 @@ impl Thumbnail {
     }
 
     fn update(&mut self, destination: RECT, opacity: u8) -> bool {
-        if self.placed == Some((destination, opacity)) {
+        if self.placed == Some((destination, opacity))
+            || (opacity == 0 && self.placed.is_some_and(|(_, prev)| prev == 0))
+        {
             return true;
         }
 

@@ -821,7 +821,9 @@ impl App {
                 window_of(&id).and_then(|hwnd| self.activating(vec![hwnd]))
             }
             CMD_CLOSE_WINDOW => {
-                launcher::close(&window_of(&id).into_iter().collect::<Vec<_>>());
+                if let Some(hwnd) = window_of(&id) {
+                    muelle_shell::tracker::request_close_window(hwnd);
+                }
                 None
             }
             CMD_SETTINGS => Some(Outside::OpenSettings {

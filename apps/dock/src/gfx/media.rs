@@ -163,6 +163,30 @@ pub fn cover_palette_index(title: &str, artist: &str) -> usize {
     ((first.wrapping_add(hash)) as usize) % COVER_GRADIENTS.len()
 }
 
+/// Predominant RGB colour (`0.0..=255.0`) of the generated gradient preset at
+/// `palette`, weighted toward vivid stops so "song colour" matches fallback
+/// gradient covers the same way it matches embedded artwork.
+#[must_use]
+pub fn cover_palette_color(palette: usize) -> [f32; 3] {
+    let preset = &COVER_GRADIENTS[palette % COVER_GRADIENTS.len()];
+    let mut sum = [0.0_f32; 3];
+    let mut total = 0.0_f32;
+    for (_, color) in preset.stops {
+        let [r, g, b] = [color.r * 255.0, color.g * 255.0, color.b * 255.0];
+        let spread = (r.max(g).max(b) - r.min(g).min(b)) / 255.0;
+        let weight = 0.02 + spread * spread * spread;
+        for (channel, value) in sum.iter_mut().zip([r, g, b]) {
+            *channel += value * weight;
+        }
+        total += weight;
+    }
+    if total > 0.0 {
+        sum.map(|channel| channel / total)
+    } else {
+        [13.0, 27.0, 52.0]
+    }
+}
+
 impl Gfx {
     /// Shuffle transport icon matching Fluent `ArrowShuffle28Regular` (28×28):
     /// continuous bottom-left→top-right arrow crossing over a gapped

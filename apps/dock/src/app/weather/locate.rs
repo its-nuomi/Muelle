@@ -141,6 +141,7 @@ fn language_code(language: Language) -> &'static str {
         Language::Ar => "ar",
         Language::Bn => "bn",
         Language::Ko => "ko",
+        Language::Fa => "fa",
         Language::Auto | Language::En => "en",
     }
 }

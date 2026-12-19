@@ -1131,9 +1131,15 @@ impl Gfx {
         })
     }
 
-    /// `margin`: the tile's inset as a fraction of `side`, the other tiles'
-    /// while every icon is on one (`tiles::INSET`).
-    pub fn start_brush(&self, side: u32, margin: f32) -> Result<CompositionSurfaceBrush> {
+    /// `margin`: the tile's inset as a fraction of `side`, matching the other
+    /// tiles while every icon is on one (`tiles::inset_for`).
+    /// `logo_fraction`: the Windows logo's side as a fraction of `side`.
+    pub fn start_brush(
+        &self,
+        side: u32,
+        margin: f32,
+        logo_fraction: f32,
+    ) -> Result<CompositionSurfaceBrush> {
         let size = side as f32;
         self.draw(side, side, |dc| {
             // Same margin and corner ratio as a macOS app icon.
@@ -1192,7 +1198,7 @@ impl Gfx {
                 // (0.85 of 18.5 units in its SVG), on whole pixels so the
                 // edges stay sharp at every icon size.
                 let white = dc.CreateSolidColorBrush(&rgb(1.0, 1.0, 1.0, 0.97), None)?;
-                let logo = (size * 0.44).round();
+                let logo = (size * logo_fraction).round();
                 let gap = (logo * 0.046).round().max(1.0);
                 let pane = ((logo - gap) / 2.0).floor();
                 let origin = ((size - (2.0 * pane + gap)) / 2.0).round();
@@ -1749,46 +1755,37 @@ impl Gfx {
         })
     }
 
-    /// Two stacked rounded control cards with subtle indicator dots.
+    /// Two switches, one on and one off: the control center glyph.
     pub fn control_center_brush(&self, scale: f32, ink: Ink) -> Result<LabelBrush> {
-        let width = (18.0 * scale).round();
-        let box_height = (6.8 * scale).round().max(5.0);
-        let gap = (2.0 * scale).round().max(2.0);
-        let height = 2.0 * box_height + gap;
+        let (width, height) = ((19.0 * scale).round(), (16.0 * scale).round());
         let brush = self.draw(width as u32, height as u32, |dc| {
-            let stroke = (1.0 * scale).max(1.0);
-            let half = stroke * 0.5;
-            let radius = (2.0 * scale).min(box_height * 0.30);
-            let dot_x = stroke + box_height * 0.45;
-            let dot_radius = (0.95 * scale).max(0.85);
+            let pill_height = height * 0.44;
+            let radius = pill_height / 2.0;
+            let stroke = (1.2 * scale).max(1.0);
             // SAFETY: The brush lives for the drawing calls.
             unsafe {
                 let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
-                ink.SetOpacity(0.85);
-                for row in [0.0, box_height + gap] {
-                    dc.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: half,
-                                top: row + half,
-                                right: width - half,
-                                bottom: row + box_height - half,
-                            },
-                            radiusX: radius,
-                            radiusY: radius,
+                for (row, knob_right) in [(0.0, true), (height - pill_height, false)] {
+                    let pill = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: stroke / 2.0,
+                            top: row + stroke / 2.0,
+                            right: width - stroke / 2.0,
+                            bottom: row + pill_height - stroke / 2.0,
                         },
-                        &ink,
-                        stroke,
-                        None,
-                    );
+                        radiusX: radius,
+                        radiusY: radius,
+                    };
+                    dc.DrawRoundedRectangle(&pill, &ink, stroke, None);
+                    let center = if knob_right { width - radius } else { radius };
                     dc.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: Vector2 {
-                                X: dot_x,
-                                Y: row + box_height * 0.5,
+                                X: center,
+                                Y: row + radius,
                             },
-                            radiusX: dot_radius,
-                            radiusY: dot_radius,
+                            radiusX: radius - stroke * 0.3,
+                            radiusY: radius - stroke * 0.3,
                         },
                         &ink,
                     );
@@ -2043,15 +2040,17 @@ mod recovery_tests {
     #[test]
     fn input_badge_label_uses_ime_glyph_directly_when_present() {
         assert_eq!(input_badge_label("EN"), "EN");
-        assert_eq!(input_badge_label("FR"), "FR");
         assert_eq!(input_badge_label("FIL"), "FIL");
         assert_eq!(input_badge_label("ZH:中"), "中");
         assert_eq!(input_badge_label("ZH:A"), "A");
-        assert_eq!(input_badge_label("ZH:Ａ"), "Ａ");
         assert_eq!(input_badge_label("JA:あ"), "あ");
         assert_eq!(input_badge_label("JA:カ"), "カ");
         assert_eq!(input_badge_label("KO:한"), "한");
         assert_eq!(input_badge_label("ZH:"), "ZH");
+        assert_eq!(input_badge_label(""), "");
+        assert_eq!(input_badge_label(":"), "");
+        assert_eq!(input_badge_label(":A"), "A");
+        assert_eq!(input_badge_label("JA:あ:extra"), "あ:extra");
     }
 
     #[test]
@@ -2064,23 +2063,38 @@ mod recovery_tests {
             })?
         };
         let gfx = Gfx::new()?;
-        for scale in [1.0, 1.25, 1.5, 2.0] {
-            let english = gfx.input_brush("EN", scale, Ink::Dark)?;
-            assert_eq!(english.width, (24.0 * scale).round());
-            assert_eq!(english.height, (16.0 * scale).round());
-            for label in [
-                "FR", "DE", "RU", "AR", "FIL", "ZH:A", "ZH:中", "JA:あ", "JA:カ", "JA:ｶ", "JA:Ａ",
-                "KO:한",
-            ] {
-                let brush = gfx.input_brush(label, scale, Ink::Dark)?;
-                assert_eq!(
-                    (brush.width, brush.height),
-                    (english.width, english.height),
-                    "{label} at {scale}x"
-                );
+        for scale in [0.7, 1.0, 1.25, 1.5, 2.0, 2.5] {
+            for ink in [Ink::Dark, Ink::Light] {
+                let english = gfx.input_brush("EN", scale, ink)?;
+                assert_eq!(english.width, (24.0 * scale).round());
+                assert_eq!(english.height, (16.0 * scale).round());
+                for label in [
+                    "FR",
+                    "DE",
+                    "RU",
+                    "AR",
+                    "FIL",
+                    "ZH:A",
+                    "ZH:中",
+                    "JA:あ",
+                    "JA:カ",
+                    "JA:ｶ",
+                    "JA:Ａ",
+                    "KO:한",
+                    "",
+                    ":",
+                    ":A",
+                    "JA:あ:extra",
+                    "🌐",
+                ] {
+                    let brush = gfx.input_brush(label, scale, ink)?;
+                    assert_eq!(
+                        (brush.width, brush.height),
+                        (english.width, english.height),
+                        "{label} at {scale}x"
+                    );
+                }
             }
-            let cc = gfx.control_center_brush(scale * 0.82, Ink::Dark)?;
-            assert!(cc.width > 0.0 && cc.height > 0.0);
         }
         Ok(())
     }
@@ -2121,6 +2135,27 @@ mod recovery_tests {
         );
         assert_eq!(cjk.X, 3.0);
         assert_eq!(cjk.Y, 0.0);
+
+        // Zero, inverted, and NaN overhang metrics fall back cleanly.
+        for degenerate in [
+            DWRITE_OVERHANG_METRICS::default(),
+            DWRITE_OVERHANG_METRICS {
+                left: -20.0,
+                top: -15.0,
+                right: -20.0,
+                bottom: -15.0,
+            },
+            DWRITE_OVERHANG_METRICS {
+                left: f32::NAN,
+                top: f32::NAN,
+                right: f32::NAN,
+                bottom: f32::NAN,
+            },
+        ] {
+            let fallback = optical_center_origin(36.0, 24.0, 30.0, 24.0, 3.0, degenerate);
+            assert_eq!(fallback.X, 3.0);
+            assert_eq!(fallback.Y, 0.0);
+        }
     }
 
     #[test]

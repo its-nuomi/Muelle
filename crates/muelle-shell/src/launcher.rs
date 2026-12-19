@@ -1,11 +1,12 @@
 mod flyouts;
+mod overflow;
 mod panels;
 pub use panels::{Origin, Side, StartAnchor, follow_panel};
 
 use std::{
     sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicI64, AtomicIsize, Ordering},
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -18,14 +19,17 @@ use windows::{
         System::{
             Com::CoTaskMemFree,
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode},
-            Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+            Threading::{
+                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
         UI::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
-                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-                SendInput, VIRTUAL_KEY, VK_A, VK_B, VK_D, VK_ESCAPE, VK_LCONTROL, VK_LMENU,
-                VK_LWIN, VK_N, VK_S, VK_SPACE, VK_TAB, VK_V, VK_W,
+                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A, VK_B, VK_D,
+                VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_N, VK_RWIN, VK_S, VK_SPACE, VK_TAB,
+                VK_V, VK_W,
             },
             Shell::{
                 Common::ITEMIDLIST, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
@@ -41,8 +45,8 @@ use windows::{
                 SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
                 SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
                 ShowWindowAsync, SwitchToThisWindow, WM_CLOSE, WM_NULL, WM_SYSCOMMAND, WS_CAPTION,
-                WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-                WS_POPUP,
+                WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -248,14 +252,94 @@ pub fn process_is_elevated(pid: u32) -> bool {
     }
 }
 
-/// Presses the given keys together and releases them.
+/// Whether Muelle itself runs elevated (cached once: process elevation never
+/// changes for the lifetime of the process). Fails closed to `false` so an
+/// unreadable token never skips the UIPI focus workaround.
+fn self_is_elevated() -> bool {
+    static ELEVATED: OnceLock<bool> = OnceLock::new();
+    *ELEVATED.get_or_init(|| {
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that does not
+        // need closing; `token` is closed before returning.
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return false;
+            }
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut size = 0u32;
+            let read = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some((&raw mut elevation).cast()),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut size,
+            )
+            .is_ok();
+            let _ = CloseHandle(token);
+            read && elevation.TokenIsElevated != 0
+        }
+    })
+}
+
+/// UIPI blocks simulated input from an unelevated process only when the
+/// foreground window is elevated. When Muelle itself is elevated (built-in
+/// Administrator, UAC disabled, or Run as Administrator), `SendInput` already
+/// reaches elevated windows without stealing focus to the dock (issue #228).
+const fn should_leave_elevated_foreground(self_elevated: bool, foreground_elevated: bool) -> bool {
+    !self_elevated && foreground_elevated
+}
+
+const fn key_flags(vk: VIRTUAL_KEY, keyup: bool) -> KEYBD_EVENT_FLAGS {
+    let mut flags = if keyup {
+        KEYEVENTF_KEYUP
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
+    if vk.0 == VK_LWIN.0 || vk.0 == VK_RWIN.0 {
+        flags.0 |= KEYEVENTF_EXTENDEDKEY.0;
+    }
+    flags
+}
+
+/// Sends `keys` down in order and releases them in reverse order to whichever
+/// window currently holds keyboard focus, without changing focus.
 ///
-/// Windows drops simulated input aimed at a program running as administrator
-/// (UIPI), so with one in front the Windows key did nothing. In that case the
-/// dock first takes the focus itself, which it may because the user just
-/// clicked it, and the keys then go to an ordinary process.
+/// Used for keystrokes aimed at the focused window itself (Space on
+/// `Shell_TrayWnd` to open the hidden-icons flyout, Escape on the flyout to
+/// close it): focusing the dock first would steal focus away from that target
+/// whenever Explorer runs elevated (built-in Administrator, UAC off, LTSC;
+/// issue #228).
+fn send_keys(keys: &[VIRTUAL_KEY]) {
+    let key = |vk: VIRTUAL_KEY, keyup: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: key_flags(vk, keyup),
+                ..Default::default()
+            },
+        },
+    };
+    let inputs: Vec<INPUT> = keys
+        .iter()
+        .map(|&vk| key(vk, false))
+        .chain(keys.iter().rev().map(|&vk| key(vk, true)))
+        .collect();
+    // SAFETY: The array lives for the duration of the call.
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+/// Presses a global shell shortcut (`Win+...`) and releases it.
+///
+/// Windows drops simulated input from an unelevated process aimed at a program
+/// running as administrator (UIPI), so with one in front the Windows key did
+/// nothing. In that case only, the dock first takes the focus itself, which it
+/// may because the user just clicked it, and the keys then go to an ordinary
+/// process.
 fn tap(keys: &[VIRTUAL_KEY]) {
-    if foreground_is_elevated() {
+    if should_leave_elevated_foreground(self_is_elevated(), foreground_is_elevated()) {
         // SAFETY: Looks up the dock's own window and focuses it.
         unsafe {
             if let Ok(dock) = FindWindowW(crate::dock_link::DOCK_WINDOW_CLASS, None) {
@@ -263,25 +347,7 @@ fn tap(keys: &[VIRTUAL_KEY]) {
             }
         }
     }
-    let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    };
-    let inputs: Vec<INPUT> = keys
-        .iter()
-        .map(|&vk| key(vk, KEYBD_EVENT_FLAGS(0)))
-        .chain(keys.iter().rev().map(|&vk| key(vk, KEYEVENTF_KEYUP)))
-        .collect();
-    // SAFETY: The array lives for the duration of the call.
-    unsafe {
-        SendInput(&inputs, size_of::<INPUT>() as i32);
-    }
+    send_keys(keys);
 }
 
 /// Opens Start beside the dock icon at `anchor`, on that icon's display.
@@ -512,6 +578,8 @@ fn should_retry_hidden_icons(
 pub fn toggle_hidden_icons(anchor: (i32, i32)) {
     let was_open = OVERFLOW_OPEN_AT_PRESS.swap(false, Ordering::Relaxed);
     if let Some(flyout) = open_overflow() {
+        OPENING_GENERATION.fetch_add(1, Ordering::AcqRel);
+        OPENING_HIDDEN_ICONS.store(false, Ordering::Relaxed);
         dismiss_overflow(flyout);
         return;
     }
@@ -519,59 +587,100 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
         // The press itself already dismissed it.
         return;
     }
-    // Win+B gives the hidden taskbar the focus on purpose: the dock must
-    // leave it there until Enter has opened the flyout.
-    // Publish the new anchor before Win+B can generate show/location events.
+    // Publish the new anchor before opening can generate show/location events.
+    let generation = OPENING_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     HELD_FLYOUT.store(0, Ordering::Relaxed);
     clear_overflow_origin();
     HELD_ANCHOR.store(pack(anchor), Ordering::Relaxed);
     CLOSING_FLYOUT.store(false, Ordering::Relaxed);
     FLYOUT_FOCUSED.store(false, Ordering::Relaxed);
     OPENING_HIDDEN_ICONS.store(true, Ordering::Release);
-    tap(&[VK_LWIN, VK_B]);
-    let pressed = Instant::now();
-    // The rest waits on its own short-lived thread so the dock never sleeps.
+    // The rest runs on its own short-lived thread so the dock never blocks on
+    // UIA or sleeps on the UI thread.
     std::thread::spawn(move || {
-        // Space goes only to the taskbar: in any other window it would press
-        // whatever has the focus there.
-        let taskbar = loop {
-            // SAFETY: Read-only lookup of the foreground window.
-            let front = unsafe { GetForegroundWindow() };
-            if crate::taskbar::is_taskbar(front) {
-                break front;
-            }
-            if pressed.elapsed() >= HIDDEN_ICONS_FOCUS_WAIT {
-                OPENING_HIDDEN_ICONS.store(false, Ordering::Relaxed);
+        let is_current = || OPENING_GENERATION.load(Ordering::Acquire) == generation;
+        let uia = overflow::UiaSession::new();
+        // Prefer invoking the taskbar chevron directly via UI Automation: no
+        // simulated Win+B / Space keys, so a cold Windows 11 XAML taskbar whose
+        // initial focus is StartButton can never open the Start menu (#273).
+        let invoked_via_uia = uia
+            .as_ref()
+            .is_some_and(overflow::UiaSession::invoke_chevron);
+        let space_sent = if invoked_via_uia {
+            Instant::now()
+        } else {
+            if !is_current() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            // Fallback when UIA cannot find the chevron: Win+B + Space,
+            // guarded so Space is never sent while StartButton holds focus.
+            tap(&[VK_LWIN, VK_B]);
+            let pressed = Instant::now();
+            let taskbar = loop {
+                if !is_current() {
+                    return;
+                }
+                // SAFETY: Read-only lookup of the foreground window.
+                let front = unsafe { GetForegroundWindow() };
+                if crate::taskbar::is_taskbar(front) {
+                    break front;
+                }
+                if pressed.elapsed() >= HIDDEN_ICONS_FOCUS_WAIT {
+                    if is_current() {
+                        OPENING_HIDDEN_ICONS.store(false, Ordering::Relaxed);
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            // Let the taskbar thread finish processing Win+B's focus transition.
+            // SAFETY: Bounded ping on a live window handle; no pointers cross processes.
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    taskbar,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    100,
+                    None,
+                );
+            }
+            std::thread::sleep(HIDDEN_ICONS_SETTLE.saturating_sub(pressed.elapsed()));
+            loop {
+                if !is_current() {
+                    return;
+                }
+                let focus = uia.as_ref().map_or(
+                    overflow::FocusCheck::Unknown,
+                    overflow::UiaSession::focus_check,
+                );
+                if focus != overflow::FocusCheck::UnsafeTaskbarControl {
+                    break;
+                }
+                if pressed.elapsed() >= HIDDEN_ICONS_FOCUS_WAIT {
+                    if is_current() {
+                        OPENING_HIDDEN_ICONS.store(false, Ordering::Relaxed);
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            // Send Space directly to the focused taskbar without stealing focus to
+            // the dock (which would break elevated Explorer / LTSC / UAC-off).
+            send_keys(&[VK_SPACE]);
+            Instant::now()
         };
-        // Let the taskbar thread finish processing Win+B's focus transition
-        // without waiting a fixed quarter-second when Explorer already answered.
-        // SAFETY: Bounded ping on a live window handle; no pointers cross processes.
-        unsafe {
-            let _ = SendMessageTimeoutW(
-                taskbar,
-                WM_NULL,
-                WPARAM(0),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG,
-                100,
-                None,
-            );
-        }
-        std::thread::sleep(HIDDEN_ICONS_SETTLE.saturating_sub(pressed.elapsed()));
-        // The show event identifies the actual instance. A retained, hidden
-        // panel from another display must not take ownership of the veil.
-        tap(&[VK_SPACE]);
-        let space_sent = Instant::now();
-        let mut retried_space = false;
+        let mut retried_space = invoked_via_uia;
         let (veil_duration, fade_duration) =
             hidden_icons_timings(crate::system::animations_enabled());
         let until = Instant::now() + HIDDEN_ICONS_HOLD;
         let mut appeared = None;
         let mut faded = false;
         while Instant::now() < until {
+            if !is_current() {
+                return;
+            }
             if CLOSING_FLYOUT.load(Ordering::Relaxed) {
                 // Closed while opening: `veil_closing` ends the veil.
                 faded = true;
@@ -593,10 +702,14 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
                 CLOSING_FLYOUT.load(Ordering::Relaxed),
                 space_sent.elapsed(),
                 // SAFETY: Read-only foreground check so Space never reaches another app.
-                crate::taskbar::is_taskbar(unsafe { GetForegroundWindow() }),
+                crate::taskbar::is_taskbar(unsafe { GetForegroundWindow() })
+                    && uia.as_ref().map_or(
+                        overflow::FocusCheck::Unknown,
+                        overflow::UiaSession::focus_check,
+                    ) != overflow::FocusCheck::UnsafeTaskbarControl,
             ) {
                 retried_space = true;
-                tap(&[VK_SPACE]);
+                send_keys(&[VK_SPACE]);
             }
             // Once faded in, the veil is no longer this opening's: closing
             // the flyout veils it again (`veil_closing`), and must stay so.
@@ -615,10 +728,12 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        if !faded {
-            unveil();
+        if is_current() {
+            if !faded {
+                unveil();
+            }
+            OPENING_HIDDEN_ICONS.store(false, Ordering::Relaxed);
         }
-        OPENING_HIDDEN_ICONS.store(false, Ordering::Relaxed);
     });
 }
 
@@ -635,7 +750,7 @@ fn dismiss_overflow(flyout: HWND) -> bool {
         }
     }
     veil_closing(flyout);
-    tap(&[VK_ESCAPE]);
+    send_keys(&[VK_ESCAPE]);
     true
 }
 
@@ -815,21 +930,215 @@ pub fn follow_hidden_icons(window: HWND) {
     }
 }
 
-/// Call when a window shows, moves or resizes. Space leaves the keyboard focus
-/// on the flyout's first icon, and Windows then shows that icon's tooltip
-/// over the menu bar, a moment after the flyout opened. A click does not.
-pub fn hide_hidden_icons_tooltip(window: HWND) {
-    let held = HELD_FLYOUT.load(Ordering::Relaxed);
-    if held == 0
-        || !OPENING_HIDDEN_ICONS.load(Ordering::Relaxed)
-        || crate::tracker::class_name(window) != "Xaml_WindowedPopupClass"
+/// What to do with Explorer's hover tooltip while the hidden-icons flyout
+/// hangs under the menu bar (see `handle_hidden_icons_tooltip`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TooltipAction {
+    /// It does not cover the flyout; leave it where Explorer put it.
+    Leave,
+    /// Move it to this top-left corner, below the flyout.
+    Move { left: i32, top: i32 },
+    /// It covers the flyout and cannot fit below it on this screen.
+    Hide,
+}
+
+/// Explorer places the flyout's hover tooltip where it would sit above the
+/// taskbar, which is over the flyout itself once Muelle has moved the flyout
+/// under the menu bar: the tooltip then covers the icon and eats its click
+/// (issue #258). Below the flyout is where it belongs, `gap` pixels under
+/// its bottom edge and inside `screen`; a tooltip already clear of the
+/// flyout is left alone, so moving one never retriggers a move.
+fn tooltip_action(tooltip: RECT, flyout: RECT, screen: RECT, gap: i32) -> TooltipAction {
+    let width = tooltip.right - tooltip.left;
+    let height = tooltip.bottom - tooltip.top;
+    let overlaps = tooltip.left < flyout.right
+        && tooltip.right > flyout.left
+        && tooltip.top < flyout.bottom
+        && tooltip.bottom > flyout.top;
+    if width <= 0 || height <= 0 || !overlaps {
+        return TooltipAction::Leave;
+    }
+    let left = tooltip
+        .left
+        .clamp(screen.left, (screen.right - width).max(screen.left));
+    let below = flyout.bottom + gap.max(0);
+    if below + height <= screen.bottom {
+        TooltipAction::Move { left, top: below }
+    } else if screen.bottom - height >= flyout.bottom {
+        // Not room for the full gap: sit flush with the screen's bottom
+        // edge, still clear of the flyout.
+        TooltipAction::Move {
+            left,
+            top: screen.bottom - height,
+        }
+    } else {
+        TooltipAction::Hide
+    }
+}
+
+/// Whether `class` is a window class Explorer uses for the flyout's hover
+/// tooltip: the XAML popup on Windows 11, the classic tooltip control on
+/// Windows 10 (whose overflow flyout Muelle already recognises).
+fn is_tooltip_class(class: &str) -> bool {
+    matches!(class, "Xaml_WindowedPopupClass" | "tooltips_class32")
+}
+
+/// Whether a tooltip-class popup is Explorer's hover tooltip rather than an
+/// interactive context menu. On Windows 11 the menu shares the XAML class;
+/// the tooltip of issue #258 eats clicks, so it is by definition not
+/// click-through and `WS_EX_TRANSPARENT` cannot be required of it; it is
+/// instead the popup that never activates — marked `WS_EX_NOACTIVATE` and
+/// never the foreground window — while a context menu activates and takes
+/// the foreground, so menus stay untouched. The classic Windows 10 tooltip
+/// class is never a menu (menus are `#32768`), so there not being the
+/// foreground window is enough, whatever styles that build sets.
+fn is_tooltip_popup(
+    classic: bool,
+    transparent: bool,
+    noactivate: bool,
+    is_foreground: bool,
+) -> bool {
+    transparent || (!is_foreground && (classic || noactivate))
+}
+
+/// What the tooltip handler should do about the flyout it works against:
+/// the held one may be stale (the flyout was opened straight from Explorer,
+/// or Explorer recreated it), while a visible overflow window is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlyoutAdoption {
+    /// The held flyout is the open one; work against it as before.
+    Held,
+    /// Adopt the visible flyout as held, and forget any stale closing veil:
+    /// it cannot belong to a flyout that is open now.
+    Adopt,
+    /// No flyout is open; there is nothing for a tooltip to cover.
+    None,
+}
+
+fn flyout_adoption(held_is_open: bool, visible_overflow: bool) -> FlyoutAdoption {
+    if held_is_open {
+        FlyoutAdoption::Held
+    } else if visible_overflow {
+        FlyoutAdoption::Adopt
+    } else {
+        FlyoutAdoption::None
+    }
+}
+
+/// Delays before each delayed tooltip re-check, in milliseconds. Explorer
+/// may announce its tooltip before placing it, and on a slower machine (or
+/// with animations on) one re-check can still be too early; the stages land
+/// about 120, 300 and 600 ms after the event. Bounded, and each re-check is
+/// a no-op once the tooltip sits clear of the flyout.
+const TOOLTIP_RECHECK_DELAYS_MS: [u64; 3] = [120, 180, 300];
+
+fn tooltip_recheck_delay(stage: usize) -> Option<u64> {
+    TOOLTIP_RECHECK_DELAYS_MS.get(stage).copied()
+}
+
+/// Whether a failed attempt to move the tooltip below the flyout should
+/// hide it instead: a tooltip left covering the icon eats its click, which
+/// is the bug; a hidden one only loses its text.
+fn hide_after_failed_move(move_succeeded: bool) -> bool {
+    !move_succeeded
+}
+
+/// The tooltip window with a re-check chain already running, so the stream
+/// of location-change events a hover raises cannot spawn a thread each.
+static TOOLTIP_RECHECK_PENDING: AtomicIsize = AtomicIsize::new(0);
+
+/// Schedules the next re-check stage for `window`, unless one is already
+/// pending for it or the stages are exhausted.
+fn schedule_tooltip_recheck(window: HWND, stage: usize) {
+    let Some(delay) = tooltip_recheck_delay(stage) else {
+        return;
+    };
+    let hwnd = window.0 as isize;
+    if TOOLTIP_RECHECK_PENDING
+        .compare_exchange(0, hwnd, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
     {
         return;
     }
-    // Interactive Windows 11 XAML context menus share `Xaml_WindowedPopupClass`
-    // with hover tooltips; only click-through tooltips carry `WS_EX_TRANSPARENT`.
-    // SAFETY: Read-only window style query.
-    if unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as isize == 0 {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(delay));
+        TOOLTIP_RECHECK_PENDING.store(0, Ordering::Relaxed);
+        // SAFETY: Read-only validity check; the handler re-validates.
+        if unsafe { IsWindow(Some(HWND(hwnd as *mut _))) }.as_bool() {
+            handle_hidden_icons_tooltip_inner(HWND(hwnd as *mut _), stage + 1);
+        }
+    });
+}
+
+/// Call when a window shows, moves, resizes or changes name. Space leaves
+/// the keyboard focus on the flyout's first icon, and Windows then shows
+/// that icon's tooltip over the menu bar, a moment after the flyout
+/// opened; that one is hidden. A hover tooltip shown later is moved below
+/// the flyout instead, where Explorer would have put it above the taskbar
+/// (issue #258).
+pub fn handle_hidden_icons_tooltip(window: HWND) {
+    handle_hidden_icons_tooltip_inner(window, 0);
+}
+
+fn handle_hidden_icons_tooltip_inner(window: HWND, stage: usize) {
+    // Every path below that can still turn into a tooltip covering the
+    // flyout — announced before it is placed, styles not settled yet, the
+    // flyout not adopted yet — schedules the next re-check stage first, so
+    // an early return is never the last word. Paths that cannot (another
+    // window class, another process, a context menu) return for good.
+    let class = crate::tracker::class_name(window);
+    if !is_tooltip_class(&class) {
+        return;
+    }
+    let held = HELD_FLYOUT.load(Ordering::Relaxed);
+    if window.0 as isize == held {
+        return;
+    }
+    // The held flyout is only trusted while it is the visible overflow
+    // window. One opened straight from Explorer (Win+B, the taskbar) or
+    // recreated by Explorer was never adopted; adopt the visible one here
+    // so its tooltip is handled too, and drop a closing veil left over
+    // from an earlier flyout, which would otherwise disable handling for
+    // good. Adoption only records the window; it is not moved.
+    let held_window = HWND(held as *mut _);
+    // SAFETY: Read-only checks of windows that may be gone.
+    let held_is_open =
+        held != 0 && unsafe { IsWindowVisible(held_window) }.as_bool() && is_overflow(held_window);
+    let visible = if held_is_open { None } else { open_overflow() };
+    let flyout = match (flyout_adoption(held_is_open, visible.is_some()), visible) {
+        (FlyoutAdoption::Held, _) => held_window,
+        (FlyoutAdoption::Adopt, Some(flyout)) => {
+            if flyout.0 as isize == window.0 as isize {
+                return;
+            }
+            HELD_FLYOUT.store(flyout.0 as isize, Ordering::Relaxed);
+            CLOSING_FLYOUT.store(false, Ordering::Relaxed);
+            flyout
+        }
+        (FlyoutAdoption::None, _) | (FlyoutAdoption::Adopt, None) => {
+            // The flyout may still be opening; look again shortly.
+            if OPENING_HIDDEN_ICONS.load(Ordering::Relaxed) {
+                schedule_tooltip_recheck(window, stage);
+            }
+            return;
+        }
+    };
+    // SAFETY: Read-only window style and foreground queries.
+    let exstyle = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+    let transparent = exstyle & WS_EX_TRANSPARENT.0 as isize != 0;
+    let noactivate = exstyle & WS_EX_NOACTIVATE.0 as isize != 0;
+    let is_foreground = unsafe { GetForegroundWindow() } == window;
+    if !is_tooltip_popup(
+        class == "tooltips_class32",
+        transparent,
+        noactivate,
+        is_foreground,
+    ) {
+        // A context menu stays untouched for good; but a tooltip announced
+        // before its styles settled, or momentarily in the foreground,
+        // deserves the next stage. The re-check re-reads the styles, and a
+        // menu that still looks like a menu is still left alone.
+        schedule_tooltip_recheck(window, stage);
         return;
     }
     let process = |window: HWND| {
@@ -839,12 +1148,90 @@ pub fn hide_hidden_icons_tooltip(window: HWND) {
         pid
     };
     let pid = process(window);
-    if pid != 0 && pid == process(HWND(held as *mut _)) {
+    if pid == 0 || pid != process(flyout) {
+        return;
+    }
+    if OPENING_HIDDEN_ICONS.load(Ordering::Relaxed) {
         // SAFETY: Asynchronous, so Explorer being busy never blocks the dock.
         unsafe {
             let _ = ShowWindowAsync(window, SW_HIDE);
         }
+        // Explorer reuses this window for the first hover tooltip; if it
+        // shows it again without a fresh event, the re-check moves it.
+        schedule_tooltip_recheck(window, stage);
+        return;
     }
+    if CLOSING_FLYOUT.load(Ordering::Relaxed) {
+        // The veil belongs to the held flyout closing; if it is still
+        // open after all, `veil_closing` clears the flag and a later
+        // stage handles the tooltip.
+        schedule_tooltip_recheck(window, stage);
+        return;
+    }
+    let _dpi = panels::PhysicalCoordinates::new();
+    let mut tooltip = RECT::default();
+    let mut flyout_rect = RECT::default();
+    // SAFETY: Read-only checks and rect queries on windows that may be gone.
+    let placed = unsafe {
+        IsWindowVisible(window).as_bool()
+            && IsWindowVisible(flyout).as_bool()
+            && GetWindowRect(window, &mut tooltip).is_ok()
+            && GetWindowRect(flyout, &mut flyout_rect).is_ok()
+    };
+    if !placed {
+        // Announced before it was placed: look again once it settles.
+        schedule_tooltip_recheck(window, stage);
+        return;
+    }
+    let Some(monitor) = crate::system::monitor_at(POINT {
+        x: (flyout_rect.left + flyout_rect.right) / 2,
+        y: flyout_rect.top,
+    }) else {
+        schedule_tooltip_recheck(window, stage);
+        return;
+    };
+    let gap = (HIDDEN_ICONS_MARGIN as f32 * monitor.scale).round() as i32;
+    match tooltip_action(tooltip, flyout_rect, monitor.screen, gap) {
+        TooltipAction::Leave => {}
+        TooltipAction::Move { left, top } => {
+            // SAFETY: Moves a window of the same user session without taking
+            // the focus or changing its z-order. Synchronous (no
+            // SWP_ASYNCWINDOWPOS) so Explorer cannot silently drop the
+            // request; the location change this raises finds the tooltip
+            // clear of the flyout and leaves it.
+            let moved = unsafe {
+                SetWindowPos(
+                    window,
+                    None,
+                    left,
+                    top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            if hide_after_failed_move(moved.is_ok()) {
+                // The move was refused (for example across an integrity
+                // boundary): hiding beats leaving the tooltip over the
+                // icon, eating its click.
+                // SAFETY: Asynchronous, as above.
+                unsafe {
+                    let _ = ShowWindowAsync(window, SW_HIDE);
+                }
+            }
+        }
+        TooltipAction::Hide => {
+            // SAFETY: Asynchronous, as above.
+            unsafe {
+                let _ = ShowWindowAsync(window, SW_HIDE);
+            }
+        }
+    }
+    // Explorer reuses its tooltip window across hovers, changing its text
+    // and place without a fresh SHOW, and may place it a beat after the
+    // event that announced it. The delayed re-check stages catch that;
+    // each is a no-op once the tooltip sits clear of the flyout.
+    schedule_tooltip_recheck(window, stage);
 }
 
 struct ForegroundContext<'a> {
@@ -1025,6 +1412,9 @@ fn veil_closing(flyout: HWND) {
 
 /// From Win+B until the hidden-icons flyout has had time to open.
 static OPENING_HIDDEN_ICONS: AtomicBool = AtomicBool::new(false);
+/// Monotonic counter so a newer click on the hidden-icons button supersedes any
+/// earlier worker thread before it can clear `OPENING_HIDDEN_ICONS` or unveil.
+static OPENING_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the taskbar has the focus because Muelle is opening its
 /// hidden-icons flyout (see `toggle_hidden_icons`).
@@ -1529,6 +1919,15 @@ mod tests {
     }
 
     #[test]
+    fn uipi_focus_yield_applies_only_when_unelevated_against_elevated_foreground() {
+        assert!(!should_leave_elevated_foreground(false, false));
+        assert!(should_leave_elevated_foreground(false, true));
+        assert!(!should_leave_elevated_foreground(true, false));
+        assert!(!should_leave_elevated_foreground(true, true));
+        assert_eq!(self_is_elevated(), process_is_elevated(std::process::id()));
+    }
+
+    #[test]
     fn reveal_resolves_drive_roots_and_files_without_an_explorer_command_line()
     -> Result<(), Box<dyn std::error::Error>> {
         use windows::Win32::{
@@ -1963,5 +2362,191 @@ mod tests {
                 size: None,
             })
         );
+    }
+
+    #[test]
+    fn a_click_eating_tooltip_is_told_from_a_context_menu() {
+        // The keyboard-focus tooltip is click-through.
+        assert!(is_tooltip_popup(false, true, false, false));
+        // The hover tooltip of issue #258 eats clicks, so it is not
+        // transparent; it is no-activate and never the foreground.
+        assert!(is_tooltip_popup(false, false, true, false));
+        // A context menu activates and takes the foreground: untouched,
+        // even if it carries the no-activate style.
+        assert!(!is_tooltip_popup(false, false, true, true));
+        assert!(!is_tooltip_popup(false, false, false, false));
+        assert!(!is_tooltip_popup(false, false, false, true));
+        // The classic Windows 10 tooltip class is never a menu, so it
+        // needs no particular style — but a foreground one is still left
+        // alone.
+        assert!(is_tooltip_popup(true, false, false, false));
+        assert!(!is_tooltip_popup(true, false, false, true));
+    }
+
+    #[test]
+    fn tooltip_classes_cover_windows_10_and_11() {
+        assert!(is_tooltip_class("Xaml_WindowedPopupClass"));
+        assert!(is_tooltip_class("tooltips_class32"));
+        // Context menus and the flyout itself are not tooltips.
+        assert!(!is_tooltip_class("#32768"));
+        assert!(!is_tooltip_class("TopLevelWindowForOverflowXamlIsland"));
+        assert!(!is_tooltip_class("NotifyIconOverflowWindow"));
+    }
+
+    #[test]
+    fn a_visible_flyout_is_adopted_when_the_held_one_is_stale() {
+        assert_eq!(flyout_adoption(true, true), FlyoutAdoption::Held);
+        assert_eq!(flyout_adoption(true, false), FlyoutAdoption::Held);
+        // Opened straight from Explorer, or recreated by it.
+        assert_eq!(flyout_adoption(false, true), FlyoutAdoption::Adopt);
+        assert_eq!(flyout_adoption(false, false), FlyoutAdoption::None);
+    }
+
+    #[test]
+    fn tooltip_rechecks_are_bounded_and_spread_out() {
+        assert_eq!(tooltip_recheck_delay(0), Some(120));
+        assert_eq!(tooltip_recheck_delay(1), Some(180));
+        assert_eq!(tooltip_recheck_delay(2), Some(300));
+        // No fourth stage: the chain always ends.
+        assert_eq!(tooltip_recheck_delay(3), None);
+        assert_eq!(tooltip_recheck_delay(usize::MAX), None);
+    }
+
+    #[test]
+    fn a_refused_move_hides_the_tooltip_instead() {
+        assert!(!hide_after_failed_move(true));
+        assert!(hide_after_failed_move(false));
+    }
+
+    #[test]
+    fn a_tooltip_covering_the_flyout_moves_below_it() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // The flyout hangs under the menu bar; Explorer put the tooltip over
+        // the icon it describes, inside the flyout (issue #258).
+        let flyout = RECT {
+            left: 1600,
+            top: 42,
+            right: 1840,
+            bottom: 242,
+        };
+        let tooltip = RECT {
+            left: 1650,
+            top: 120,
+            right: 1800,
+            bottom: 150,
+        };
+        assert_eq!(
+            tooltip_action(tooltip, flyout, screen, 6),
+            TooltipAction::Move {
+                left: 1650,
+                top: 248,
+            }
+        );
+        // Already below the flyout, as after a move: left alone, so the
+        // location change a move raises never moves it again.
+        let below = RECT {
+            top: 248,
+            bottom: 278,
+            ..tooltip
+        };
+        assert_eq!(
+            tooltip_action(below, flyout, screen, 6),
+            TooltipAction::Leave
+        );
+        // Clear of the flyout sideways, and a degenerate rect: untouched.
+        let beside = RECT {
+            left: 1300,
+            right: 1450,
+            ..tooltip
+        };
+        assert_eq!(
+            tooltip_action(beside, flyout, screen, 6),
+            TooltipAction::Leave
+        );
+        let empty = RECT {
+            right: tooltip.left,
+            ..tooltip
+        };
+        assert_eq!(
+            tooltip_action(empty, flyout, screen, 6),
+            TooltipAction::Leave
+        );
+    }
+
+    #[test]
+    fn a_moved_tooltip_stays_on_its_screen() {
+        let screen = RECT {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        // Near the right edge: clamped back inside the screen.
+        let flyout = RECT {
+            left: 3560,
+            top: 42,
+            right: 3800,
+            bottom: 242,
+        };
+        let tooltip = RECT {
+            left: 3700,
+            top: 120,
+            right: 3900,
+            bottom: 150,
+        };
+        assert_eq!(
+            tooltip_action(tooltip, flyout, screen, 6),
+            TooltipAction::Move {
+                left: 3840 - 200,
+                top: 248,
+            }
+        );
+        // Near the bottom: the gap shrinks before the tooltip leaves the
+        // screen, as long as it still clears the flyout.
+        let low_flyout = RECT {
+            left: 3000,
+            top: 820,
+            right: 3240,
+            bottom: 1040,
+        };
+        let low_tooltip = RECT {
+            left: 3050,
+            top: 900,
+            right: 3200,
+            bottom: 940,
+        };
+        assert_eq!(
+            tooltip_action(low_tooltip, low_flyout, screen, 6),
+            TooltipAction::Move {
+                left: 3050,
+                top: 1080 - 40,
+            }
+        );
+        // No room below at all: hidden rather than left over the icon.
+        let tall_flyout = RECT {
+            bottom: 1060,
+            ..low_flyout
+        };
+        assert_eq!(
+            tooltip_action(low_tooltip, tall_flyout, screen, 6),
+            TooltipAction::Hide
+        );
+    }
+
+    #[test]
+    fn windows_key_strokes_carry_extended_key_flag() {
+        assert_eq!(key_flags(VK_LWIN, false), KEYEVENTF_EXTENDEDKEY);
+        assert_eq!(
+            key_flags(VK_LWIN, true),
+            KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY
+        );
+        assert_eq!(key_flags(VK_RWIN, false), KEYEVENTF_EXTENDEDKEY);
+        assert_eq!(key_flags(VK_B, false), KEYBD_EVENT_FLAGS(0));
+        assert_eq!(key_flags(VK_SPACE, true), KEYEVENTF_KEYUP);
     }
 }

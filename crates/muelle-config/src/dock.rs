@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const ICON_SIZE_RANGE: (u32, u32) = (24, 96);
-/// Percentage scale applied to Dock icon size when enclosed squircle tiles are
-/// active outside Compact density (issue #236).
+/// Percentage scale applied to the rounded tile margin and inner artwork inside
+/// each fixed Dock slot when enclosed squircle tiles are active.
 pub const ICON_TILE_SCALE_RANGE: (u32, u32) = (75, 125);
 pub const DEFAULT_ICON_TILE_SCALE: u32 = 100;
 pub const DOCK_EDGE_GAP_RANGE: (u32, u32) = (0, 32);

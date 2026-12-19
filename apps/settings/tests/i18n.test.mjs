@@ -14,14 +14,14 @@ const { resolveLanguage, textsFor } = module.exports;
 test("automatic language resolves supported Windows regional locales and falls back safely", () => {
   for (const [tag, expected] of [
     ["es-PE", "es"], ["en-GB", "en"], ["fr-CA", "fr"], ["zh-Hans-CN", "zh"],
-    ["hi-IN", "hi"], ["ar-SA", "ar"], ["ar-EG", "ar"], ["bn-BD", "bn"],
+    ["hi-IN", "hi"], ["ar-SA", "ar"], ["ar-EG", "ar"], ["bn-BD", "bn"], ["fa-IR", "fa"],
     ["bn-IN", "bn"], ["pt-BR", "pt"], ["pt-PT", "pt"], ["PT_br", "pt"],
     ["de-DE", "en"], ["ru-RU", "ru"], ["ko-KR", "ko"], ["constructor", "en"], ["", "en"],
   ]) assert.equal(resolveLanguage("auto", tag), expected, tag);
 });
 
 test("an explicit language always wins over Windows without losing the choice", () => {
-  for (const language of ["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru", "ko"]) {
+  for (const language of ["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru", "ko", "fa"]) {
     assert.equal(resolveLanguage(language, "de-DE"), language);
     assert.ok(textsFor(language).language);
   }

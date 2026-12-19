@@ -39,9 +39,10 @@ stops.
 `.github/workflows/release.yml` sends two signing requests, and each one is
 approved by hand in SignPath:
 
-1. **`binaries`** (`.signpath/binaries.xml`): `muelle.exe` and
-   `muelle-settings.exe`. `scripts/Assert-Authenticode.ps1` then verifies
-   both.
+1. **`binaries`** (`.signpath/binaries.xml`): `muelle.exe`,
+   `muelle-settings.exe` and `muelle_hook.dll` (the genie's minimize hook,
+   loaded into other programs). `scripts/Assert-Authenticode.ps1` then
+   verifies all three.
 2. **`installer`** (`.signpath/installer.xml`): `Muelle-Setup.exe`, rebuilt
    around the signed programs.
 

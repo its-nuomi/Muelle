@@ -139,10 +139,11 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/Assert-SigningMetadata.ps1 -Version $env:VERSION `
-            -Path target/release/muelle-settings.exe,apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe
+            -Path target/release/muelle-settings.exe,apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe,apps/settings/src-tauri/binaries/muelle_hook.dll
           New-Item -ItemType Directory -Force sign/binaries | Out-Null
           Copy-Item target/release/muelle-settings.exe sign/binaries/
           Copy-Item apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe sign/binaries/muelle.exe
+          Copy-Item apps/settings/src-tauri/binaries/muelle_hook.dll sign/binaries/
 
       - name: Upload the programs to sign
         if: env.SIGNING_MODE != 'Unsigned'
@@ -169,7 +170,7 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: sign/binaries-signed
 
-      - name: Verify both signed programs
+      - name: Verify the signed programs
         if: env.SIGNING_MODE != 'Unsigned'
         timeout-minutes: 5
         shell: pwsh
@@ -178,7 +179,7 @@ jobs:
         run: |
           ./scripts/Assert-Authenticode.ps1 -Mode $env:SIGNING_MODE `
             -ProductionThumbprint $env:PRODUCTION_THUMBPRINT -ReportDirectory sign/verification-binaries `
-            -Path sign/binaries-signed/muelle.exe,sign/binaries-signed/muelle-settings.exe
+            -Path sign/binaries-signed/muelle.exe,sign/binaries-signed/muelle-settings.exe,sign/binaries-signed/muelle_hook.dll
 
       # Tauri marks the settings program while bundling; it is already marked
       # from the first build, so bundling again keeps the signature intact
@@ -192,6 +193,7 @@ jobs:
         run: |
           Copy-Item sign/binaries-signed/muelle-settings.exe target/release/ -Force
           Copy-Item sign/binaries-signed/muelle.exe apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe -Force
+          Copy-Item sign/binaries-signed/muelle_hook.dll apps/settings/src-tauri/binaries/ -Force
           '{ "bundle": { "createUpdaterArtifacts": false } }' | Set-Content -Encoding ascii no-updater.json
           Push-Location apps/settings
           pnpm tauri bundle --bundles nsis --config src-tauri/tauri.bundle.conf.json --config ../../no-updater.json
@@ -199,7 +201,7 @@ jobs:
           Pop-Location
           ./scripts/Assert-Authenticode.ps1 -Mode $env:SIGNING_MODE `
             -ProductionThumbprint $env:PRODUCTION_THUMBPRINT -ReportDirectory sign/verification-bundled `
-            -Path target/release/muelle-settings.exe,apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe
+            -Path target/release/muelle-settings.exe,apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe,apps/settings/src-tauri/binaries/muelle_hook.dll
           New-Item -ItemType Directory -Force sign/installer | Out-Null
           ./scripts/Assert-SigningMetadata.ps1 -Version $env:VERSION `
             -Path "target/release/bundle/nsis/Muelle_${env:VERSION}_x64-setup.exe"
@@ -278,9 +280,33 @@ jobs:
 
       - name: Update Defender definitions for release analysis
         if: env.SIGNING_MODE != 'Test'
-        timeout-minutes: 5
+        timeout-minutes: 8
         shell: pwsh
-        run: Update-MpSignature -ErrorAction Stop
+        run: |
+          # A fresh runner updates Defender's engine on its own at boot, and that
+          # restarts the Defender service: a request landing meanwhile fails with
+          # "The remote procedure call failed" (runner image win25-vs2026/20261213).
+          # Wait for the service and retry. The next step still refuses
+          # definitions older than one day, so nothing older can pass.
+          $sources = 'MicrosoftUpdateServer', 'MMPC'
+          for ($attempt = 1; $attempt -le 6; $attempt++) {
+            $source = $sources[($attempt - 1) % $sources.Count]
+            try {
+              Update-MpSignature -UpdateSource $source -ErrorAction Stop
+              Write-Host "Defender definitions updated from $source (attempt $attempt)."
+              exit 0
+            } catch {
+              Write-Warning "Attempt $attempt from ${source}: $($_.Exception.Message)"
+              (Get-Service -Name WinDefend).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+              Start-Sleep -Seconds (10 * $attempt)
+            }
+          }
+          $status = Get-MpComputerStatus -ErrorAction Stop
+          if ($null -ne $status.AntivirusSignatureAge -and $status.AntivirusSignatureAge -le 1) {
+            Write-Warning "Update failed, but the runner already has current definitions ($($status.AntivirusSignatureVersion), $($status.AntivirusSignatureAge) day(s) old)."
+            exit 0
+          }
+          throw 'Defender definitions could not be updated and are older than one day.'
 
       - name: Analyze the final release files with Microsoft Defender
         if: env.SIGNING_MODE != 'Test'

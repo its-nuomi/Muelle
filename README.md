@@ -7,6 +7,8 @@
   Muelle replaces the Windows taskbar with a customizable dock and an optional
   macOS-style menu bar.
 
+  **English** · [Español](README.es.md) · [Français](README.fr.md) · [فارسی](README.fa.md)
+
 </div>
 
 <img width="1500" height="436" alt="Frame 1116606780" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />

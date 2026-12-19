@@ -170,13 +170,17 @@ impl App {
                 continue;
             }
             if id == START_ID {
-                // While every icon is on a tile, Start's tile is the same size.
-                let inset = if self.config.icon_tiles {
-                    crate::tiles::INSET
+                // While every icon is on a tile, Start's tile matches their
+                // margin and inner glyph proportion.
+                let (inset, logo_fraction) = if self.config.icon_tiles {
+                    let inset = crate::tiles::inset_for(self.config.icon_tile_scale);
+                    let tile_ratio = (1.0 - 2.0 * inset) / (1.0 - 2.0 * crate::tiles::INSET);
+                    let art_factor = crate::tiles::inner_art_factor(self.config.icon_tile_scale);
+                    (inset, 0.44 * tile_ratio * art_factor)
                 } else {
-                    0.08
+                    (0.08, 0.44)
                 };
-                let icon = self.gfx.start_brush(wanted, inset).ok();
+                let icon = self.gfx.start_brush(wanted, inset, logo_fraction).ok();
                 let (label, label_text) = kept.remove(id).unwrap_or_else(|| {
                     let label_text = text().start.to_owned();
                     (
@@ -256,6 +260,7 @@ impl App {
         self.config.icon_tiles.then(|| {
             (
                 crate::tiles::Style::of(&self.config),
+                self.config.icon_tile_scale,
                 self.config.icon_tile_colors.clone(),
             )
         })
@@ -302,13 +307,13 @@ fn retiled(
     after: Option<&super::IconTiles>,
 ) -> Option<std::collections::BTreeSet<String>> {
     let (before, after) = (before?, after?);
-    // Another style changes every tile.
-    if before.0 != after.0 {
+    // Another style or tile scale changes every tile.
+    if before.0 != after.0 || before.1 != after.1 {
         return None;
     }
     let lower = |tiles: &super::IconTiles| -> std::collections::BTreeMap<String, String> {
         tiles
-            .1
+            .2
             .iter()
             .map(|(id, tile)| (id.to_lowercase(), tile.clone()))
             .collect()
@@ -344,7 +349,14 @@ fn tiled_icon(
     };
     let glyph = glyph?;
     let style = crate::tiles::Style::of(config);
-    Some(crate::tiles::compose(image, &glyph, side, chosen, style))
+    Some(crate::tiles::compose_scaled(
+        image,
+        &glyph,
+        side,
+        chosen,
+        style,
+        config.icon_tile_scale,
+    ))
 }
 
 #[cfg(test)]
@@ -353,20 +365,22 @@ mod tests {
 
     #[test]
     fn a_color_chosen_redraws_that_icon_alone() {
-        let tiles = |pairs: &[(&str, &str)]| -> super::super::IconTiles {
+        let tiles = |scale: u32, pairs: &[(&str, &str)]| -> super::super::IconTiles {
             let colors = pairs
                 .iter()
                 .map(|(id, tile)| ((*id).to_owned(), (*tile).to_owned()))
                 .collect();
-            (crate::tiles::Style::Light, colors)
+            (crate::tiles::Style::Light, scale, colors)
         };
-        let before = tiles(&[("A.exe", "#ff0000"), ("b.exe", "none")]);
-        let after = tiles(&[("a.exe", "#ff0000"), ("c.exe", "#00ff00")]);
+        let before = tiles(100, &[("A.exe", "#ff0000"), ("b.exe", "none")]);
+        let after = tiles(100, &[("a.exe", "#ff0000"), ("c.exe", "#00ff00")]);
         let changed = retiled(Some(&before), Some(&after));
         assert_eq!(
             changed.map(|ids| ids.into_iter().collect::<Vec<_>>()),
             Some(vec!["b.exe".to_owned(), "c.exe".to_owned()])
         );
+        let scaled = tiles(115, &[("a.exe", "#ff0000"), ("c.exe", "#00ff00")]);
+        assert_eq!(retiled(Some(&after), Some(&scaled)), None);
         assert_eq!(retiled(None, Some(&after)), None);
         assert_eq!(retiled(Some(&before), None), None);
     }

@@ -430,11 +430,12 @@ impl MenuBar {
             accessory_labels.push((items.len(), gfx.text_brush(&value, size, false, ink)?));
             let icon = match device.kind {
                 AccessoryKind::Mouse => glyph::MOUSE,
+                AccessoryKind::Keyboard => glyph::KEYBOARD,
                 AccessoryKind::Headset => glyph::HEADSET,
             };
             let item = match device.kind {
                 AccessoryKind::Headset => tall(icon)?,
-                AccessoryKind::Mouse => symbol(&[(icon, 1.0)])?,
+                AccessoryKind::Mouse | AccessoryKind::Keyboard => symbol(&[(icon, 1.0)])?,
             };
             items.push((item, Action::AccessoryIndicator));
         }
@@ -1007,10 +1008,6 @@ impl MenuBar {
                 let height = px(look.panel_height());
                 self.panel_span = merged_span(row_span, desired, width, look.scale);
                 let panel_group = c.CreateContainerVisual()?;
-                let cover = look
-                    .track
-                    .as_ref()
-                    .and_then(|track| track.artwork.as_deref());
                 let popup_light = look.island_popup_light();
                 let (content, group, clip) = merged_surface(
                     gfx,
@@ -1023,7 +1020,7 @@ impl MenuBar {
                     // Only the player takes the cover's colour; the AI usage keeps
                     // the chosen theme.
                     (look.widgets.island_cover_tint && kind == Island::Music)
-                        .then(|| tint_of(cover, popup_light)),
+                        .then(|| track_cover_tint(look.track.as_ref(), popup_light)),
                 )?;
                 let inner = content_span(self.panel_span, look.scale);
                 let geometry = IslandGeometry::for_island_popup(inner, bar_height, look);
@@ -1100,10 +1097,6 @@ impl MenuBar {
                 px(if card { 22.0 } else { PANEL_RADIUS }),
             )?;
             if look.widgets.island_cover_tint && kind == Island::Music {
-                let cover = look
-                    .track
-                    .as_ref()
-                    .and_then(|track| track.artwork.as_deref());
                 tint_panel(
                     gfx,
                     look,
@@ -1111,7 +1104,7 @@ impl MenuBar {
                     &content,
                     Vector2::new(geometry.width, height),
                     px(if card { 22.0 } else { PANEL_RADIUS }),
-                    tint_of(cover, geometry.light),
+                    track_cover_tint(look.track.as_ref(), geometry.light),
                 )?;
             }
             match kind {
@@ -1324,4 +1317,13 @@ pub(super) fn animate_island_enter(
     visual.StartAnimation(h!("Offset.Y"), &slide)?;
     visual.StartAnimation(h!("Opacity"), &fade)?;
     Ok(())
+}
+
+fn track_cover_tint(track: Option<&super::Track>, light: bool) -> [u8; 3] {
+    let artwork = track.and_then(|track| track.artwork.as_deref());
+    let fallback = track.map(|track| {
+        let palette = crate::gfx::media::cover_palette_index(track_title(track), &track.artist);
+        crate::gfx::media::cover_palette_color(palette)
+    });
+    tint_of(artwork, fallback, light)
 }

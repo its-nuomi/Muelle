@@ -294,7 +294,9 @@ impl App {
         // drag-over runs on every mouse move, and reading a shortcut is a
         // COM call and a disk read.
         self.incoming_pin = match incoming.as_slice() {
-            [file] if tracker::is_shortcut(file) => pins::shortcut_id(std::path::Path::new(file)),
+            [file] if tracker::is_shortcut(file) => {
+                pins::dropped_shortcut_id(std::path::Path::new(file))
+            }
             [file] => Some(normalize_id(file)).filter(|id| id.ends_with(".exe")),
             _ => None,
         };
@@ -493,6 +495,7 @@ impl App {
                     _ => Some(id),
                 };
                 if let Some(id) = id {
+                    self.icons.invalidate(&id);
                     self.roster.pin_before(&id, before.as_deref());
                     save_settings(&self.roster, &self.config);
                     self.refresh()?;
@@ -541,6 +544,7 @@ impl App {
             self.roster.group_with(&drag.id, target);
         } else if drag.removing {
             self.roster.unpin(&drag.id);
+            pins::forget_shortcut(&drag.id);
         }
         // The drag may have left two separators side by side.
         self.roster.tidy_separators();

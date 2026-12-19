@@ -234,6 +234,7 @@ pub(crate) mod glyph {
     pub const MICROPHONE: char = '\u{E720}';
     pub const CAMERA: char = '\u{E722}';
     pub const MOUSE: char = '\u{E962}';
+    pub const KEYBOARD: char = '\u{E765}';
     pub const HEADSET: char = '\u{E95B}';
     pub const BLUETOOTH: char = '\u{E702}';
     /// The bell of the Windows 11 notification center ("Ringer").
@@ -363,7 +364,7 @@ struct Status {
 #[derive(Clone, PartialEq)]
 struct Look {
     tray: tray::Snapshot,
-    accessories: [Option<AccessoryReading>; 2],
+    accessories: [Option<AccessoryReading>; 3],
     /// The system monitor's lines (see `MenuBar::monitor_lines`) while on.
     monitor: Option<[String; 4]>,
     language: Language,
@@ -450,7 +451,7 @@ fn pressed_fill(light: bool) -> Color {
 }
 
 // Compare only visible readings: unrelated names/devices do not redraw the bar.
-fn accessory_readings(snapshot: &AccessorySnapshot) -> [Option<AccessoryReading>; 2] {
+fn accessory_readings(snapshot: &AccessorySnapshot) -> [Option<AccessoryReading>; 3] {
     snapshot.compact().map(|device| {
         device.map(|device| AccessoryReading {
             kind: device.kind,

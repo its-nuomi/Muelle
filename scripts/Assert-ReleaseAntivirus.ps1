@@ -96,7 +96,11 @@ function Assert-ReleaseAntivirus([string[]]$Path, [string]$ReportDirectory, [str
         $report.error = $_.Exception.Message
         throw
     } finally {
-        $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ReportDirectory 'antivirus-report.json') -Encoding utf8NoBOM
+        $json = $report | ConvertTo-Json -Depth 5
+        [IO.File]::WriteAllText(
+            (Join-Path $ReportDirectory 'antivirus-report.json'),
+            $json,
+            [Text.UTF8Encoding]::new($false))
     }
 }
 

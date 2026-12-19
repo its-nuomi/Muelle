@@ -38,8 +38,9 @@ use windows::{
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_SHOWNOACTIVATE,
-            ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{HSTRING, Interface, h, w},
@@ -1580,7 +1581,7 @@ impl Mascot {
         } = placement::Geometry::new(character, place, scale);
         let script = Script::new(act, turn.width, crab.0);
 
-        let hwnd = create_window(rect, None)?;
+        let hwnd = create_window(rect, None, place)?;
         let built = || -> Result<(DesktopWindowTarget, ContainerVisual, SpriteVisual)> {
             // SAFETY: `hwnd` is the live window created above.
             let target = unsafe {
@@ -1921,7 +1922,14 @@ fn sprite(gfx: &Gfx, image: &IconImage) -> Result<SpriteVisual> {
 
 /// `owner`, when given, keeps the window above it (the menu bar, which
 /// raises itself whenever it redraws).
-fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
+///
+/// On the dock the window is left out of screenshots and screen recordings,
+/// where it would stand in front of the dock: it still shows on screen, and
+/// a capture shows what is behind it (`spike_capture_exclude`). Under or in
+/// the menu bar it is captured as usual. A window is made for one place (a
+/// trip makes a new one), so this is decided once, here, and costs nothing
+/// after. Before Windows 10 2004 the call fails and the window is captured.
+fn create_window(rect: RECT, owner: Option<HWND>, place: Place) -> Result<HWND> {
     static CLASS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let class = w!("MuelleMascot");
     // SAFETY: The class is registered once; the window is destroyed by
@@ -1937,7 +1945,7 @@ fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
             });
         });
         // Click-through: the crab never takes a click from what is under it.
-        Ok(CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
                 | WS_EX_NOREDIRECTIONBITMAP
@@ -1955,7 +1963,11 @@ fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
             None,
             Some(instance.into()),
             None,
-        )?)
+        )?;
+        if matches!(place, Place::Along { .. }) {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+        Ok(hwnd)
     }
 }
 
@@ -1967,6 +1979,45 @@ unsafe extern "system" fn mascot_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "creates hidden test-owned windows on the desktop"]
+    fn native_only_the_dock_mascot_is_left_out_of_screenshots() -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: 40,
+            bottom: 40,
+        };
+        let affinity = |place| -> Result<u32> {
+            let hwnd = create_window(rect, None, place)?;
+            let mut affinity = 0;
+            // SAFETY: Our own window, destroyed at once.
+            unsafe {
+                let read = GetWindowDisplayAffinity(hwnd, &mut affinity);
+                let _ = DestroyWindow(hwnd);
+                read?;
+            }
+            Ok(affinity)
+        };
+        let dock = Place::Along {
+            left: 0,
+            right: 40,
+            top: 40,
+            edge: DockEdge::Bottom,
+        };
+        assert_eq!(affinity(dock)?, WDA_EXCLUDEFROMCAPTURE.0);
+        assert_eq!(affinity(Place::Under { x: 20, top: 0 })?, 0);
+        let bar = Place::Bar {
+            left: 0,
+            right: 40,
+            top: 0,
+            bottom: 30,
+        };
+        assert_eq!(affinity(bar)?, 0);
+        Ok(())
+    }
 
     #[test]
     fn sprites_should_be_rectangular_and_faces_inside_the_body() {

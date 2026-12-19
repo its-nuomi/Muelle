@@ -696,9 +696,12 @@ impl MenuBar {
                 .tray
                 .as_ref()
                 .map_or_else(tray::Snapshot::default, tray::Watch::snapshot),
-            accessories: self.accessories.as_ref().map_or([None, None], |monitor| {
-                accessory_readings(&monitor.snapshot())
-            }),
+            accessories: self
+                .accessories
+                .as_ref()
+                .map_or([None, None, None], |monitor| {
+                    accessory_readings(&monitor.snapshot())
+                }),
             monitor: self.monitor_lines(),
             language: strings::language(),
             screen: monitor.screen,

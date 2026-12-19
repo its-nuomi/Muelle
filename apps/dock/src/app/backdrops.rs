@@ -110,7 +110,6 @@ impl App {
         let old_visual = std::mem::replace(&mut self.visual, new_visual);
         let old_target = std::mem::replace(&mut self.target, new_target);
         self.thumbnails = crate::thumbnails::Thumbnails::new(self.visual);
-        self.sync_thumbnails();
         self.dock_mirrors.clear();
         // Weather and clock cards draw without a HostBackdropBrush, so keep
         // them alive while `place_windows` atomically slots `new_visual` behind

@@ -207,6 +207,7 @@ impl App {
         if dock_geometry_only(&self.config, &config) {
             self.stop_mascot();
             self.config = config;
+            self.sync_dock_shimmer()?;
             return self.refresh_dock();
         }
         let appearance_changed = config.appearance != self.config.appearance
@@ -244,6 +245,7 @@ impl App {
             && config.mascot_always_visible
             && !(self.config.mascot && self.config.mascot_always_visible);
         self.config = config;
+        self.sync_dock_shimmer()?;
         if search_changed {
             crate::search_worker::sync(self.config.search.enabled);
         }
@@ -261,7 +263,6 @@ impl App {
         if workspaces_changed {
             self.sync()?;
         }
-        self.sync_thumbnails();
         self.apply_menu_bar_setting();
         self.watch_win_key();
         self.update_menu_bar_app()?;
@@ -271,6 +272,7 @@ impl App {
         } else {
             self.refresh()?;
         }
+        self.sync_thumbnails();
         if follow_changed || self.config.menu_bar_dim_inactive {
             // Turned on: dims the other displays' bars at once. Turned off:
             // brightens them.
@@ -282,6 +284,7 @@ impl App {
             self.hide_if_unused()?;
         }
         self.sync_badge_visuals()?;
+        self.sync_dock_shimmer()?;
         self.render()
     }
 

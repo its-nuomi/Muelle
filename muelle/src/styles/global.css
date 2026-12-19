@@ -24,8 +24,10 @@
 :root {
   --gradient-primary: linear-gradient(
     105deg,
-    var(--color-primary) 0%,
-    var(--color-primary-end) 100%
+    #f9ecfc 0%,
+    #f3d7ee 35%,
+    #fad26c 70%,
+    #f357de 100%
   );
 }
 

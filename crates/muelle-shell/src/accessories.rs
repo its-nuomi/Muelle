@@ -11,6 +11,7 @@ pub const MAX_DEVICES: usize = 32;
 pub enum Kind {
     Mouse,
     Headset,
+    Keyboard,
 }
 
 impl Kind {
@@ -18,6 +19,8 @@ impl Kind {
         categories.iter().find_map(|category| {
             if category == "Input.Mouse" {
                 Some(Self::Mouse)
+            } else if category == "Input.Keyboard" {
+                Some(Self::Keyboard)
             } else if category == "Audio.Headphones"
                 || category.starts_with("Communication.Headset")
             {
@@ -75,11 +78,11 @@ impl Snapshot {
 
     /// Stable representatives, one of each category. A source failure never
     /// presents a previous percentage as a current reading.
-    pub fn compact(&self) -> [Option<&Device>; 2] {
+    pub fn compact(&self) -> [Option<&Device>; 3] {
         if self.state != State::Ready {
-            return [None, None];
+            return [None, None, None];
         }
-        [Kind::Mouse, Kind::Headset].map(|kind| {
+        [Kind::Mouse, Kind::Headset, Kind::Keyboard].map(|kind| {
             self.devices
                 .iter()
                 .find(|device| device.kind == kind && device.active_audio)
@@ -233,6 +236,10 @@ mod tests {
         assert_eq!(
             Kind::from_categories(&["Input.Mouse".into()]),
             Some(Kind::Mouse)
+        );
+        assert_eq!(
+            Kind::from_categories(&["Input.Keyboard".into()]),
+            Some(Kind::Keyboard)
         );
         assert_eq!(
             Kind::from_categories(&["Communication.Headset.Wireless".into()]),

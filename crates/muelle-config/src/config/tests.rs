@@ -41,6 +41,20 @@ fn menu_bar_extras_start_on_and_keep_saved_choices() -> Result<(), serde_json::E
 }
 
 #[test]
+fn dark_island_popups_default_to_on_and_explicit_off_is_preserved() -> Result<(), serde_json::Error>
+{
+    let missing: Config = serde_json::from_str("{}")?;
+    assert!(missing.menu_bar_island_dark_popups);
+
+    let disabled: Config = serde_json::from_str(r#"{"menuBarIslandDarkPopups":false}"#)?;
+    assert!(!disabled.menu_bar_island_dark_popups);
+
+    let round_trip: Config = serde_json::from_str(&serde_json::to_string(&disabled)?)?;
+    assert_eq!(round_trip, disabled);
+    Ok(())
+}
+
+#[test]
 fn other_workspaces_are_opt_in_and_preserved_when_saving() -> Result<(), serde_json::Error> {
     let legacy: Config = serde_json::from_str("{}")?;
     assert!(!legacy.show_other_workspaces);
@@ -158,6 +172,7 @@ fn supported_languages_round_trip_without_changing_other_settings() -> Result<()
         ("pt", Language::Pt),
         ("ru", Language::Ru),
         ("ko", Language::Ko),
+        ("fa", Language::Fa),
     ] {
         let value = serde_json::json!({"language": code, "iconSize": 56});
         let config: Config = serde_json::from_value(value)?;
@@ -416,7 +431,7 @@ fn max_scale_should_be_one_when_magnification_is_off() {
 }
 
 #[test]
-fn icon_tile_scale_applies_only_to_enclosed_icons_outside_compact_density() {
+fn icon_tile_scale_applies_to_all_densities_without_changing_slot_size() {
     let mut config = Config {
         icon_size: 48,
         icon_tiles: true,
@@ -426,24 +441,21 @@ fn icon_tile_scale_applies_only_to_enclosed_icons_outside_compact_density() {
         ..Config::default()
     };
     assert!(config.icon_tile_scale_active());
-    assert_eq!(config.effective_icon_size(), 58);
+    assert_eq!(config.effective_icon_size(), 48);
 
     config.dock_density = DockDensity::Spacious;
     config.icon_tile_style = IconTileStyle::Dark;
     assert!(config.icon_tile_scale_active());
-    assert_eq!(config.effective_icon_size(), 58);
+    assert_eq!(config.effective_icon_size(), 48);
 
+    // Compact spacing keeps the tile proportion active because Dock height stays fixed.
+    config.dock_density = DockDensity::Compact;
     config.icon_tile_style = IconTileStyle::Tinted;
     assert!(config.icon_tile_scale_active());
-    assert_eq!(config.effective_icon_size(), 58);
-
-    // Compact mode excludes the scale while keeping the saved preference.
-    config.dock_density = DockDensity::Compact;
-    assert!(!config.icon_tile_scale_active());
     assert_eq!(config.effective_icon_size(), 48);
     assert_eq!(config.icon_tile_scale, 120);
 
-    // Original icons exclude the scale in Normal and Spacious too.
+    // Original icons disable tile scaling while preserving the saved preference.
     config.dock_density = DockDensity::Spacious;
     config.icon_tiles = false;
     assert!(!config.icon_tile_scale_active());
@@ -452,7 +464,7 @@ fn icon_tile_scale_applies_only_to_enclosed_icons_outside_compact_density() {
 }
 
 #[test]
-fn icon_tile_scale_clamps_and_never_shrinks_magnification_below_one() {
+fn icon_tile_scale_clamps_without_altering_dock_size_or_magnification() {
     let low = Config {
         icon_size: 24,
         icon_tiles: true,
@@ -470,12 +482,12 @@ fn icon_tile_scale_clamps_and_never_shrinks_magnification_below_one() {
         dock_density: DockDensity::Spacious,
         icon_tile_scale: 300,
         magnification: true,
-        magnified_size: 90,
+        magnified_size: 80,
         ..Config::default()
     }
     .sanitized();
     assert_eq!(high.icon_tile_scale, ICON_TILE_SCALE_RANGE.1);
-    assert_eq!(high.effective_icon_size(), ICON_SIZE_RANGE.1);
+    assert_eq!(high.effective_icon_size(), 88);
     assert_eq!(high.max_scale(), 1.0);
 }
 

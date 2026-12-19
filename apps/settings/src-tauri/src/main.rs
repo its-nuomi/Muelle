@@ -417,6 +417,7 @@ fn show_window(app: &AppHandle, point: Option<(i32, i32)>) {
         .and_then(|window| window.visible(false).build())
     {
         Ok(window) => {
+            search::install_shortcut_capture(&window);
             if let Some((x, y)) = point
                 && let Some(monitor) =
                     muelle_shell::system::monitor_at(windows::Win32::Foundation::POINT { x, y })

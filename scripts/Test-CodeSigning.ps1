@@ -91,7 +91,7 @@ try {
     # A native verification call can wait on Windows UI or certificate services.
     # Bound every step containing one, independently of SignPath approval waits.
     foreach ($entry in @(
-        @{ Name = 'Verify both signed programs'; Minutes = 5 },
+        @{ Name = 'Verify the signed programs'; Minutes = 5 },
         @{ Name = 'Rebuild the installer around the signed programs'; Minutes = 10 },
         @{ Name = 'Verify and use the signed installer'; Minutes = 5 }
     )) {

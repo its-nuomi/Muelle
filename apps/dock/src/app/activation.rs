@@ -16,19 +16,19 @@ use windows::Win32::{
             GetAsyncKeyState, VIRTUAL_KEY, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU,
             VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
         },
-        WindowsAndMessaging::{GW_HWNDNEXT, GetWindow, KillTimer, SetTimer},
+        WindowsAndMessaging::{GW_HWNDNEXT, GetWindow, IsIconic, KillTimer, SetTimer},
     },
 };
 
-use crate::flight::{Flight, Placement as FlightPlacement};
+use crate::flight::{Flight, Placement as FlightPlacement, stand_in};
 
 use super::{
-    App, Bounce, EXTERNAL_LAUNCH_HOPS, HIDE_DELAY_MS, HIDE_TIMER, LAST_FRONT, MAX_PENDING_CREATED,
-    Outside, Role, SWITCHER_APPEAR, SWITCHER_ECHO, SWITCHER_POLL_MS, SWITCHER_TIMER,
-    SwitcherFollow,
+    App, Bounce, EXTERNAL_LAUNCH_HOPS, Entry, HIDE_DELAY_MS, HIDE_TIMER, LAST_FRONT,
+    MAX_PENDING_CREATED, Outside, Role, STAND_IN_DELAY_MS, STAND_IN_TIMER, SWITCHER_APPEAR,
+    SWITCHER_ECHO, SWITCHER_POLL_MS, SWITCHER_TIMER, SwitcherFollow,
     feedback::active_attention_window,
     preferences::{explorer_id, save_settings},
-    window_id,
+    window_id, window_of,
 };
 
 /// How long a dock that came out for a minimize stays after the genie has
@@ -329,6 +329,26 @@ impl App {
         })
     }
 
+    /// A window is about to minimize and still on screen (`minimize_hook`):
+    /// its program waits while this puts up the stand-in and lets it reach
+    /// the screen, so the window is never missing from it. The rest waits
+    /// for the minimize itself (`on_minimize_start`), which can still be
+    /// called off.
+    pub(super) fn on_pre_minimize(&mut self, hwnd: isize) -> Result<()> {
+        if self.minimized.contains(&hwnd) || !self.windows.iter().any(|window| window.hwnd == hwnd)
+        {
+            return Ok(());
+        }
+        self.show_stand_ins(&[hwnd]);
+        if self.flights.iter().any(|flight| flight.hwnd == hwnd) {
+            // SAFETY: Waits for the next composition; returns at once on error.
+            unsafe {
+                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            }
+        }
+        Ok(())
+    }
+
     /// A window starts minimizing: put it in the dock right away and fly it there.
     pub(super) fn on_minimize_start(&mut self, hwnd: isize) -> Result<()> {
         if self.minimized.contains(&hwnd) || !self.windows.iter().any(|window| window.hwnd == hwnd)
@@ -339,10 +359,11 @@ impl App {
         // the stand-in goes up before anything else, or the desktop shows.
         self.show_stand_ins(&[hwnd]);
         self.minimized.push(hwnd);
-        self.sync_thumbnails();
         // The dock alone: a minimize changes nothing on the menu bar (its
         // app name follows the foreground change), and redrawing the bar
         // here held the genie on its stand-in (issue #120).
+        // `refresh_dock` updates `self.entries` for this display and syncs
+        // live thumbnails to match.
         self.refresh_dock()?;
         self.aim_flights();
         self.peek_for_minimize(hwnd)
@@ -368,15 +389,14 @@ impl App {
         self.peek_for_attention(landing + MINIMIZE_PEEK_HOLD)
     }
 
-    /// Live thumbnails exist only for minimized windows shown in the dock:
-    /// none while they hide in their app's icon, so DWM draws nothing extra.
+    /// Live thumbnails exist only for minimized windows currently shown on this
+    /// dock's display: none while they hide in their app's icon or live on
+    /// another display, so DWM draws nothing extra and never leaves orphaned
+    /// thumbnails behind when the dock switches monitors (issue #264).
     pub(super) fn sync_thumbnails(&mut self) {
-        let shown: &[isize] = if self.config.show_minimized {
-            &self.minimized
-        } else {
-            &[]
-        };
-        self.thumbnails.sync(shown);
+        let shown =
+            shown_thumbnail_windows(self.config.show_minimized, &self.entries, &self.minimized);
+        self.thumbnails.sync(&shown);
     }
 
     /// Turns off the system's transitions for every tracked window. Windows
@@ -388,8 +408,12 @@ impl App {
     /// changes (issue #253).
     pub(super) fn calm_windows(&mut self) {
         if !self.config.genie || !animations_enabled() {
+            stand_in::release();
+            crate::minimize_hook::set_enabled(false);
             return;
         }
+        crate::minimize_hook::set_enabled(true);
+        self.schedule_stand_in();
         let windows = &self.windows;
         self.calmed
             .retain(|hwnd| windows.iter().any(|window| window.hwnd == *hwnd));
@@ -399,6 +423,39 @@ impl App {
                 self.calmed.push(window.hwnd);
             }
         }
+    }
+
+    /// Readies the stand-in for the next minimize shortly, once the focus
+    /// has settled (see `STAND_IN_TIMER`).
+    pub(super) fn schedule_stand_in(&self) {
+        // SAFETY: Timer on our own window.
+        unsafe { SetTimer(Some(self.input), STAND_IN_TIMER, STAND_IN_DELAY_MS, None) };
+    }
+
+    /// The stand-in host waits on the dock's display with the window at the
+    /// front armed in it, so a minimize shows its stand-in within a refresh
+    /// (#249). Not while an app is full screen there, where nothing flies.
+    pub(super) fn ready_stand_in(&mut self) -> Result<()> {
+        if !self.config.genie || !animations_enabled() {
+            stand_in::release();
+            return Ok(());
+        }
+        let Some(screen) = self.stage.as_ref().map(|stage| stage.key.screen) else {
+            stand_in::stand_down();
+            return Ok(());
+        };
+        if self.fullscreen {
+            stand_in::stand_down();
+            return Ok(());
+        }
+        let front = tracker::foreground_window();
+        // SAFETY: Read-only state of a window that may have closed.
+        let armed = (self.windows.iter().any(|window| window.hwnd == front)
+            && !unsafe { IsIconic(HWND(front as *mut _)) }.as_bool()
+            && window_screen(front) == Some(screen))
+        .then_some(front);
+        stand_in::stand_by(screen, armed, self.flight_behind_for(screen, false));
+        Ok(())
     }
 
     /// Re-disables DWM transitions on one tracked window (e.g. right after it
@@ -961,13 +1018,15 @@ impl App {
                 self.minimized.push(hwnd);
             }
         }
-        self.sync_thumbnails();
         let minimized = &self.minimized;
         self.snapshots.retain(|(hwnd, _)| minimized.contains(hwnd));
 
         if changed || displays_changed || self.minimized != minimized_before {
             self.refresh()?;
         }
+        // Always revalidate shown thumbnail source sizes (and handle the case
+        // where `refresh` hit its unchanged-stage early return).
+        self.sync_thumbnails();
         let newly_minimized: Vec<isize> = self
             .minimized
             .iter()
@@ -1017,6 +1076,7 @@ impl App {
         tracker::recover_browser_z_order(&self.windows, foreground);
         self.follow_focus();
         self.update_fullscreen()?;
+        self.schedule_stand_in();
         if attention_changed {
             self.sync_badge_visuals()?;
             self.render()?;
@@ -1105,6 +1165,81 @@ impl App {
             }
             None => {}
         }
+    }
+}
+
+/// Minimized windows whose live DWM thumbnails belong on the primary Dock's
+/// `visual` window right now: only windows actually present in `entries` when
+/// `show_minimized` is enabled. Filtering out windows from other displays
+/// prevents DWM from keeping orphaned thumbnails frozen on the wrong monitor
+/// after the Dock moves displays or filters per display (issue #264).
+pub(super) fn shown_thumbnail_windows(
+    show_minimized: bool,
+    entries: &[Entry],
+    minimized: &[isize],
+) -> Vec<isize> {
+    if !show_minimized {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter_map(|entry| entry.id.as_deref().and_then(window_of))
+        .filter(|hwnd| minimized.contains(hwnd))
+        .collect()
+}
+
+#[cfg(test)]
+mod thumbnail_sync_tests {
+    use muelle_core::layout::ItemKind;
+
+    use super::{Entry, Role, shown_thumbnail_windows, window_id};
+
+    fn app_entry(id: &str) -> Entry {
+        Entry {
+            kind: ItemKind::Icon,
+            id: Some(id.into()),
+            role: Role::App,
+            running: true,
+            members: Vec::new(),
+        }
+    }
+
+    fn minimized_entry(hwnd: isize) -> Entry {
+        Entry {
+            kind: ItemKind::Icon,
+            id: Some(window_id(hwnd)),
+            role: Role::Window,
+            running: true,
+            members: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn live_thumbnails_include_only_minimized_windows_shown_on_this_display() {
+        let minimized = [101, 202, 303];
+        // Display A shows windows 101 and 303; window 202 belongs to Display B.
+        let display_a = [
+            app_entry("browser"),
+            minimized_entry(101),
+            minimized_entry(303),
+            minimized_entry(999), // stale entry not in `minimized`
+        ];
+        assert_eq!(
+            shown_thumbnail_windows(true, &display_a, &minimized),
+            vec![101, 303]
+        );
+        // Switching to Display B drops Display A's thumbnails immediately so
+        // DWM never leaves orphaned thumbnails floating on Display B (#264).
+        let display_b = [app_entry("browser"), minimized_entry(202)];
+        assert_eq!(
+            shown_thumbnail_windows(true, &display_b, &minimized),
+            vec![202]
+        );
+        // Display C has no minimized windows of its own.
+        let display_c = [app_entry("browser")];
+        assert!(shown_thumbnail_windows(true, &display_c, &minimized).is_empty());
+        // Turning `show_minimized` off drops every live thumbnail.
+        assert!(shown_thumbnail_windows(false, &display_a, &minimized).is_empty());
     }
 }
 

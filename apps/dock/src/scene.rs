@@ -1,5 +1,7 @@
-//! Dock visual tree: shadow, glass, specular border, dividers, icons, indicators,
-//! and labels. It is built once per configuration; only its elements move per frame.
+//! Dock visual tree: shadow, glass, specular border, dock-only shimmer, dividers,
+//! icons, indicators, and labels. It is built once per configuration; only its
+//! elements move per frame. The shimmer is a soft gradient sweep driven by the
+//! compositor, started only on a visible dock and stopped as soon as it hides.
 
 #[cfg(test)]
 #[path = "scene/material_tests.rs"]
@@ -12,6 +14,7 @@ use muelle_core::{
     frame::{DockEdge, Frame as DockFrame},
     layout::{ItemKind, Layout, Rect},
     magnify::Magnified,
+    shimmer,
 };
 use windows::{
     Foundation::TimeSpan,
@@ -19,8 +22,9 @@ use windows::{
         Color,
         Composition::{
             AnimationIterationBehavior, CompositionBrush, CompositionColorSpace,
-            CompositionRoundedRectangleGeometry, CompositionStretch, CompositionSurfaceBrush,
-            ContainerVisual, ShapeVisual, SpriteVisual, Visual,
+            CompositionLinearGradientBrush, CompositionRoundedRectangleGeometry,
+            CompositionStretch, CompositionSurfaceBrush, ContainerVisual, ShapeVisual,
+            SpriteVisual, Vector2KeyFrameAnimation, Visual,
         },
     },
     core::{Interface, h},
@@ -34,6 +38,7 @@ use crate::{
 use muelle_shell::{
     app_badges::Badge,
     icons::IconImage,
+    system::animations_enabled,
     taskband::{Progress, ProgressState},
 };
 
@@ -360,7 +365,7 @@ impl Theme {
             sheen: if self.lens { self.sheen } else { 0 },
             ..*self
         };
-        let material = GlassSurface::build(gfx, panel, radius, stroke, DockEdge::Bottom)?;
+        let material = GlassSurface::build(gfx, panel, radius, stroke, DockEdge::Bottom, false)?;
         material.set_size(size, stroke)?;
         let root = gfx.compositor.CreateContainerVisual()?;
         root.SetSize(size)?;
@@ -368,6 +373,55 @@ impl Theme {
         root.Children()?.InsertAtTop(&material.rim)?;
         Ok(root)
     }
+}
+
+/// The dock's loop animation: a gradient sweep the compositor runs while the dock is on screen.
+/// The animations are created once and started or stopped as visibility and the Windows
+/// animation setting change, so a hidden dock or a still panel costs nothing.
+struct Shimmer {
+    brush: CompositionLinearGradientBrush,
+    start: Vector2KeyFrameAnimation,
+    end: Vector2KeyFrameAnimation,
+    running: Cell<bool>,
+    /// The Dock Shimmer Effect setting; a disabled sweep never runs.
+    enabled: Cell<bool>,
+}
+
+impl Shimmer {
+    fn set_running(&self, run: bool) -> Result<()> {
+        if run == self.running.get() {
+            return Ok(());
+        }
+        if run {
+            self.brush.StartAnimation(h!("StartPoint"), &self.start)?;
+            self.brush.StartAnimation(h!("EndPoint"), &self.end)?;
+        } else {
+            self.brush.StopAnimation(h!("StartPoint"))?;
+            self.brush.StopAnimation(h!("EndPoint"))?;
+        }
+        self.running.set(run);
+        Ok(())
+    }
+}
+
+/// The sweep's band, in relative coordinates. The shared core owns it so its tests run
+/// off Windows.
+fn shimmer_points(edge: DockEdge) -> (Vector2, Vector2, Vector2, Vector2) {
+    let sweep = shimmer::sweep(edge);
+    let [s0, e0, s1, e1] =
+        [sweep.start.0, sweep.end.0, sweep.start.1, sweep.end.1].map(|[x, y]| v2(x, y));
+    (s0, e0, s1, e1)
+}
+
+/// A hidden dock (fullscreen or slid off screen) has nothing to look at, so the sweep pauses
+/// instead of animating off screen. The Windows animation setting is only read while a shimmer
+/// exists.
+fn apply_shimmer(glass: Option<&Shimmer>, visible: bool) -> Result<()> {
+    let Some(glass) = glass else {
+        return Ok(());
+    };
+    glass.set_running(glass.enabled.get() && shimmer::runs(animations_enabled(), visible))?;
+    Ok(())
 }
 
 /// The material is shared so dock and preview panels follow the same theme
@@ -378,6 +432,8 @@ struct GlassSurface {
     rim: ShapeVisual,
     rim_geometry: CompositionRoundedRectangleGeometry,
     bevel: Option<(CompositionRoundedRectangleGeometry, f32)>,
+    /// Only the dock passes `shimmer: true`; panels and popups stay still.
+    shimmer: Option<Shimmer>,
 }
 
 impl GlassSurface {
@@ -396,7 +452,14 @@ impl GlassSurface {
         Ok(())
     }
 
-    fn build(gfx: &Gfx, theme: Theme, radius: f32, stroke: f32, edge: DockEdge) -> Result<Self> {
+    fn build(
+        gfx: &Gfx,
+        theme: Theme,
+        radius: f32,
+        stroke: f32,
+        edge: DockEdge,
+        shimmer: bool,
+    ) -> Result<Self> {
         let c = &gfx.compositor;
         let glass = c.CreateContainerVisual()?;
         let outline = c.CreateRoundedRectangleGeometry()?;
@@ -426,6 +489,68 @@ impl GlassSurface {
             fill.SetBrush(brush)?;
             glass.Children()?.InsertAtTop(&fill)?;
         }
+
+        // Subtle continuous shimmer that sweeps along the dock's long axis.
+        // Kept very soft so it reads as living glass rather than a busy highlight.
+        let shimmer = if shimmer && theme.sheen > 0 {
+            let sweep = c.CreateSpriteVisual()?;
+            sweep.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+            let brush = c.CreateLinearGradientBrush()?;
+            brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
+            // Start and end points place a soft band just outside the surface,
+            // so the loop restart is invisible. The sweep follows the dock's
+            // long axis, which the dock caller passes as `edge`.
+            let (s0, e0, s1, e1) = shimmer_points(edge);
+            // The resting position is the band just outside the surface: a stopped
+            // shimmer leaves plain glass instead of a frozen highlight.
+            brush.SetStartPoint(s0)?;
+            brush.SetEndPoint(e0)?;
+            let stops = brush.ColorStops()?;
+            let peak = (theme.sheen as u16 * 22 / 64).min(36) as u8; // scale with sheen, soft cap
+            stops.Append(
+                &c.CreateColorGradientStopWithOffsetAndColor(0.0, rgba(255, 255, 255, 0))?,
+            )?;
+            stops.Append(
+                &c.CreateColorGradientStopWithOffsetAndColor(0.38, rgba(255, 255, 255, 0))?,
+            )?;
+            stops.Append(
+                &c.CreateColorGradientStopWithOffsetAndColor(0.5, rgba(255, 255, 255, peak))?,
+            )?;
+            stops.Append(
+                &c.CreateColorGradientStopWithOffsetAndColor(0.62, rgba(255, 255, 255, 0))?,
+            )?;
+            stops.Append(
+                &c.CreateColorGradientStopWithOffsetAndColor(1.0, rgba(255, 255, 255, 0))?,
+            )?;
+            sweep.SetBrush(&brush)?;
+            glass.Children()?.InsertAtTop(&sweep)?;
+
+            const SHIMMER: TimeSpan = TimeSpan {
+                Duration: 48_000_000, // 4.8 s — slow, elegant sweep
+            };
+            let start = c.CreateVector2KeyFrameAnimation()?;
+            start.InsertKeyFrame(0.0, s0)?;
+            start.InsertKeyFrame(1.0, s1)?;
+            start.SetDuration(SHIMMER)?;
+            start.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+
+            let end = c.CreateVector2KeyFrameAnimation()?;
+            end.InsertKeyFrame(0.0, e0)?;
+            end.InsertKeyFrame(1.0, e1)?;
+            end.SetDuration(SHIMMER)?;
+            end.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+
+            // Started by `Scene::apply` once the dock is actually on screen.
+            Some(Shimmer {
+                brush,
+                start,
+                end,
+                running: Cell::new(false),
+                enabled: Cell::new(true),
+            })
+        } else {
+            None
+        };
 
         let rim_brush = c.CreateLinearGradientBrush()?;
         rim_brush.SetStartPoint(v2(0.0, 0.0))?;
@@ -476,6 +601,7 @@ impl GlassSurface {
             rim,
             rim_geometry,
             bevel,
+            shimmer,
         })
     }
 }
@@ -859,6 +985,7 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            visible: true,
         })?;
         // At the icon's top right, ending where an overlay would.
         let icon = state.rects[0];
@@ -945,6 +1072,7 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            visible: true,
         })?;
         let icon = state.rects[0];
         assert!(visual.Size()?.X > 0.0);
@@ -1154,6 +1282,7 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            visible: true,
         })?;
         let icon = state.rects[0];
         assert!(visual.Size()?.X > 0.0 && visual.Size()?.X < icon.width);
@@ -1241,6 +1370,7 @@ mod attention_tests {
                     target: None,
                     slide: 0.0,
                     snap: false,
+                    visible: true,
                 })?;
                 assert!(visual.IsVisible()?);
                 assert!(visual.Scale()?.X > 0.0);
@@ -1280,6 +1410,9 @@ pub struct Frame<'a> {
     pub slide: f32,
     /// Align to whole pixels; only at rest, where sharpness matters.
     pub snap: bool,
+    /// Whether the dock window is actually on screen: false while a fullscreen app hides it
+    /// and once it has slid fully away, so the shimmer loop stops in both cases.
+    pub visible: bool,
 }
 
 struct Label {
@@ -1338,9 +1471,26 @@ pub struct Scene {
     indicators: Vec<Option<ShapeVisual>>,
     labels: Vec<Option<Label>>,
     remove_label: Option<Label>,
+    /// The dock glass's looping sweep; stopped whenever the dock is hidden or Windows
+    /// animations are off.
+    shimmer: Option<Shimmer>,
 }
 
 impl Scene {
+    /// Turns the dock shimmer on or off (the Dock Shimmer Effect setting). It takes effect on
+    /// the next `apply` or `set_shimmer_visible`.
+    pub fn set_shimmer_enabled(&self, enabled: bool) {
+        if let Some(glass) = &self.shimmer {
+            glass.enabled.set(enabled);
+        }
+    }
+
+    /// Starts or stops the dock shimmer right away, for transitions that only move windows
+    /// (fullscreen hide and reveal) and may not draw another frame on an idle dock.
+    pub fn set_shimmer_visible(&self, visible: bool) -> Result<()> {
+        apply_shimmer(self.shimmer.as_ref(), visible)
+    }
+
     /// Where the slot is drawn now, along the dock, in dock coordinates.
     pub fn slot_along(&self, index: usize) -> Option<f32> {
         let offset = self.slots.get(index)?.Offset().ok()?;
@@ -1392,7 +1542,8 @@ impl Scene {
             rim,
             rim_geometry,
             bevel,
-        } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge)?;
+            shimmer,
+        } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge, true)?;
         layers.InsertAtTop(&glass)?;
         layers.InsertAtTop(&rim)?;
 
@@ -1495,6 +1646,7 @@ impl Scene {
             indicators,
             labels,
             remove_label,
+            shimmer,
         })
     }
 
@@ -1648,6 +1800,7 @@ impl Scene {
     /// - `lifts`: how far each slot rises above its resting position (bounce).
     /// - `snap`: whether to align to pixels. Used at rest for sharpness; fractional
     ///   positions are retained during movement for smooth animation.
+    /// - `visible`: whether the dock is on screen; a hidden dock stops the shimmer.
     pub fn apply(&self, frame: &Frame<'_>) -> Result<()> {
         let Frame {
             state,
@@ -1657,11 +1810,13 @@ impl Scene {
             target,
             slide,
             snap,
+            visible,
         } = *frame;
         let fit = |value: f32| if snap { value.round() } else { value };
         let place = |rect: Rect| self.frame.rect(rect);
         let (slide_x, slide_y) = self.frame.outward(slide);
         self.root.SetOffset(v3(slide_x, slide_y))?;
+        apply_shimmer(self.shimmer.as_ref(), visible)?;
         self.raise(drag.map(|drag| drag.index))?;
         self.place_merge(target.and_then(|index| {
             Some((

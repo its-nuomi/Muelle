@@ -1,35 +1,20 @@
 ---
-import { getImage, Image } from "astro:assets";
+import { Image } from "astro:assets";
 import kDecor from "@/assets/decorators/k-decor.webp";
-import heroBackground from "@/assets/backgrounds/hero-san-francisco.jpg";
-import heroBackgroundSmall from "@/assets/backgrounds/hero-san-francisco-sm.jpg";
 import WindowMock from "@/components/dock/WindowMock.astro";
 import Section from "@/components/layout/Section.astro";
 import Button from "@/components/ui/Button.astro";
 import DownloadCount from "@/components/ui/DownloadCount.astro";
 import Icon from "@/components/ui/Icon.astro";
 import StatStrip from "@/components/ui/StatStrip.astro";
+import WildflowerMeadow from "@/components/ui/WildflowerMeadow.astro";
 import { site } from "@/data/site";
-
-const heroBackgroundSmallWebp = await getImage({
-  src: heroBackgroundSmall,
-  format: "webp",
-  quality: 70,
-});
 ---
 
 <Section id="top" spacing={false} class="relative isolate overflow-hidden pt-20 text-center">
-  <picture>
-    <source srcset={heroBackgroundSmallWebp.src} media="(max-width: 639px)" type="image/webp" />
-    <Image
-      src={heroBackground}
-      alt=""
-      aria-hidden="true"
-      loading="eager"
-      fetchpriority="high"
-      class="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[calc(100%_-_104px)] w-full object-contain object-bottom mask-t-from-20% mask-t-to-50% sm:mask-t-from-5% sm:mask-t-to-40% md:mask-t-from-10% md:mask-t-to-50% lg:mask-t-from-10% lg:mask-t-to-60% xl:mask-t-from-10% xl:mask-t-to-70% sm:h-[calc(100%_-_52px)] opacity-70"
-    />
-  </picture>
+  <WildflowerMeadow
+    class="absolute inset-x-0 top-0 -z-10 h-[calc(100%_-_104px)] w-full mask-b-from-88% mask-b-to-100% sm:h-[calc(100%_-_52px)]"
+  />
   <h1 data-h class="mt-[18px] text-[clamp(2.35rem,6.6vw,5.5rem)]">
     <span class="relative inline-block">
       The macOS Dock<Image
@@ -42,8 +27,8 @@ const heroBackgroundSmallWebp = await getImage({
   </h1>
 
   <p data-h data-hero-lead class="mx-auto mt-[22px] mb-[30px] max-w-[600px] text-lg text-mute">
-    Muelle is a free, open-source macOS dock for Windows 11 and 10 built in Rust. Icons grow under your cursor,
-    windows fold with the Genie effect, and an optional top menu bar adds media controls, Spotlight search, and AI usage.
+    Muelle is a free, open-source macOS dock for Windows 11 and 10 built in Rust.
+    Windows fold with the Genie effect, and an optional top menu bar adds media controls, Spotlight search, and AI usage.
   </p>
 
   <div data-h class="flex flex-wrap items-center justify-center gap-3">

@@ -59,7 +59,7 @@ pub(super) fn active_clients() -> ActiveClients {
                     }
                 }
                 "codex.exe" => active.0[Provider::Codex as usize] = true,
-                "opencode.exe" => {
+                "opencode.exe" | "opencode-desktop.exe" | "opencode-cli.exe" => {
                     active.0[Provider::OpenCode as usize] = true;
                     active.0[Provider::Zai as usize] = true;
                 }

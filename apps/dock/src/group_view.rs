@@ -21,6 +21,7 @@ use windows::{
         System::{
             LibraryLoader::GetModuleHandleW,
             Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop},
+            SystemServices::MK_LBUTTON,
             WinRT::Composition::ICompositorDesktopInterop,
         },
         UI::{
@@ -335,6 +336,26 @@ struct ItemVisual {
     attention: Option<AttentionBadge>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pressed {
+    index: usize,
+    at: POINT,
+    /// Whether `GetAsyncKeyState` observed the primary button down on press.
+    /// An elevated foreground window blocks `GetAsyncKeyState` via UIPI, so
+    /// timer ticks must not cancel a live press when async polling reads 0.
+    async_observable: bool,
+}
+
+/// Whether the timer tick should clear `pressed` as a stale press whose
+/// button-up was missed outside the popup.
+fn should_cancel_stale_press(
+    pressed: Option<Pressed>,
+    over_popup: bool,
+    async_primary_down: bool,
+) -> bool {
+    pressed.is_some_and(|press| press.async_observable && !over_popup && !async_primary_down)
+}
+
 pub struct GroupView {
     pub group_id: String,
     hwnd: HWND,
@@ -353,8 +374,9 @@ pub struct GroupView {
     theme: Theme,
     opened: Instant,
     animated: bool,
-    /// The app pressed, and where the pointer was on screen.
-    pressed: Option<(usize, POINT)>,
+    /// The app pressed, where the pointer was on screen, and whether async
+    /// button polling can observe it.
+    pressed: Option<Pressed>,
     mouse_was_down: bool,
     foreground: isize,
     /// The app lit when the unfolded view was last drawn. Once unfolded, only
@@ -630,7 +652,7 @@ impl GroupView {
     pub fn update(&mut self) -> Result<()> {
         let elapsed = self.opened.elapsed().as_secs_f32();
         let hovered = self.hit(self.local_cursor()?);
-        let lit = self.pressed.map(|(index, _)| index).or(hovered);
+        let lit = self.pressed.map(|press| press.index).or(hovered);
         let start = (
             ((self.anchor.left + self.anchor.right) / 2 - self.layout.bounds.left) as f32,
             (self.anchor.top - self.layout.bounds.top) as f32,
@@ -648,7 +670,7 @@ impl GroupView {
             SetTimer(
                 Some(self.hwnd),
                 TIMER,
-                if moving || self.pressed.is_some() {
+                if moving || self.pressed.is_some_and(|press| press.async_observable) {
                     16
                 } else {
                     50
@@ -723,15 +745,17 @@ impl GroupView {
                 WindowFromPoint(point) == self.dock,
             )
         };
-        let inside =
-            over_dock || contains(self.layout.bounds, point) || contains(self.anchor, point);
+        let over_popup = contains(self.layout.bounds, point);
+        let inside = over_dock || over_popup || contains(self.anchor, point);
         if escape || (mouse_down && !self.mouse_was_down && !inside) {
             return Ok(false);
         }
         self.mouse_was_down = mouse_down;
         // A non-activating popup can miss button-up outside its bounds.
-        // Do not leave a stale press that could detach an app on re-entry.
-        if self.pressed.is_some() && !app::primary_button_down() {
+        // Cancel only when async polling actually observed the press and the
+        // pointer is outside: inside the popup, WM_LBUTTONUP / WM_MOUSEMOVE
+        // carry the real button state even under an elevated foreground window.
+        if should_cancel_stale_press(self.pressed, over_popup, app::primary_button_down()) {
             self.cancel_press();
         }
         self.update()?;
@@ -742,7 +766,12 @@ impl GroupView {
         let mut point = POINT::default();
         // SAFETY: Valid output buffer for a read-only query.
         unsafe { GetCursorPos(&mut point)? };
-        self.pressed = self.hit(self.to_local(point)).map(|index| (index, point));
+        let async_observable = app::primary_button_down();
+        self.pressed = self.hit(self.to_local(point)).map(|index| Pressed {
+            index,
+            at: point,
+            async_observable,
+        });
         if self.pressed.is_some() {
             // Keep the mouse while the button is down, wherever it goes: the
             // press may become a drag out of the group.
@@ -754,13 +783,17 @@ impl GroupView {
         self.update()
     }
 
+    pub fn has_pressed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
     /// The app pressed, once the pointer has moved far enough to drag it,
     /// and where the pointer is.
-    pub fn drag_started(&self) -> Result<Option<(String, POINT)>> {
-        let Some((index, at)) = self.pressed else {
+    pub fn drag_started(&self, button_down: bool) -> Result<Option<(String, POINT)>> {
+        let Some(press) = self.pressed else {
             return Ok(None);
         };
-        if !app::primary_button_down() {
+        if !button_down {
             return Ok(None);
         }
         let mut point = POINT::default();
@@ -769,11 +802,19 @@ impl GroupView {
             GetCursorPos(&mut point)?;
             GetSystemMetrics(SM_CXDRAG).max(1)
         };
-        let moved = (point.x - at.x).abs() > threshold || (point.y - at.y).abs() > threshold;
+        let moved =
+            (point.x - press.at.x).abs() > threshold || (point.y - press.at.y).abs() > threshold;
         Ok(moved
-            .then(|| self.ids.get(index).cloned())
+            .then(|| self.ids.get(press.index).cloned())
             .flatten()
             .map(|id| (id, point)))
+    }
+
+    pub fn drag_started_from_tick(&self) -> Result<Option<(String, POINT)>> {
+        let Some(press) = self.pressed else {
+            return Ok(None);
+        };
+        self.drag_started(press.async_observable && app::primary_button_down())
     }
 
     pub fn release(&mut self) -> Result<Released> {
@@ -787,9 +828,9 @@ impl GroupView {
         }
         let hit = self.hit(point);
         Ok(match pressed {
-            Some((index, _)) if hit == Some(index) => self
+            Some(press) if hit == Some(press.index) => self
                 .ids
-                .get(index)
+                .get(press.index)
                 .cloned()
                 .map_or(Released::Nothing, Released::Item),
             Some(_) => Released::Nothing,
@@ -864,7 +905,7 @@ unsafe extern "system" fn group_view_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LP
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER if w.0 == TIMER => app::group_view_tick(),
         WM_LBUTTONDOWN => app::group_view_press(),
-        WM_MOUSEMOVE => app::group_view_moved(),
+        WM_MOUSEMOVE => app::group_view_moved((w.0 & MK_LBUTTON.0 as usize) != 0),
         WM_LBUTTONUP => app::group_view_release(),
         WM_RBUTTONUP => app::group_view_menu(),
         // Posted: it also comes while the dock is busy closing this window.
@@ -1106,5 +1147,26 @@ mod tests {
                 .collect();
             assert_eq!(under, [index]);
         }
+    }
+
+    #[test]
+    fn stale_press_cancel_preserves_clicks_under_uipi_and_inside_popup() {
+        let uipi_press = Some(Pressed {
+            index: 0,
+            at: POINT { x: 10, y: 10 },
+            async_observable: false,
+        });
+        assert!(!should_cancel_stale_press(uipi_press, true, false));
+        assert!(!should_cancel_stale_press(uipi_press, false, false));
+
+        let observable_press = Some(Pressed {
+            index: 0,
+            at: POINT { x: 10, y: 10 },
+            async_observable: true,
+        });
+        assert!(!should_cancel_stale_press(observable_press, true, false));
+        assert!(!should_cancel_stale_press(observable_press, false, true));
+        assert!(should_cancel_stale_press(observable_press, false, false));
+        assert!(!should_cancel_stale_press(None, false, false));
     }
 }

@@ -7,6 +7,7 @@ use muelle_core::{
     frame::{DockEdge, Frame as DockFrame},
     layout::{ItemKind, Metrics, layout},
     magnify::{Magnifier, magnify},
+    shimmer,
     spring::Spring,
 };
 use muelle_shell::{
@@ -85,6 +86,12 @@ impl Drop for DockMirror {
 }
 
 impl DockMirror {
+    /// Whether this mirror is on screen: not hidden by a fullscreen app on its display and not
+    /// slid away. Its slide is the normalized spring, not pixels.
+    pub(super) fn on_screen(&self) -> bool {
+        !self.fullscreen && !shimmer::spring_away(self.slide.value)
+    }
+
     fn create(gfx: &crate::gfx::Gfx, screen: RECT, slide_omega: f32) -> Result<Self> {
         let (visual, input) = unsafe {
             let instance = GetModuleHandleW(None)?;
@@ -174,6 +181,7 @@ impl DockMirror {
     }
 
     pub(super) fn render(&mut self) -> Result<()> {
+        let on_screen = self.on_screen();
         let Some(stage) = &mut self.stage else {
             return Ok(());
         };
@@ -199,6 +207,7 @@ impl DockMirror {
             target: None,
             slide: self.slide.value,
             snap: at_rest,
+            visible: on_screen,
         })
     }
 }
@@ -559,6 +568,23 @@ impl App {
         Ok(())
     }
 
+    /// Re-applies the Windows animation setting to every dock shimmer. Toggling Animation
+    /// effects only broadcasts a settings change, so an idle dock would otherwise keep the
+    /// old state until its next frame.
+    pub(super) fn sync_dock_shimmer(&mut self) -> Result<()> {
+        if let Some(stage) = &self.stage {
+            stage.scene.set_shimmer_enabled(self.config.dock_shimmer);
+            stage.scene.set_shimmer_visible(self.dock_on_screen())?;
+        }
+        for mirror in &self.dock_mirrors {
+            if let Some(stage) = &mirror.stage {
+                stage.scene.set_shimmer_enabled(self.config.dock_shimmer);
+                stage.scene.set_shimmer_visible(mirror.on_screen())?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn update_dock_mirrors_fullscreen(&mut self) -> Result<bool> {
         let mut any_full = false;
         for mirror in &mut self.dock_mirrors {
@@ -571,6 +597,10 @@ impl App {
                     mirror.amount.target = 0.0;
                 }
                 mirror.place_windows()?;
+                // Windows only moved: sync the shimmer now instead of waiting for a frame.
+                if let Some(stage) = &mirror.stage {
+                    stage.scene.set_shimmer_visible(mirror.on_screen())?;
+                }
             }
         }
         Ok(any_full)

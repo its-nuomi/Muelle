@@ -9,6 +9,7 @@ import bn from "./i18n/bn.json";
 import pt from "./i18n/pt.json";
 import ru from "./i18n/ru.json";
 import ko from "./i18n/ko.json";
+import fa from "./i18n/fa.json";
 
 export type Texts = typeof en;
 export type ResolvedLanguage = Exclude<Language, "auto">;
@@ -23,6 +24,7 @@ const TEXTS: Record<ResolvedLanguage, Texts> = {
   pt,
   ru,
   ko,
+  fa,
 };
 
 /** Autonyms keep the language picker usable after an accidental selection. */
@@ -40,6 +42,7 @@ export const LANGUAGE_OPTIONS: readonly {
   { value: "pt", label: "Português" },
   { value: "ru", label: "Русский" },
   { value: "ko", label: "한국어" },
+  { value: "fa", label: "فارسی" },
 ];
 
 export function resolveLanguage(

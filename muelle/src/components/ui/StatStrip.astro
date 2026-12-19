@@ -18,6 +18,23 @@ const decimalsOf = (value: string) => (value.split(".")[1] ?? "").length;
     className,
   ]}
 >
+  <span
+    class="stat-strip-video mask-r-from-40% mask-l-from-60% mask-b-from-30% mask-b-to-90%"
+    aria-hidden="true"
+  >
+    <video
+      data-stat-strip-video
+      poster="/site-dock-poster.webp"
+      muted
+      autoplay
+      loop
+      playsinline
+      preload="none"
+    >
+      <source src="/site-dock-bg.mp4" type="video/mp4" />
+    </video>
+  </span>
+
   {
     stats.map(({ value, unit, label }) => (
       <div class="stat flex min-h-[104px] flex-col justify-center px-5 py-5 text-left sm:px-7">
@@ -39,12 +56,75 @@ const decimalsOf = (value: string) => (value.split(".")[1] ?? "").length;
   import { initCounters } from "@/scripts/counters";
 
   initCounters(document);
+
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const stripVideos = Array.from(
+    document.querySelectorAll<HTMLVideoElement>("[data-stat-strip-video]"),
+  );
+
+  const syncAllStrips = () => {
+    stripVideos.forEach((video) => {
+      if (reducedMotion.matches) {
+        video.pause();
+        return;
+      }
+      const strip = video.closest<HTMLElement>(".stat-strip");
+      if (!strip) return;
+      const rect = strip.getBoundingClientRect();
+      const visible = rect.bottom > 0 && rect.top < window.innerHeight;
+      if (visible) {
+        void video.play().catch((error: unknown) => {
+          if (!(error instanceof DOMException && error.name === "AbortError")) {
+            console.error("Could not play the stat strip background video.", error);
+          }
+        });
+      } else {
+        video.pause();
+      }
+    });
+  };
+
+  syncAllStrips();
+  window.addEventListener("scroll", syncAllStrips, { passive: true });
+  window.addEventListener("resize", syncAllStrips);
+  reducedMotion.addEventListener("change", syncAllStrips);
 </script>
 
 <style>
   .stat-strip {
+    position: relative;
+    isolation: isolate;
     background: linear-gradient(145deg, #111214, #090a0c);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.035);
+  }
+
+  .stat-strip::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(145deg, rgb(17 18 20 / 0.82), rgb(9 10 12 / 0.72));
+  }
+
+  .stat-strip-video {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .stat-strip-video video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transform: scale(1.05);
+  }
+
+  .stat {
+    position: relative;
+    z-index: 2;
   }
 
   .stat + .stat {

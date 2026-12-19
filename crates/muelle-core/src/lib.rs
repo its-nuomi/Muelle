@@ -8,4 +8,5 @@ pub mod layout;
 pub mod magnify;
 pub mod preview;
 pub mod roster;
+pub mod shimmer;
 pub mod spring;

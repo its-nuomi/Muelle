@@ -4,6 +4,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use muelle_shell::accessories::Kind;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
@@ -27,6 +28,10 @@ pub enum Model {
     Cloud2Kingston,
     /// Compx 2.4 GHz receivers (VID 3554) used by several gaming mice.
     Compx,
+    /// Razer 90-byte HID feature-report receivers/mice (VID 1532).
+    Razer,
+    /// Yichip / RongYuan 2.4 GHz 0xF7 feature-report dongles (VID 3151).
+    Yichip,
 }
 
 impl Model {
@@ -40,8 +45,30 @@ impl Model {
 }
 
 impl Profile {
+    /// Whether this protocol talks over HID Feature reports (`HidD_SetFeature` /
+    /// `HidD_GetFeature`) rather than interrupt Output/Input reports.
+    pub fn uses_feature_report(self) -> bool {
+        matches!(self.model, Model::Razer | Model::Yichip)
+    }
+
+    /// Maximum HID collections grouped under one receiver entry.
+    pub fn max_collections(self) -> usize {
+        match self.model {
+            Model::Razer => 8,
+            Model::Logitech => 2,
+            _ => 1,
+        }
+    }
+
     /// Reject unrelated collections before opening them for data access.
-    pub fn accepts_collection(self, page: u16, usage: u16, input: usize, output: usize) -> bool {
+    pub fn accepts_collection(
+        self,
+        page: u16,
+        usage: u16,
+        input: usize,
+        output: usize,
+        feature: usize,
+    ) -> bool {
         match self.model {
             Model::Logitech => {
                 page == self.page && matches!((usage, input, output), (1, 7, 7) | (2, 20, 20))
@@ -59,6 +86,10 @@ impl Profile {
                     && usage == self.usage
                     && input == COMPX_LEN
                     && output == COMPX_LEN
+            }
+            Model::Razer => feature == RAZER_REPORT_LEN,
+            Model::Yichip => {
+                page == self.page && usage == self.usage && feature == YICHIP_REPORT_LEN
             }
             Model::NovaDiscrete | Model::NovaPercent | Model::Nova5 => {
                 page == self.page
@@ -129,6 +160,7 @@ pub const PROFILES: &[Profile] = &[
     headset(0x046d, 0x0afb, 0xff43, 0x0202, Model::LogitechHeadset),
     headset(0x046d, 0x0afc, 0xff43, 0x0202, Model::LogitechHeadset),
     headset(0x046d, 0x0a66, 0xff43, 0x0202, Model::LogitechHeadset),
+    headset(0x046d, 0x0ac4, 0xff43, 0x0202, Model::LogitechHeadset), // G535 LIGHTSPEED
     headset(0x046d, 0x0af7, 0xffa0, 1, Model::ProX2),
     headset(0x1038, 0x2232, 0xffc0, 1, Model::Nova5),
     headset(0x1038, 0x2253, 0xffc0, 1, Model::Nova5),
@@ -182,6 +214,26 @@ pub const PROFILES: &[Profile] = &[
         model: Model::Compx,
         slots: 1,
     },
+    // Razer DeathAdder V3 HyperSpeed wireless receiver. 90-byte feature report
+    // (91 bytes with report ID 0x00), transaction ID 0x1F (issue #263).
+    Profile {
+        vendor: 0x1532,
+        product: 0x00c5,
+        page: 0,
+        usage: 0,
+        model: Model::Razer,
+        slots: 1,
+    },
+    // Attack Shark X68 PRO HE 2.4 GHz dongle (Yichip/RongYuan). Vendor
+    // collection FFFF:0002, 64-byte feature report 0xF7 (issue #263).
+    Profile {
+        vendor: 0x3151,
+        product: 0x5026,
+        page: 0xffff,
+        usage: 2,
+        model: Model::Yichip,
+        slots: 1,
+    },
 ];
 
 pub fn profile_path(path: &str) -> Option<Profile> {
@@ -213,6 +265,15 @@ pub fn profile_path(path: &str) -> Option<Profile> {
 pub fn receiver_key(path: &str) -> Option<String> {
     let profile = profile_path(path)?;
     let normalized = path.to_ascii_lowercase();
+    if profile.model == Model::Razer {
+        // Razer receivers expose multiple HID interfaces/collections, only one
+        // of which carries the 90-byte feature report. Group them so one probe
+        // validates descriptors and talks only to the feature collection.
+        return Some(format!(
+            r"\\?\hid#vid_{:04x}&pid_{:04x}&razer",
+            profile.vendor, profile.product
+        ));
+    }
     if profile.model != Model::Logitech {
         return Some(normalized);
     }
@@ -257,6 +318,12 @@ pub struct Reading {
 
 pub trait Wire {
     fn exchange(&mut self, request: &[u8], matches: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>>;
+}
+
+pub trait FeatureWire {
+    fn set_feature(&mut self, report: &[u8]) -> Result<()>;
+    fn get_feature(&mut self, report_id: u8, len: usize) -> Result<Vec<u8>>;
+    fn wait(&mut self, duration: Duration) -> Result<()>;
 }
 
 const SOFTWARE: u8 = 0x0c;
@@ -306,6 +373,7 @@ pub fn logitech(wire: &mut impl Wire, slot: u8, nonce: u8) -> Result<Option<Read
     }
     let device_type = hidpp_call(wire, slot, name_feature, 2, &[])?;
     let kind = match device_type[0] {
+        0 => Kind::Keyboard,
         3..=5 => Kind::Mouse,
         8 => Kind::Headset,
         _ => return Ok(None),
@@ -335,10 +403,53 @@ fn logitech_percent(wire: &mut impl Wire, slot: u8) -> Result<Option<u8>> {
     Ok(percent)
 }
 
-pub fn logitech_headset(wire: &mut impl Wire, nonce: u8) -> Result<Option<Reading>> {
+/// G535 (046D:0AC4) Li-Ion discharge calibration (millivolts -> percent),
+/// matching HeadsetControl's `LOGITECH_G535` curve. Descending by voltage.
+const G535_VOLTAGE_CURVE: &[(u16, u8)] = &[
+    (4175, 100),
+    (3817, 50),
+    (3766, 30),
+    (3730, 20),
+    (3664, 5),
+    (3310, 0),
+];
+
+fn logitech_voltage_curve(product: u16) -> Option<&'static [(u16, u8)]> {
+    match product {
+        0x0ac4 => Some(G535_VOLTAGE_CURVE),
+        _ => None,
+    }
+}
+
+/// Piecewise linear voltage-to-percentage lookup on a descending `(mV, %)` table.
+/// Returns `None` below the table's minimum voltage (headset offline/invalid).
+pub fn voltage_percent(mv: u16, curve: &[(u16, u8)]) -> Option<u8> {
+    let &(max_mv, max_pct) = curve.first()?;
+    let &(min_mv, min_pct) = curve.last()?;
+    if mv < min_mv {
+        return None;
+    }
+    if mv >= max_mv {
+        return Some(max_pct.min(100));
+    }
+    for pair in curve.windows(2) {
+        let (hi_mv, hi_pct) = pair[0];
+        let (lo_mv, lo_pct) = pair[1];
+        if mv >= lo_mv && hi_mv > lo_mv {
+            let span_mv = u32::from(hi_mv - lo_mv);
+            let span_pct = u32::from(hi_pct.saturating_sub(lo_pct));
+            let offset = u32::from(mv - lo_mv);
+            let pct = u32::from(lo_pct) + (offset * span_pct + span_mv / 2) / span_mv;
+            return Some((pct.min(100)) as u8);
+        }
+    }
+    Some(min_pct.min(100))
+}
+
+pub fn logitech_headset(wire: &mut impl Wire, nonce: u8, product: u16) -> Result<Option<Reading>> {
     let ping = hidpp_call(wire, 0xff, 0, 1, &[0, 0, nonce])?;
     ensure!(ping[0] >= 2 && ping[2] == nonce, "invalid headset ping");
-    let percent = logitech_percent(wire, 0xff)?;
+    let mut percent = logitech_percent(wire, 0xff)?;
     if percent.is_none() {
         let adc = feature(wire, 0xff, 0x1f20)?;
         if adc == 0 {
@@ -349,7 +460,12 @@ pub fn logitech_headset(wire: &mut impl Wire, nonce: u8) -> Result<Option<Readin
         if !(2500..=5000).contains(&voltage) || !matches!(status[2], 1 | 3 | 7 | 15) {
             return Ok(None);
         }
-        // The radio answered with a battery measurement, but voltage is not SoC.
+        if let Some(curve) = logitech_voltage_curve(product) {
+            let Some(calibrated) = voltage_percent(voltage, curve) else {
+                return Ok(None);
+            };
+            percent = Some(calibrated);
+        }
     }
     Ok(Some(Reading {
         slot: 0,
@@ -458,6 +574,201 @@ pub fn compx(wire: &mut impl Wire) -> Result<Option<Reading>> {
     }))
 }
 
+// Razer 90-byte HID feature report (91 bytes with leading report ID 0x00),
+// documented by OpenRazer (driver/razerchromacommon.c). Read-only battery
+// query: command class 0x07 (power/misc), command ID 0x80 (get battery level).
+pub const RAZER_PAYLOAD_LEN: usize = 90;
+pub const RAZER_REPORT_LEN: usize = RAZER_PAYLOAD_LEN + 1;
+const RAZER_CLASS_MISC: u8 = 0x07;
+const RAZER_CMD_BATTERY: u8 = 0x80;
+const RAZER_STATUS_NEW: u8 = 0x00;
+const RAZER_STATUS_BUSY: u8 = 0x01;
+const RAZER_STATUS_OK: u8 = 0x02;
+const RAZER_STATUS_FAILURE: u8 = 0x03;
+const RAZER_STATUS_TIMEOUT: u8 = 0x04;
+const RAZER_STATUS_NOT_SUPPORTED: u8 = 0x05;
+const RAZER_MAX_SENDS: usize = 3;
+const RAZER_READS_PER_SEND: usize = 8;
+const RAZER_NEW_READS_BEFORE_RESEND: usize = 3;
+const RAZER_POLL_WAIT: Duration = Duration::from_millis(40);
+
+fn razer_transaction_id(product: u16) -> Option<u8> {
+    match product {
+        0x00c5 => Some(0x1f), // DeathAdder V3 HyperSpeed wireless receiver
+        _ => None,
+    }
+}
+
+fn razer_checksum(payload: &[u8]) -> u8 {
+    payload[2..88].iter().fold(0u8, |acc, &byte| acc ^ byte)
+}
+
+pub fn razer_battery_request(transaction_id: u8) -> [u8; RAZER_REPORT_LEN] {
+    let mut report = [0u8; RAZER_REPORT_LEN];
+    report[2] = transaction_id;
+    report[6] = 0x02; // data size
+    report[7] = RAZER_CLASS_MISC;
+    report[8] = RAZER_CMD_BATTERY;
+    report[89] = razer_checksum(&report[1..]);
+    report
+}
+
+/// Read-only Razer battery query over the 90-byte feature report.
+/// Returns `Ok(None)` when the receiver reports the mouse is asleep or off
+/// (status timeout or raw level 0), so `Sources` keeps its last reading during
+/// `RECEIVER_GRACE`.
+pub fn razer(wire: &mut impl FeatureWire, product: u16) -> Result<Option<Reading>> {
+    let tid = razer_transaction_id(product)
+        .ok_or_else(|| anyhow::anyhow!("unsupported Razer product {product:04x}"))?;
+    let request = razer_battery_request(tid);
+    let mut refused = false;
+    let mut foreign = false;
+    let mut answered = false;
+    let mut timeouts = 0u8;
+    for _ in 0..RAZER_MAX_SENDS {
+        wire.set_feature(&request)?;
+        let mut fresh = 0usize;
+        for _ in 0..RAZER_READS_PER_SEND {
+            wire.wait(RAZER_POLL_WAIT)?;
+            let raw = wire.get_feature(0x00, RAZER_REPORT_LEN)?;
+            ensure!(
+                raw.len() >= RAZER_REPORT_LEN,
+                "truncated Razer feature reply"
+            );
+            let payload = &raw[1..RAZER_REPORT_LEN];
+            let status = payload[0];
+            if status == RAZER_STATUS_BUSY {
+                continue;
+            }
+            if status == RAZER_STATUS_NEW {
+                fresh += 1;
+                if fresh >= RAZER_NEW_READS_BEFORE_RESEND {
+                    break;
+                }
+                continue;
+            }
+            if payload[6] != RAZER_CLASS_MISC || payload[7] != RAZER_CMD_BATTERY {
+                // Concurrent traffic from Razer Synapse or Chroma; ask again.
+                foreign = true;
+                break;
+            }
+            answered = true;
+            match status {
+                RAZER_STATUS_OK => {
+                    ensure!(
+                        payload[88] == razer_checksum(payload),
+                        "invalid Razer checksum"
+                    );
+                    let level = payload[9];
+                    if level == 0 {
+                        // A sleeping mouse reports level 0 through its dongle.
+                        return Ok(None);
+                    }
+                    let percent = ((u16::from(level) * 100 + 127) / 255).min(100) as u8;
+                    return Ok(Some(Reading {
+                        slot: 1,
+                        kind: Kind::Mouse,
+                        percent: Some(percent),
+                    }));
+                }
+                RAZER_STATUS_TIMEOUT => {
+                    timeouts += 1;
+                    if timeouts >= 2 {
+                        return Ok(None);
+                    }
+                    break;
+                }
+                RAZER_STATUS_FAILURE => {
+                    refused = true;
+                    break;
+                }
+                RAZER_STATUS_NOT_SUPPORTED => bail!("Razer battery query not supported"),
+                other => bail!("Razer battery query rejected (status {other:02x})"),
+            }
+        }
+    }
+    if refused {
+        bail!("Razer device refused battery query");
+    }
+    if foreign && !answered {
+        bail!("Razer channel busy with another application");
+    }
+    bail!("Razer battery query timed out")
+}
+
+// Yichip / RongYuan 2.4 GHz receiver feature report (65 bytes with leading
+// report ID 0x00) on vendor collection FFFF:0002. Command 0xF7 with checksum
+// 0x08 (0xFF - 0xF7) is a read-only battery/link query; reply layout:
+//   [0]=0x00, [1]=ready, [2]=keyboard %, [3]=mouse %, [4]=kbd link,
+//   [5]=mouse link, [7]=paired kind (1 keyboard, 2 mouse). Link 0 = connected.
+pub const YICHIP_REPORT_LEN: usize = 65;
+const YICHIP_CMD_BATTERY: u8 = 0xf7;
+const YICHIP_CHECKSUM: u8 = 0x08;
+const YICHIP_MAX_ATTEMPTS: usize = 5;
+const YICHIP_READ_WAIT: Duration = Duration::from_millis(20);
+const YICHIP_RETRY_WAIT: Duration = Duration::from_millis(40);
+
+pub fn yichip_battery_request() -> [u8; YICHIP_REPORT_LEN] {
+    let mut report = [0u8; YICHIP_REPORT_LEN];
+    report[1] = YICHIP_CMD_BATTERY;
+    report[8] = YICHIP_CHECKSUM;
+    report
+}
+
+enum YichipReply {
+    NotReady,
+    Offline,
+    Reading(Reading),
+}
+
+fn parse_yichip_reply(frame: &[u8], default_kind: Kind) -> YichipReply {
+    if frame.len() < 8
+        || frame[1] == YICHIP_CMD_BATTERY
+        || frame[1..6].iter().all(|&byte| byte == 0)
+    {
+        return YichipReply::NotReady;
+    }
+    let kind = match frame[7] {
+        1 => Kind::Keyboard,
+        2 => Kind::Mouse,
+        _ => default_kind,
+    };
+    let (level, link) = match kind {
+        Kind::Keyboard => (frame[2], frame[4]),
+        _ => (frame[3], frame[5]),
+    };
+    if link != 0 {
+        return YichipReply::Offline;
+    }
+    if !(1..=100).contains(&level) {
+        return YichipReply::NotReady;
+    }
+    YichipReply::Reading(Reading {
+        slot: 1,
+        kind,
+        percent: Some(level),
+    })
+}
+
+pub fn yichip(wire: &mut impl FeatureWire, default_kind: Kind) -> Result<Option<Reading>> {
+    let request = yichip_battery_request();
+    for attempt in 0..YICHIP_MAX_ATTEMPTS {
+        wire.set_feature(&request)?;
+        wire.wait(YICHIP_READ_WAIT)?;
+        let reply = wire.get_feature(0x00, YICHIP_REPORT_LEN)?;
+        match parse_yichip_reply(&reply, default_kind) {
+            YichipReply::Reading(reading) => return Ok(Some(reading)),
+            YichipReply::Offline => return Ok(None),
+            YichipReply::NotReady => {
+                if attempt + 1 < YICHIP_MAX_ATTEMPTS {
+                    wire.wait(YICHIP_RETRY_WAIT)?;
+                }
+            }
+        }
+    }
+    bail!("Yichip receiver battery query timed out")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,10 +836,10 @@ mod tests {
         ] {
             let profile =
                 profile_path(path).ok_or_else(|| anyhow::anyhow!("missing headset profile"))?;
-            assert!(profile.accepts_collection(page, usage, input, output));
-            assert!(!profile.accepts_collection(1, usage, input, output));
-            assert!(!profile.accepts_collection(page, usage, 0, output));
-            assert!(!profile.accepts_collection(page, usage, input, 4096));
+            assert!(profile.accepts_collection(page, usage, input, output, 0));
+            assert!(!profile.accepts_collection(1, usage, input, output, 0));
+            assert!(!profile.accepts_collection(page, usage, 0, output, 0));
+            assert!(!profile.accepts_collection(page, usage, input, 4096, 0));
             assert_eq!(profile.output_report(output), report);
         }
         // HP/DTS Cloud II connection reads have known side effects. Never probe.
@@ -552,7 +863,7 @@ mod tests {
             (hidpp_request(0xff, 5, 1, &[]), vec![0, 1, 0, 0]),
         ]));
         assert_eq!(
-            logitech_headset(&mut soc, 19)?,
+            logitech_headset(&mut soc, 19, 0x0aaa)?,
             Some(Reading {
                 slot: 0,
                 kind: Kind::Headset,
@@ -568,7 +879,7 @@ mod tests {
             (hidpp_request(0xff, 6, 0, &[]), vec![0x0f, 0xa0, 1]),
         ]));
         assert_eq!(
-            logitech_headset(&mut adc, 19)?,
+            logitech_headset(&mut adc, 19, 0x0aaa)?,
             Some(Reading {
                 slot: 0,
                 kind: Kind::Headset,
@@ -576,6 +887,46 @@ mod tests {
             })
         );
         assert!(adc.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn logitech_g535_calibrates_adc_voltage_and_treats_low_voltage_as_offline() -> Result<()> {
+        let profile = profile_path(r"\\?\hid#vid_046d&pid_0ac4&mi_03#instance")
+            .ok_or_else(|| anyhow::anyhow!("missing G535 profile"))?;
+        assert_eq!(profile.model, Model::LogitechHeadset);
+        assert!(profile.accepts_collection(0xff43, 0x0202, 20, 20, 0));
+
+        // 3817 mV (0x0EE9) is the 50% calibration knee on G535.
+        let mut mid = Script(std::collections::VecDeque::from([
+            (hidpp_request(0xff, 0, 1, &[0, 0, 7]), vec![4, 0, 7]),
+            (hidpp_request(0xff, 0, 0, &[0x10, 4]), vec![0, 0, 0]),
+            (hidpp_request(0xff, 0, 0, &[0x10, 0]), vec![0, 0, 0]),
+            (hidpp_request(0xff, 0, 0, &[0x1f, 0x20]), vec![5, 0, 0]),
+            (hidpp_request(0xff, 5, 0, &[]), vec![0x0e, 0xe9, 1]),
+        ]));
+        assert_eq!(
+            logitech_headset(&mut mid, 7, 0x0ac4)?,
+            Some(Reading {
+                slot: 0,
+                kind: Kind::Headset,
+                percent: Some(50),
+            })
+        );
+        assert!(mid.0.is_empty());
+
+        // Below 3310 mV means the headset is offline, not 0%.
+        let mut offline = Script(std::collections::VecDeque::from([
+            (hidpp_request(0xff, 0, 1, &[0, 0, 7]), vec![4, 0, 7]),
+            (hidpp_request(0xff, 0, 0, &[0x10, 4]), vec![0, 0, 0]),
+            (hidpp_request(0xff, 0, 0, &[0x10, 0]), vec![0, 0, 0]),
+            (hidpp_request(0xff, 0, 0, &[0x1f, 0x20]), vec![5, 0, 0]),
+            (hidpp_request(0xff, 5, 0, &[]), vec![0x0c, 0x80, 1]),
+        ]));
+        assert_eq!(logitech_headset(&mut offline, 7, 0x0ac4)?, None);
+        assert_eq!(voltage_percent(4200, G535_VOLTAGE_CURVE), Some(100));
+        assert_eq!(voltage_percent(3310, G535_VOLTAGE_CURVE), Some(0));
+        assert_eq!(voltage_percent(3309, G535_VOLTAGE_CURVE), None);
         Ok(())
     }
 
@@ -823,9 +1174,147 @@ mod tests {
         assert_eq!(profile.map(|p| p.model), Some(Model::Compx));
         assert!(profile_path(&path.replace("mi_01", "mi_00")).is_none());
         let Some(profile) = profile else { return };
-        assert!(profile.accepts_collection(0xff02, 2, 17, 17));
-        assert!(!profile.accepts_collection(0xff03, 0, 8, 0));
-        assert!(!profile.accepts_collection(0xff02, 2, 17, 0));
+        assert!(profile.accepts_collection(0xff02, 2, 17, 17, 0));
+        assert!(!profile.accepts_collection(0xff03, 0, 8, 0, 0));
+        assert!(!profile.accepts_collection(0xff02, 2, 17, 0, 0));
         assert_eq!(profile.output_report(17), 8);
+    }
+
+    struct MockFeature {
+        replies: std::collections::VecDeque<Vec<u8>>,
+        sent: Vec<Vec<u8>>,
+    }
+    impl FeatureWire for MockFeature {
+        fn set_feature(&mut self, report: &[u8]) -> Result<()> {
+            self.sent.push(report.to_vec());
+            Ok(())
+        }
+        fn get_feature(&mut self, report_id: u8, len: usize) -> Result<Vec<u8>> {
+            let reply = self
+                .replies
+                .pop_front()
+                .ok_or_else(|| anyhow::anyhow!("unexpected feature read"))?;
+            assert_eq!(report_id, 0);
+            assert_eq!(reply.len(), len);
+            Ok(reply)
+        }
+        fn wait(&mut self, _: Duration) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn razer_reply(status: u8, class: u8, cmd: u8, level: u8) -> Vec<u8> {
+        let mut reply = vec![0u8; RAZER_REPORT_LEN];
+        reply[1] = status;
+        reply[2] = 0x1f;
+        reply[6] = 0x02;
+        reply[7] = class;
+        reply[8] = cmd;
+        reply[10] = level;
+        reply[89] = razer_checksum(&reply[1..]);
+        reply
+    }
+
+    #[test]
+    fn razer_deathadder_v3_hyperspeed_reads_battery_and_handles_sleep_and_synapse() -> Result<()> {
+        let path =
+            r"\\?\hid#vid_1532&pid_00c5&mi_00#7&1234&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let profile = profile_path(path).ok_or_else(|| anyhow::anyhow!("missing Razer profile"))?;
+        assert_eq!(profile.model, Model::Razer);
+        assert!(profile.uses_feature_report());
+        assert!(profile.accepts_collection(0x01, 0x02, 16, 0, 91));
+        assert!(!profile.accepts_collection(0x01, 0x02, 16, 0, 0));
+        assert_eq!(
+            receiver_key(path),
+            receiver_key(&path.replace("mi_00", "mi_02"))
+        );
+
+        // Busy reply, then Synapse foreign reply (triggers resend), then OK (level 0xCC = 80%).
+        let mut wire = MockFeature {
+            replies: std::collections::VecDeque::from([
+                razer_reply(RAZER_STATUS_BUSY, RAZER_CLASS_MISC, RAZER_CMD_BATTERY, 0),
+                razer_reply(RAZER_STATUS_OK, 0x00, 0x82, 0),
+                razer_reply(RAZER_STATUS_OK, RAZER_CLASS_MISC, RAZER_CMD_BATTERY, 0xcc),
+            ]),
+            sent: Vec::new(),
+        };
+        assert_eq!(
+            razer(&mut wire, 0x00c5)?,
+            Some(Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(80),
+            })
+        );
+        assert_eq!(wire.sent.len(), 2);
+        assert_eq!(wire.sent[0], razer_battery_request(0x1f));
+
+        // Sleeping mouse reports raw level 0 -> None (grace window preserves last reading).
+        let mut asleep = MockFeature {
+            replies: std::collections::VecDeque::from([razer_reply(
+                RAZER_STATUS_OK,
+                RAZER_CLASS_MISC,
+                RAZER_CMD_BATTERY,
+                0,
+            )]),
+            sent: Vec::new(),
+        };
+        assert_eq!(razer(&mut asleep, 0x00c5)?, None);
+
+        // Corrupted checksum fails cleanly.
+        let mut bad = razer_reply(RAZER_STATUS_OK, RAZER_CLASS_MISC, RAZER_CMD_BATTERY, 0xff);
+        bad[89] ^= 1;
+        let mut corrupted = MockFeature {
+            replies: std::collections::VecDeque::from([bad]),
+            sent: Vec::new(),
+        };
+        assert!(razer(&mut corrupted, 0x00c5).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn yichip_keyboard_dongle_reads_battery_and_handles_sleep() -> Result<()> {
+        let path = r"\\?\hid#vid_3151&pid_5026&mi_01&col02#7&1234&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let profile =
+            profile_path(path).ok_or_else(|| anyhow::anyhow!("missing Yichip profile"))?;
+        assert_eq!(profile.model, Model::Yichip);
+        assert!(profile.uses_feature_report());
+        assert!(profile.accepts_collection(0xffff, 2, 65, 65, 65));
+        assert!(!profile.accepts_collection(0xffff, 1, 65, 65, 65));
+        assert!(!profile.accepts_collection(0xffff, 2, 65, 65, 0));
+
+        // First read echoes 0xF7 (not ready), second returns keyboard 73%, link 0 (online).
+        let echo = yichip_battery_request().to_vec();
+        let mut ok_reply = vec![0u8; YICHIP_REPORT_LEN];
+        ok_reply[1] = 0x01;
+        ok_reply[2] = 73; // keyboard percent
+        ok_reply[4] = 0; // keyboard link connected
+        ok_reply[7] = 1; // paired keyboard
+        let mut wire = MockFeature {
+            replies: std::collections::VecDeque::from([echo, ok_reply]),
+            sent: Vec::new(),
+        };
+        assert_eq!(
+            yichip(&mut wire, Kind::Keyboard)?,
+            Some(Reading {
+                slot: 1,
+                kind: Kind::Keyboard,
+                percent: Some(73),
+            })
+        );
+        assert_eq!(wire.sent.len(), 2);
+
+        // Link byte != 0 means keyboard is asleep/off -> None.
+        let mut offline_reply = vec![0u8; YICHIP_REPORT_LEN];
+        offline_reply[1] = 0x01;
+        offline_reply[2] = 73;
+        offline_reply[4] = 1;
+        offline_reply[7] = 1;
+        let mut offline = MockFeature {
+            replies: std::collections::VecDeque::from([offline_reply]),
+            sent: Vec::new(),
+        };
+        assert_eq!(yichip(&mut offline, Kind::Keyboard)?, None);
+        Ok(())
     }
 }

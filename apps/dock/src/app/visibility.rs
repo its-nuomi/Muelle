@@ -765,6 +765,8 @@ impl App {
             let previous = self.fullscreen;
             self.fullscreen = fullscreen;
             if fullscreen {
+                // Nothing of the dock's stays over a full-screen app.
+                crate::flight::stand_in::stand_down();
                 self.stop_mascot();
                 self.close_preview();
                 self.close_group_view();
@@ -779,6 +781,14 @@ impl App {
             if let Err(error) = self.place_windows() {
                 self.fullscreen = previous;
                 return Err(error);
+            }
+            if !fullscreen {
+                self.schedule_stand_in();
+            }
+            // Windows only moved here: stop or resume the dock shimmer now, since an idle dock
+            // may not draw another frame.
+            if let Some(stage) = &self.stage {
+                stage.scene.set_shimmer_visible(self.dock_on_screen())?;
             }
         }
         if !fullscreen

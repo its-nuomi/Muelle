@@ -9,6 +9,7 @@ use muelle_core::{
     layout::{ItemKind, Metrics, Rect, layout},
     magnify::{Magnified, Magnifier, magnify},
     roster::is_separator_id,
+    shimmer,
 };
 use muelle_shell::{
     appbar::Edge,
@@ -185,6 +186,18 @@ fn pointed_at(entries: &[Entry], state: &Magnified, stage: &Stage, cursor: f32) 
 }
 
 impl App {
+    /// Whether the dock is on screen: not hidden by a fullscreen app and not fully slid away.
+    /// The shimmer follows this from the frame and from the window-only transition paths.
+    pub(super) fn dock_on_screen(&self) -> bool {
+        match &self.stage {
+            Some(stage) => {
+                let slide = self.slide.value * stage.slide_distance;
+                !self.fullscreen && !shimmer::slid_away(slide, stage.layout.height)
+            }
+            None => false,
+        }
+    }
+
     /// List of items: apps, recents, Downloads, and recycle bin, separated into
     /// sections as in macOS. Optionally, pinned apps are also set apart from
     /// running ones (`Config::separate_pinned`).
@@ -442,6 +455,10 @@ impl App {
         dock.height = dock.height.round();
 
         self.entries = key.entries.clone();
+        // Keep DWM live thumbnail registrations strictly aligned with the
+        // entries shown on this display so moving the dock across monitors or
+        // filtering by display never leaves orphaned thumbnails on screen (#264).
+        self.sync_thumbnails();
         self.prepare_assets(
             (metrics.icon * max_scale).round().max(1.0) as u32,
             scale,
@@ -762,6 +779,7 @@ impl App {
 
     pub(super) fn render(&mut self) -> Result<()> {
         self.sync_companion();
+        let on_screen = self.dock_on_screen();
         let Some(stage) = &mut self.stage else {
             self.sync_weather();
             return Ok(());
@@ -867,14 +885,18 @@ impl App {
             target,
             slide,
             snap: at_rest,
+            visible: on_screen,
         })?;
 
         let visible = !self.fullscreen;
+        let window_width = (stage.window_zone.right - stage.window_zone.left) as f32;
+        let window_height = (stage.window_zone.bottom - stage.window_zone.top) as f32;
         for (index, (entry, rect)) in self.entries.iter().zip(&state.rects).enumerate() {
             if let Some(hwnd) = entry.id.as_deref().and_then(window_of) {
                 let box_ = stage.window_frame.rect(*rect);
                 let (slide_x, slide_y) = stage.window_frame.outward(slide);
                 let slot = (box_.x + slide_x, box_.y + slide_y, box_.width, box_.height);
+                let in_window = slot_intersects_window(slot, window_width, window_height);
                 let has_badge = self
                     .windows
                     .iter()
@@ -886,7 +908,7 @@ impl App {
                     notice: stage.scene.top_badge(index, rect.width),
                 };
                 let opacity = match self.flights.iter().find(|flight| flight.hwnd == hwnd) {
-                    _ if !visible => 0,
+                    _ if !visible || !in_window => 0,
                     Some(flight) => flight.landing_opacity(now),
                     None => 255,
                 };
@@ -897,6 +919,23 @@ impl App {
         self.render_dock_mirrors()?;
         Ok(())
     }
+}
+
+/// Whether a thumbnail's destination slot still intersects the dock visual
+/// window's client area. Once the dock slides completely past the screen edge,
+/// setting DWM opacity to `0` (`fVisible = FALSE`) ensures no thumbnail keeps
+/// compositing off-screen (issue #264).
+fn slot_intersects_window(
+    (x, y, width, height): (f32, f32, f32, f32),
+    window_width: f32,
+    window_height: f32,
+) -> bool {
+    width > 0.0
+        && height > 0.0
+        && x + width > 0.0
+        && y + height > 0.0
+        && x < window_width
+        && y < window_height
 }
 
 #[cfg(test)]
@@ -1084,5 +1123,39 @@ mod separator_tests {
         assert_eq!(separator_at(&entries, &rects, 189.0, 12.0), Some(1));
         assert_eq!(separator_at(&entries, &rects, 212.0, 12.0), Some(1));
         assert_eq!(separator_at(&entries, &rects, 213.0, 12.0), None);
+    }
+
+    #[test]
+    fn thumbnails_stay_visible_while_sliding_and_hide_once_clear_of_the_dock_window() {
+        use super::slot_intersects_window;
+
+        // Resting inside a 600x120 visual window.
+        assert!(slot_intersects_window(
+            (200.0, 40.0, 48.0, 48.0),
+            600.0,
+            120.0
+        ));
+        // Still partially on screen mid-slide (bottom edge).
+        assert!(slot_intersects_window(
+            (200.0, 110.0, 48.0, 48.0),
+            600.0,
+            120.0
+        ));
+        // Fully slid past bottom, left, or right edge.
+        assert!(!slot_intersects_window(
+            (200.0, 120.0, 48.0, 48.0),
+            600.0,
+            120.0
+        ));
+        assert!(!slot_intersects_window(
+            (-48.0, 40.0, 48.0, 48.0),
+            600.0,
+            120.0
+        ));
+        assert!(!slot_intersects_window(
+            (600.0, 40.0, 48.0, 48.0),
+            600.0,
+            120.0
+        ));
     }
 }

@@ -1,0 +1,40 @@
+---
+interface Props {
+  class?: string;
+}
+
+const { class: className } = Astro.props;
+---
+
+<canvas
+  data-wildflower-meadow
+  aria-hidden="true"
+  class:list={[
+    "wildflower-meadow pointer-events-none block select-none opacity-0 transition-opacity duration-500 ease-out",
+    className,
+  ]}
+></canvas>
+
+<style>
+  .wildflower-meadow[data-meadow-ready="true"] {
+    opacity: 0.88;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .wildflower-meadow[data-meadow-ready="true"] {
+      opacity: 0.78;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .wildflower-meadow {
+      transition: none;
+    }
+  }
+</style>
+
+<script>
+  import { initWildflowerMeadow } from "@/scripts/wildflower-meadow";
+
+  initWildflowerMeadow();
+</script>

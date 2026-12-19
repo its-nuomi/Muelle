@@ -24,6 +24,7 @@ pub fn text(language: Language) -> &'static Text {
         Language::Ar => &AR,
         Language::Bn => &BN,
         Language::Ko => &KO,
+        Language::Fa => &FA,
         _ => &EN,
     }
 }
@@ -284,3 +285,28 @@ impl Text {
         }]
     }
 }
+
+const FA: Text = Text {
+    conditions: [
+        "صاف",
+        "نیمه‌ابری",
+        "ابری",
+        "مه",
+        "نم‌نم باران",
+        "باران",
+        "باران یخ‌زده",
+        "برف",
+        "رگبار",
+        "رعدوبرق",
+        "آب‌وهوا در دسترس نیست",
+    ],
+    title: "آب‌وهوا",
+    loading: "در حال دریافت آب‌وهوا…",
+    location_needed: "انتخاب موقعیت",
+    unavailable: "آب‌وهوا در دسترس نیست",
+    current_location: "موقعیت فعلی",
+    saved_location: "موقعیت ذخیره‌شده",
+    stale: "داده‌های قبلی",
+    settings: "موقعیت و آب‌وهوا…",
+    disable: "خاموش کردن آب‌وهوا",
+};

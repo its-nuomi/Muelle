@@ -1,15 +1,19 @@
 //! Native HID operations used only inside a disposable query process.
-use super::protocol::{self, Model, Profile, Reading, Wire};
+use super::protocol::{self, FeatureWire, Model, Profile, Reading, Wire};
 use anyhow::{Context, Result, bail, ensure};
+use muelle_shell::accessories::Kind;
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Devices::HumanInterfaceDevice::{
             HIDD_ATTRIBUTES, HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_VALUE_CAPS, HidD_FreePreparsedData,
-            HidD_GetAttributes, HidD_GetPreparsedData, HidP_GetButtonCaps, HidP_GetCaps,
-            HidP_GetValueCaps, HidP_Output, PHIDP_PREPARSED_DATA,
+            HidD_GetAttributes, HidD_GetFeature, HidD_GetPreparsedData, HidD_SetFeature,
+            HidP_GetButtonCaps, HidP_GetCaps, HidP_GetValueCaps, HidP_Output, PHIDP_PREPARSED_DATA,
         },
-        Foundation::{ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0},
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
+            WAIT_OBJECT_0,
+        },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
             ReadFile, WriteFile,
@@ -73,16 +77,18 @@ impl Hid {
             let data = Preparsed(data);
             let mut caps = HIDP_CAPS::default();
             HidP_GetCaps(data.0, &mut caps).ok()?;
-            let (input, output) = (
+            let (input, output, feature) = (
                 usize::from(caps.InputReportByteLength),
                 usize::from(caps.OutputReportByteLength),
+                usize::from(caps.FeatureReportByteLength),
             );
             ensure!(
-                profile.accepts_collection(caps.UsagePage, caps.Usage, input, output),
+                profile.accepts_collection(caps.UsagePage, caps.Usage, input, output, feature),
                 "unsupported HID collection or report sizes"
             );
             ensure!(
-                output_report_present(data.0, &caps, profile.output_report(output))?,
+                profile.uses_feature_report()
+                    || output_report_present(data.0, &caps, profile.output_report(output))?,
                 "HID output report unavailable"
             );
             let handle = Owned::new(CreateFileW(
@@ -342,18 +348,197 @@ impl Wire for LogitechWire {
     }
 }
 
+struct FeatureHid {
+    handle: Owned<HANDLE>,
+    page: u16,
+    usage: u16,
+    until: Instant,
+}
+
+/// Windows opens Generic Desktop Mouse (`0x01:0x02`) and Keyboard (`0x01:0x06`)
+/// collections exclusively for read/write, rejecting `GENERIC_READ | GENERIC_WRITE`
+/// with `ERROR_ACCESS_DENIED`. Feature report IOCTLs (`HidD_GetFeature` /
+/// `HidD_SetFeature`) use `FILE_ANY_ACCESS` and succeed on a zero-access handle.
+const fn is_windows_exclusive_hid(page: u16, usage: u16) -> bool {
+    page == 0x0001 && matches!(usage, 0x0002 | 0x0006)
+}
+
+impl FeatureHid {
+    fn open(path: &str, profile: Profile, until: Instant) -> Result<Self> {
+        let path_w = HSTRING::from(path);
+        // SAFETY: Metadata-only handle validates USB identity and feature-report
+        // descriptor length before issuing any feature report IOCTLs.
+        unsafe {
+            let metadata = Owned::new(CreateFileW(
+                &path_w,
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                None,
+            )?);
+            let mut attributes = HIDD_ATTRIBUTES {
+                Size: size_of::<HIDD_ATTRIBUTES>() as u32,
+                ..Default::default()
+            };
+            ensure!(
+                HidD_GetAttributes(*metadata, &mut attributes),
+                "HID identity unavailable"
+            );
+            ensure!(
+                attributes.VendorID == profile.vendor && attributes.ProductID == profile.product,
+                "HID identity changed"
+            );
+            let mut data = PHIDP_PREPARSED_DATA::default();
+            ensure!(
+                HidD_GetPreparsedData(*metadata, &mut data),
+                "HID descriptor unavailable"
+            );
+            let data = Preparsed(data);
+            let mut caps = HIDP_CAPS::default();
+            HidP_GetCaps(data.0, &mut caps).ok()?;
+            ensure!(
+                profile.accepts_collection(
+                    caps.UsagePage,
+                    caps.Usage,
+                    usize::from(caps.InputReportByteLength),
+                    usize::from(caps.OutputReportByteLength),
+                    usize::from(caps.FeatureReportByteLength),
+                ),
+                "unsupported HID feature collection"
+            );
+            let handle = if is_windows_exclusive_hid(caps.UsagePage, caps.Usage) {
+                metadata
+            } else {
+                match CreateFileW(
+                    &path_w,
+                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED,
+                    None,
+                ) {
+                    Ok(handle) => Owned::new(handle),
+                    Err(error) if error.code() == ERROR_ACCESS_DENIED.to_hresult() => metadata,
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            Ok(Self {
+                handle,
+                page: caps.UsagePage,
+                usage: caps.Usage,
+                until,
+            })
+        }
+    }
+}
+
+impl FeatureWire for FeatureHid {
+    fn set_feature(&mut self, report: &[u8]) -> Result<()> {
+        ensure!(Instant::now() < self.until, "HID feature budget exhausted");
+        // SAFETY: `report` stays valid for the duration of the synchronous call
+        // inside the disposable, job-bounded query child process.
+        let ok =
+            unsafe { HidD_SetFeature(*self.handle, report.as_ptr().cast(), report.len() as u32) };
+        ensure!(
+            ok,
+            "HID SetFeature failed: {}",
+            std::io::Error::last_os_error()
+        );
+        Ok(())
+    }
+
+    fn get_feature(&mut self, report_id: u8, len: usize) -> Result<Vec<u8>> {
+        ensure!(
+            Instant::now() < self.until && len > 0,
+            "HID feature budget exhausted"
+        );
+        let mut buffer = vec![0u8; len];
+        buffer[0] = report_id;
+        // SAFETY: `buffer` is writable and sized to `len` bytes.
+        let ok = unsafe {
+            HidD_GetFeature(
+                *self.handle,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+            )
+        };
+        ensure!(
+            ok,
+            "HID GetFeature failed: {}",
+            std::io::Error::last_os_error()
+        );
+        Ok(buffer)
+    }
+
+    fn wait(&mut self, duration: Duration) -> Result<()> {
+        let remaining = self.until.saturating_duration_since(Instant::now());
+        ensure!(!remaining.is_zero(), "HID feature budget exhausted");
+        std::thread::sleep(duration.min(remaining));
+        Ok(())
+    }
+}
+
+fn interface_ordinal(path: &str) -> u8 {
+    path.to_ascii_lowercase()
+        .split('#')
+        .nth(1)
+        .and_then(|hardware| {
+            hardware
+                .split('&')
+                .find_map(|part| part.strip_prefix("mi_"))
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        })
+        .unwrap_or(u8::MAX)
+}
+
 pub fn query(paths: &[String]) -> Result<Vec<Reading>> {
-    ensure!(
-        (1..=2).contains(&paths.len()),
-        "invalid HID collection count"
-    );
+    ensure!(!paths.is_empty(), "invalid HID collection count");
     let profile = protocol::profile_path(&paths[0])
         .ok_or_else(|| anyhow::anyhow!("unrecognized HID target"))?;
+    ensure!(
+        paths.len() <= profile.max_collections(),
+        "invalid HID collection count"
+    );
     let key = protocol::receiver_key(&paths[0]);
     ensure!(
         key.is_some() && paths.iter().all(|path| protocol::receiver_key(path) == key),
         "HID collections belong to different receivers"
     );
+    if profile.model == Model::Razer {
+        let until = Instant::now() + HIDPP_BUDGET;
+        let mut candidates: Vec<(u8, bool, FeatureHid)> = paths
+            .iter()
+            .filter_map(|path| {
+                let hid = FeatureHid::open(path, profile, until).ok()?;
+                let is_mouse = hid.page == 0x01 && hid.usage == 0x02;
+                Some((interface_ordinal(path), !is_mouse, hid))
+            })
+            .collect();
+        ensure!(
+            !candidates.is_empty(),
+            "no Razer 90-byte feature collection"
+        );
+        candidates.sort_by_key(|(iface, non_mouse, _)| (*iface, *non_mouse));
+        let mut last_error = None;
+        for (_, _, mut hid) in candidates {
+            match protocol::razer(&mut hid, profile.product) {
+                Ok(reading) => return Ok(reading.into_iter().collect()),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        return Err(last_error.unwrap_or_else(|| anyhow::anyhow!("Razer battery query failed")));
+    }
+    if profile.model == Model::Yichip {
+        ensure!(paths.len() == 1, "unexpected Yichip collections");
+        let mut hid = FeatureHid::open(&paths[0], profile, Instant::now() + HIDPP_BUDGET)
+            .context("open validated Yichip feature collection")?;
+        return Ok(protocol::yichip(&mut hid, Kind::Keyboard)?
+            .into_iter()
+            .collect());
+    }
     let collections = paths
         .iter()
         .map(|path| Hid::open(path, profile))
@@ -370,11 +555,13 @@ pub fn query(paths: &[String]) -> Result<Vec<Reading>> {
                 until: Instant::now() + HIDPP_BUDGET,
             };
             if profile.model == Model::LogitechHeadset {
-                return Ok(
-                    protocol::logitech_headset(&mut hid, std::process::id() as u8)?
-                        .into_iter()
-                        .collect(),
-                );
+                return Ok(protocol::logitech_headset(
+                    &mut hid,
+                    std::process::id() as u8,
+                    profile.product,
+                )?
+                .into_iter()
+                .collect());
             }
             query_slots(&mut hid, profile.slots, std::process::id() as u8)
         }
@@ -642,5 +829,15 @@ mod tests {
             assert_eq!(observed, request);
         }
         Ok(())
+    }
+
+    #[test]
+    fn windows_exclusive_hid_matches_only_mouse_and_keyboard_collections() {
+        assert!(is_windows_exclusive_hid(0x0001, 0x0002));
+        assert!(is_windows_exclusive_hid(0x0001, 0x0006));
+        assert!(!is_windows_exclusive_hid(0x0001, 0x0001));
+        assert!(!is_windows_exclusive_hid(0x000c, 0x0001));
+        assert!(!is_windows_exclusive_hid(0xffff, 0x0002));
+        assert!(!is_windows_exclusive_hid(0xff00, 0x0002));
     }
 }

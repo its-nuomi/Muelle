@@ -38,6 +38,24 @@
   ${If} $MuelleDockStopped = 1
     !insertmacro MUELLE_RESTORE_TASKBAR
   ${EndIf}
+  !insertmacro MUELLE_FREE_HOOK
+!macroend
+
+; The genie's hook DLL is loaded into other programs while the dock runs.
+; They let go of it once the dock has quit and they handle a message, which
+; it prompts, but an idle one may still hold it. A file in use can be renamed,
+; though not replaced or deleted: move it aside, so the new copy can be
+; written, and delete it (and any left from earlier runs) where possible.
+!macro MUELLE_FREE_HOOK
+  Push $9
+  Delete "$INSTDIR\muelle_hook.*.old"
+  ${If} ${FileExists} "$INSTDIR\muelle_hook.dll"
+    System::Call 'kernel32::GetTickCount() i.r9'
+    Rename "$INSTDIR\muelle_hook.dll" "$INSTDIR\muelle_hook.$9.old"
+    Delete "$INSTDIR\muelle_hook.$9.old"
+  ${EndIf}
+  ClearErrors
+  Pop $9
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL

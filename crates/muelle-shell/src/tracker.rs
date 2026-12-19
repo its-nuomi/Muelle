@@ -32,11 +32,11 @@ use windows::{
                 EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
                 GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowPlacement,
                 GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-                IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SM_CXPADDEDBORDER,
-                SM_CXSIZEFRAME, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-                SWP_NOSIZE, SetWindowPos, WINDOWPLACEMENT, WM_CLOSE, WPF_RESTORETOMAXIMIZED,
-                WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_THICKFRAME,
+                IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SC_CLOSE,
+                SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WINDOWPLACEMENT, WM_SYSCOMMAND,
+                WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_THICKFRAME,
             },
         },
     },
@@ -1034,7 +1034,10 @@ fn declared_window_identity(hwnd: HWND, program: &str) -> Option<String> {
 /// `true` for the path of a Windows shortcut (`.lnk`).
 #[must_use]
 pub fn is_shortcut(id: &str) -> bool {
-    id.len() > 4 && id[id.len() - 4..].eq_ignore_ascii_case(".lnk")
+    id.len() > 4
+        && id
+            .get(id.len() - 4..)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(".lnk"))
 }
 
 /// `true` for the path of a program (`.exe`).
@@ -1079,18 +1082,28 @@ fn window_aumid(hwnd: HWND) -> Option<String> {
     (!aumid.is_empty()).then_some(aumid)
 }
 
-/// Requests a window to close gracefully by posting `WM_CLOSE`.
-/// Returns `true` if the message was successfully posted.
+/// Requests a single window to close gracefully by posting `WM_SYSCOMMAND`
+/// with `SC_CLOSE`, matching the Windows taskbar thumbnail close button and
+/// `Alt+F4`. Returns `true` if the message was successfully posted.
 ///
+/// Using `WM_SYSCOMMAND(SC_CLOSE)` instead of raw `WM_CLOSE` ensures
+/// single-process SDI apps like Microsoft Excel (`XLMAIN`) close only the
+/// targeted workbook window rather than shutting down every open window.
 /// Never terminates the process; the application can prompt the user to save changes.
 pub fn request_close_window(hwnd: isize) -> bool {
     let hwnd = HWND(hwnd as *mut _);
-    // SAFETY: Read-only window validation and posting WM_CLOSE message.
+    // SAFETY: Read-only window validation and posting WM_SYSCOMMAND(SC_CLOSE).
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
             return false;
         }
-        PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+        PostMessageW(
+            Some(hwnd),
+            WM_SYSCOMMAND,
+            WPARAM(SC_CLOSE as usize),
+            LPARAM(0),
+        )
+        .is_ok()
     }
 }
 
@@ -1578,6 +1591,17 @@ mod tests {
     }
 
     #[test]
+    fn is_shortcut_should_accept_only_lnk_files_without_panicking_on_utf8() {
+        assert!(is_shortcut(r"C:\Users\Public\Desktop\App.lnk"));
+        assert!(is_shortcut(r"C:\Users\Public\Desktop\应用.LNK"));
+        assert!(!is_shortcut(r"C:\Program Files\App\App.exe"));
+        assert!(!is_shortcut(".lnk"));
+        // A name whose byte length minus 4 lands inside a multi-byte character must never panic.
+        assert!(!is_shortcut(r"C:\app\x€ab"));
+        assert!(!is_shortcut("123456789…123"));
+    }
+
+    #[test]
     fn windows_overlay_hosts_never_count_as_full_screen_apps() {
         for host in [
             r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe",
@@ -1621,5 +1645,89 @@ mod tests {
             r"C:\Program Files\Muelle\muelle.exe",
             None
         ));
+    }
+
+    #[test]
+    fn request_close_window_posts_sc_close_and_reaches_wm_close_via_default_proc()
+    -> windows::core::Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::{
+            Foundation::LRESULT,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
+                PeekMessageW, RegisterClassW, WM_CLOSE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+            },
+        };
+
+        static SAW_SC_CLOSE: AtomicBool = AtomicBool::new(false);
+        static SAW_WM_CLOSE: AtomicBool = AtomicBool::new(false);
+
+        unsafe extern "system" fn probe_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            if msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_CLOSE as usize {
+                SAW_SC_CLOSE.store(true, Ordering::SeqCst);
+            } else if msg == WM_CLOSE {
+                SAW_WM_CLOSE.store(true, Ordering::SeqCst);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        let class_name = w!("MuelleCloseWindowProbe");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(probe_proc),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = RegisterClassW(&wc);
+        }
+
+        for style in [WS_OVERLAPPEDWINDOW, WS_POPUP] {
+            SAW_SC_CLOSE.store(false, Ordering::SeqCst);
+            SAW_WM_CLOSE.store(false, Ordering::SeqCst);
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    class_name,
+                    w!("probe"),
+                    style,
+                    0,
+                    0,
+                    1,
+                    1,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }?;
+
+            assert!(request_close_window(hwnd.0 as isize));
+
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe {
+                    let _ = DispatchMessageW(&msg);
+                }
+            }
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            assert!(
+                SAW_SC_CLOSE.load(Ordering::SeqCst),
+                "expected WM_SYSCOMMAND(SC_CLOSE) for style {style:?}"
+            );
+            assert!(
+                SAW_WM_CLOSE.load(Ordering::SeqCst),
+                "expected DefWindowProcW to forward SC_CLOSE to WM_CLOSE for style {style:?}"
+            );
+        }
+        assert!(!request_close_window(0));
+        Ok(())
     }
 }

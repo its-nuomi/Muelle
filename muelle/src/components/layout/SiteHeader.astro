@@ -1,4 +1,5 @@
 ---
+import { deflateSync } from "node:zlib";
 import { Image } from "astro:assets";
 import appIcon from "@/assets/brand/muelle-app.webp";
 import AppTile from "@/components/layout/AppTile.astro";
@@ -14,13 +15,70 @@ import {
 import { site } from "@/data/site";
 import "@/styles/site-dock.css";
 
-/** Refraction map of the glass: red bends sideways, green up and down; 0x80 leaves a pixel alone. */
-const lensMap = (axis: "x" | "y", colour: (level: string) => string, edge: number) =>
-  `data:image/svg+xml,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" preserveAspectRatio="none"><linearGradient id="g" x1="0" y1="0" x2="${axis === "x" ? 1 : 0}" y2="${axis === "y" ? 1 : 0}"><stop offset="0" stop-color="${colour("ff")}"/><stop offset="${edge}" stop-color="${colour("80")}"/><stop offset="${1 - edge}" stop-color="${colour("80")}"/><stop offset="1" stop-color="${colour("00")}"/></linearGradient><rect width="100" height="100" fill="url(#g)"/></svg>`,
-  )}`;
-const lensX = lensMap("x", (level) => `#${level}0000`, 0.1);
-const lensY = lensMap("y", (level) => `#00${level}00`, 0.32);
+
+function buildLensMapDataUri(edgeX: number, edgeY: number, size = 64): string {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Uint8Array) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) {
+      c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, data.length);
+    for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const channel = (t: number, edge: number) => {
+    if (t < edge) return Math.round(255 - 127 * (t / edge));
+    if (t > 1 - edge) return Math.round(128 * ((1 - t) / edge));
+    return 128;
+  };
+
+  const stride = 1 + size * 3;
+  const raw = new Uint8Array(stride * size);
+  for (let y = 0; y < size; y += 1) {
+    const g = channel(y / (size - 1), edgeY);
+    const row = y * stride;
+    raw[row] = 0; // PNG filter type: None
+    for (let x = 0; x < size; x += 1) {
+      const offset = row + 1 + x * 3;
+      raw[offset] = channel(x / (size - 1), edgeX);
+      raw[offset + 1] = g;
+      raw[offset + 2] = 0;
+    }
+  }
+
+  const ihdr = new Uint8Array(13);
+  const ihdrView = new DataView(ihdr.buffer);
+  ihdrView.setUint32(0, size);
+  ihdrView.setUint32(4, size);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+
+  const sig = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const png = Buffer.concat([
+    sig,
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw, { level: 9 })),
+    chunk("IEND", new Uint8Array(0)),
+  ]);
+  return `data:image/png;base64,${png.toString("base64")}`;
+}
+
+const lensMap = buildLensMapDataUri(0.1, 0.32);
 ---
 
 <header class="site-dock-bar" data-site-dock-bar>
@@ -35,10 +93,7 @@ const lensY = lensMap("y", (level) => `#00${level}00`, 0.32);
       primitiveUnits="userSpaceOnUse"
       color-interpolation-filters="sRGB"
     >
-      <feImage href={lensX} preserveAspectRatio="none" result="lensX"></feImage>
-      <feImage href={lensY} preserveAspectRatio="none" result="lensY"></feImage>
-      <feComposite in="lensX" in2="lensY" operator="arithmetic" k2="1" k3="1" result="lens"
-      ></feComposite>
+      <feImage href={lensMap} preserveAspectRatio="none" result="lens"></feImage>
       <feDisplacementMap
         data-site-dock-lens
         in="SourceGraphic"
@@ -66,16 +121,15 @@ const lensY = lensMap("y", (level) => `#00${level}00`, 0.32);
       </video>
     </span>
 
-    <span class="site-dock-glass" aria-hidden="true">
+    <span class="site-dock-glass" data-site-dock-glass aria-hidden="true">
       <span class="site-dock-frost"></span>
-      <span class="site-dock-lens"></span>
       <span class="site-dock-tint"></span>
       <span class="site-dock-rim"></span>
     </span>
 
     <a href="/" class="site-dock-item" data-dock-item data-href="/" aria-label={`${site.name} home`}>
       <span class="site-dock-icon">
-        <Image src={appIcon} alt="" width={128} height={128} loading="eager" draggable="false" />
+        <Image src={appIcon} alt="" width={128} height={128} loading="eager" decoding="async" draggable="false" />
       </span>
       <span class="site-dock-label" aria-hidden="true">{site.name}</span>
       <i class="site-dock-dot" aria-hidden="true"></i>
@@ -102,7 +156,7 @@ const lensY = lensMap("y", (level) => `#00${level}00`, 0.32);
       ))
     }
 
-    <span class="site-dock-divider" aria-hidden="true"></span>
+    <span class="site-dock-divider" data-dock-divider aria-hidden="true"></span>
 
     <a
       href={githubApp.href}
@@ -169,7 +223,7 @@ const lensY = lensMap("y", (level) => `#00${level}00`, 0.32);
         <li style="--i: 0">
           <a href="/" class="launchpad-app" data-launchpad-app data-name={`${site.name} home`}>
             <span class="launchpad-icon">
-              <Image src={appIcon} alt="" width={160} height={160} draggable="false" />
+              <Image src={appIcon} alt="" width={160} height={160} decoding="async" draggable="false" />
             </span>
             <span class="launchpad-name">{site.name}</span>
           </a>
@@ -211,33 +265,6 @@ const lensY = lensMap("y", (level) => `#00${level}00`, 0.32);
 <script>
   import { initDownloadCounts } from "@/scripts/downloads";
   import { initSiteDock } from "@/scripts/site-dock";
-
-  const dockVideo = document.querySelector<HTMLVideoElement>("[data-site-dock-video]");
-  if (dockVideo) {
-    const dockBar = dockVideo.closest<HTMLElement>("[data-site-dock-bar]");
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const updateDockVideo = () => {
-      const atTop = window.scrollY <= 0;
-      dockBar?.classList.toggle("has-scrolled", !atTop);
-
-      if (reducedMotion.matches || !atTop) {
-        dockVideo.pause();
-        return;
-      }
-
-      if (!dockVideo.paused) return;
-
-      void dockVideo.play().catch((error: unknown) => {
-        if (!(error instanceof DOMException && error.name === "AbortError")) {
-          console.error("Could not play the site dock background video.", error);
-        }
-      });
-    };
-
-    reducedMotion.addEventListener("change", updateDockVideo);
-    window.addEventListener("scroll", updateDockVideo, { passive: true });
-    updateDockVideo();
-  }
 
   initDownloadCounts();
   initSiteDock();

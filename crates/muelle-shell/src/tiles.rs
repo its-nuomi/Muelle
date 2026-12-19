@@ -11,14 +11,55 @@
 
 use crate::icons::IconImage;
 
-/// The tile's margin, as a fraction of the icon; the Start tile matches it
-/// while tiles are on.
+/// The tile's default margin, as a fraction of the icon; the Start tile matches
+/// it while tiles are on at 100%.
 pub const INSET: f32 = 0.05;
+/// Outer margin at the smallest tile scale (`75%`): a compact, airy squircle.
+const INSET_COMPACT: f32 = 0.13;
+/// Outer margin at the largest tile scale (`125%`): a fuller squircle that
+/// still leaves room for anti-aliasing and a subtle drop shadow.
+const INSET_FULL: f32 = 0.02;
 /// The corner, as a fraction of the tile: macOS's 185 of 824.
 const RADIUS: f32 = 0.225;
-/// The art's longer side on its tile: a white glyph, then art in color.
+/// The art's longer side on its tile at 100%: a white glyph, then art in color.
 const GLYPH_ART: f32 = 0.62;
 const COLOR_ART: f32 = 0.74;
+
+/// Normalized scale offset in `-1.0..=1.0` around `100%` (`75..=125`).
+fn scale_offset(scale_percent: u32) -> f32 {
+    let clamped = scale_percent.clamp(
+        muelle_config::ICON_TILE_SCALE_RANGE.0,
+        muelle_config::ICON_TILE_SCALE_RANGE.1,
+    );
+    (clamped as f32 - muelle_config::DEFAULT_ICON_TILE_SCALE as f32) / 25.0
+}
+
+/// The tile's outer margin as a fraction of the icon slot for `scale_percent`
+/// (`75..=125`). Equals [`INSET`] at `100%`.
+#[must_use]
+pub fn inset_for(scale_percent: u32) -> f32 {
+    let t = scale_offset(scale_percent);
+    if t <= 0.0 {
+        INSET + (-t) * (INSET_COMPACT - INSET)
+    } else {
+        INSET - t * (INSET - INSET_FULL)
+    }
+}
+
+/// Inner artwork multiplier around `1.0` for `scale_percent` (`75..=125`).
+#[must_use]
+pub fn inner_art_factor(scale_percent: u32) -> f32 {
+    1.0 + 0.10 * scale_offset(scale_percent)
+}
+
+/// The art's longer side as a fraction of the squircle tile for `scale_percent`.
+/// Equals `GLYPH_ART` / `COLOR_ART` at `100%` and stays strictly inside the
+/// rounded corners up to `125%`.
+#[must_use]
+pub fn art_fraction_for(scale_percent: u32, white_glyph: bool) -> f32 {
+    let base = if white_glyph { GLYPH_ART } else { COLOR_ART };
+    (base * inner_art_factor(scale_percent)).clamp(0.55, 0.84)
+}
 /// Below this opacity a pixel is a shadow or a glow, not the art's outline.
 const OUTLINE_ALPHA: u8 = 64;
 /// Colors are read from at most this many samples along each side.
@@ -290,6 +331,27 @@ pub fn compose(
     chosen: Option<[u8; 3]>,
     style: Style,
 ) -> IconImage {
+    compose_scaled(
+        image,
+        glyph,
+        side,
+        chosen,
+        style,
+        muelle_config::DEFAULT_ICON_TILE_SCALE,
+    )
+}
+
+/// Like [`compose`], adjusting the squircle's outer margin and inner artwork
+/// proportion within the fixed `side × side` slot according to `scale_percent`
+/// (`75..=125`, `100` = default).
+pub fn compose_scaled(
+    image: &IconImage,
+    glyph: &Glyph,
+    side: u32,
+    chosen: Option<[u8; 3]>,
+    style: Style,
+    scale_percent: u32,
+) -> IconImage {
     let plate = match (chosen, style) {
         (Some(color), _) => Plate::chosen(color),
         (None, Style::Light) => Plate::automatic(glyph),
@@ -306,17 +368,14 @@ pub fn compose(
         .single
         .filter(|_| style == Style::Light && !plate.light());
     let size = side as f32;
-    let tile = size * (1.0 - 2.0 * INSET);
+    let inset = inset_for(scale_percent);
+    let tile = size * (1.0 - 2.0 * inset);
     let [left, top, right, bottom] = glyph.bounds;
     let (art_width, art_height) = ((right - left) as f32, (bottom - top) as f32);
     let scale = if glyph.tiled {
         tile / art_width.min(art_height)
     } else {
-        let fraction = if white.is_some() {
-            GLYPH_ART
-        } else {
-            COLOR_ART
-        };
+        let fraction = art_fraction_for(scale_percent, white.is_some());
         tile * fraction / art_width.max(art_height)
     };
     let width = ((art_width * scale).round() as usize).max(1);
@@ -388,7 +447,14 @@ fn paint(
     // Glass lets what is behind it through, but never through the art.
     let solid = if glass { GLASS } else { 1.0 };
     let rim = (size / 72.0).max(1.0);
-    let (drop, blur) = (size * 0.012, (size * 0.022).max(1.0));
+    // Tighten the drop shadow when the tile grows past its default 100% margin
+    // so it stays smooth and never clips hard against the bottom of the texture.
+    let margin = ((shape.center - shape.half) / size).max(0.0);
+    let shadow_fit = (margin / INSET).clamp(0.0, 1.0);
+    let (drop, blur) = (
+        size * 0.012 * shadow_fit,
+        (size * 0.022 * shadow_fit).max(1.0),
+    );
     let mut bgra = vec![0u8; (side * side * 4) as usize];
     let top = shape.center - shape.half;
     for y in 0..side {
@@ -1157,5 +1223,57 @@ mod tests {
         let tile = compose(&art, &glyph, 64, None, Style::Light);
         assert!(pixel(&tile, 32, 32)[2] < 100, "a dark tile");
         assert!(pixel(&tile, 46, 32)[2] > 200, "the white art on it");
+    }
+
+    #[test]
+    fn tile_scale_adjusts_margin_and_inner_art_within_the_same_slot() {
+        assert!((inset_for(100) - INSET).abs() < 1e-6);
+        assert!(inset_for(75) > inset_for(100));
+        assert!(inset_for(100) > inset_for(125));
+        assert!(inset_for(125) > 0.0);
+        assert!((art_fraction_for(100, true) - GLYPH_ART).abs() < 1e-6);
+        assert!((art_fraction_for(100, false) - COLOR_ART).abs() < 1e-6);
+        assert!(art_fraction_for(75, false) < art_fraction_for(100, false));
+        assert!(art_fraction_for(100, false) < art_fraction_for(125, false));
+        // Rounded-corner diagonal clearance: 1 - 2 * RADIUS * (1 - 1/sqrt(2)) ~= 0.868.
+        assert!(art_fraction_for(125, false) < 0.85);
+
+        // A small multi-color icon so we get a white tile with colored inner art.
+        let art = image(64, |x, y| {
+            let inside = (16..48).contains(&x) && (16..48).contains(&y);
+            inside.then_some((if x < 32 { [220, 40, 40] } else { [40, 180, 60] }, 255))
+        });
+        let Some(glyph) = Glyph::measure(&art) else {
+            panic!("no picture");
+        };
+        let default_tile = compose(&art, &glyph, 96, None, Style::Light);
+        let at_100 = compose_scaled(&art, &glyph, 96, None, Style::Light, 100);
+        assert_eq!(default_tile.bgra, at_100.bgra);
+
+        let small = compose_scaled(&art, &glyph, 96, None, Style::Light, 75);
+        let large = compose_scaled(&art, &glyph, 96, None, Style::Light, 125);
+        assert_eq!((small.width, small.height), (96, 96));
+        assert_eq!((large.width, large.height), (96, 96));
+
+        let opaque_pixels = |img: &IconImage| -> usize {
+            img.bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] >= 240)
+                .count()
+        };
+        let colored_pixels = |img: &IconImage| -> usize {
+            img.bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] >= 240 && (px[2].abs_diff(px[1]) > 40))
+                .count()
+        };
+        assert!(opaque_pixels(&small) < opaque_pixels(&at_100));
+        assert!(opaque_pixels(&at_100) < opaque_pixels(&large));
+        assert!(colored_pixels(&small) < colored_pixels(&at_100));
+        assert!(colored_pixels(&at_100) < colored_pixels(&large));
     }
 }

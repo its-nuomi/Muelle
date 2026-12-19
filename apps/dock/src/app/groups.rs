@@ -109,11 +109,13 @@ impl App {
 
     /// The pointer moved over the unfolded group: past the drag threshold,
     /// the app pressed leaves the group.
-    pub(super) fn group_view_moved(&mut self) -> Result<()> {
+    pub(super) fn group_view_moved(&mut self, primary_down: bool) -> Result<()> {
         let Some(view) = &mut self.group_view else {
             return Ok(());
         };
-        if let Some((id, point)) = view.drag_started()? {
+        if !primary_down && view.has_pressed() {
+            view.cancel_press();
+        } else if let Some((id, point)) = view.drag_started(primary_down)? {
             return self.start_group_drag(id, point);
         }
         view.update()

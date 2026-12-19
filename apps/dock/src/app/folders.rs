@@ -100,11 +100,13 @@ impl App {
         }
     }
 
-    pub(super) fn folder_stack_moved(&mut self) -> Result<Option<Outside>> {
+    pub(super) fn folder_stack_moved(&mut self, primary_down: bool) -> Result<Option<Outside>> {
         let Some(view) = &mut self.folder_stack else {
             return Ok(None);
         };
-        if let Some(path) = view.drag_started()? {
+        if !primary_down && view.has_pressed() {
+            view.cancel_press();
+        } else if let Some(path) = view.drag_started(primary_down)? {
             // Release capture and dismiss the stack before entering the modal OLE drag loop.
             self.close_folder_stack();
             return Ok(Some(Outside::DragFile(path)));
