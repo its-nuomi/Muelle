@@ -2,6 +2,7 @@
 //! the progress bar.
 
 use anyhow::Result;
+use muelle_shell::status::Volume;
 use std::time::Instant;
 use windows::{
     UI::Composition::{CompositionSurfaceBrush, SpriteVisual, VisualCollection},
@@ -11,7 +12,7 @@ use windows_numerics::{Vector2, Vector3};
 
 use crate::{
     gfx::{Gfx, Ink, LabelBrush, RepeatGlyph, TransportGlyph},
-    media::{Control as MediaControl, RepeatMode, Track},
+    media::{self, Control as MediaControl, RepeatMode, Track},
     strings,
 };
 
@@ -32,14 +33,57 @@ use super::{
 /// title.
 const SOURCE_ARROW_INSET: f32 = 78.0;
 
-impl MenuBar {
-    pub(super) fn draw_usage_panel(
+/// Shared mutable surface state borrowed by either `MenuBar` or the Dock's
+/// standalone music popup so both draw the exact same Classic/Card player,
+/// progress bar, volume controls, and virtualized local music library.
+pub(crate) struct PlayerCanvas<'a> {
+    pub(crate) island_hits: &'a mut Vec<IslandHit>,
+    pub(crate) library_list_hit: &'a mut Option<LibraryListHit>,
+    pub(crate) library_search_hit: &'a mut Option<LibrarySearchHit>,
+    pub(crate) library_viewport: &'a mut Option<LibraryViewport>,
+    pub(crate) library_scroll: &'a mut f32,
+    pub(crate) library_dragging: bool,
+    pub(crate) library_covers: &'a mut (u32, [Option<CompositionSurfaceBrush>; 12]),
+    pub(crate) progress_controls: &'a mut Option<ProgressControls>,
+    pub(crate) volume_controls: &'a mut Option<VolumeControls>,
+    pub(crate) volume_target: Option<u8>,
+    pub(crate) volume: Option<Volume>,
+    pub(crate) library: &'a media::LibrarySnapshot,
+    pub(crate) library_open: bool,
+    pub(crate) library_search: &'a muelle_search::textfield::TextField,
+    pub(crate) library_search_focused: bool,
+    pub(crate) library_selected: Option<usize>,
+    pub(crate) player_height: f32,
+    /// `true` when anchored above a bottom Dock (chevron points down).
+    pub(crate) chevron_down: bool,
+}
+
+use super::IslandHit;
+
+/// The usage panel's natural height for `providers`, before any scrolling.
+pub(crate) fn usage_panel_height(providers: &[IslandProvider<'_>]) -> f32 {
+    74.0 + providers
+        .iter()
+        .map(|(_, usage, _)| usage_row_height(usage))
+        .sum::<f32>()
+}
+
+/// The AI usage panel's surface state, borrowed by `MenuBar` or the Dock's
+/// usage popup so both draw the same panel.
+pub(crate) struct UsageCanvas<'a> {
+    pub(crate) island_hits: &'a mut Vec<IslandHit>,
+    pub(crate) usage_scroll: &'a mut f32,
+    pub(crate) usage_viewport: &'a mut Option<UsageViewport>,
+}
+
+impl UsageCanvas<'_> {
+    pub(crate) fn draw(
         &mut self,
         gfx: &Gfx,
         content: &VisualCollection,
         geometry: IslandGeometry,
         island_height: f32,
-        look: &Look,
+        refreshing: bool,
         providers: &[IslandProvider<'_>],
     ) -> Result<()> {
         let c = &gfx.compositor;
@@ -60,7 +104,7 @@ impl MenuBar {
             ink,
             0.94,
         )?;
-        let button_text = if look.usage_refreshing {
+        let button_text = if refreshing {
             title.usage_refreshing
         } else {
             title.usage_refresh
@@ -90,7 +134,7 @@ impl MenuBar {
             button_label.width,
             button_label.height,
         )?;
-        if !look.usage_refreshing {
+        if !refreshing {
             self.island_hits.push(geometry.hit(
                 button_left,
                 button_top,
@@ -101,16 +145,16 @@ impl MenuBar {
         }
         let body_top = px(42.0);
         let body_height = (island_height - body_top - px(26.0)).max(0.0);
-        let content_height = px((look.usage_content_height() - 68.0).max(0.0));
+        let content_height = px((usage_panel_height(providers) - 68.0).max(0.0));
         let maximum = ((content_height - body_height) / scale).max(0.0);
-        self.usage_scroll = self.usage_scroll.clamp(0.0, maximum);
+        *self.usage_scroll = self.usage_scroll.clamp(0.0, maximum);
         let viewport = c.CreateContainerVisual()?;
         viewport.SetOffset(Vector3::new(0.0, body_top, 0.0))?;
         viewport.SetSize(Vector2::new(island_width, body_height))?;
         viewport.SetClip(&c.CreateInsetClip()?)?;
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2::new(island_width, content_height))?;
-        body.SetOffset(Vector3::new(0.0, -px(self.usage_scroll), 0.0))?;
+        body.SetOffset(Vector3::new(0.0, -px(*self.usage_scroll), 0.0))?;
         viewport.Children()?.InsertAtTop(&body)?;
         content.InsertAtTop(&viewport)?;
         let rows = body.Children()?;
@@ -173,15 +217,16 @@ impl MenuBar {
                 ));
                 Ok(visual)
             });
-            self.usage_viewport = Some(UsageViewport {
+            let viewport = UsageViewport {
                 content: body,
                 maximum,
                 scale,
                 bounds,
                 up: up?,
                 down: down?,
-            });
-            self.position_usage_body()?;
+            };
+            viewport.position(*self.usage_scroll)?;
+            *self.usage_viewport = Some(viewport);
         }
         // One source-neutral timestamp must not make older observations look fresh.
         let oldest_age = providers
@@ -204,6 +249,32 @@ impl MenuBar {
         }
         Ok(())
     }
+}
+
+impl MenuBar {
+    pub(super) fn draw_usage_panel(
+        &mut self,
+        gfx: &Gfx,
+        content: &VisualCollection,
+        geometry: IslandGeometry,
+        island_height: f32,
+        look: &Look,
+        providers: &[IslandProvider<'_>],
+    ) -> Result<()> {
+        UsageCanvas {
+            island_hits: &mut self.island_hits,
+            usage_scroll: &mut self.usage_scroll,
+            usage_viewport: &mut self.usage_viewport,
+        }
+        .draw(
+            gfx,
+            content,
+            geometry,
+            island_height,
+            look.usage_refreshing,
+            providers,
+        )
+    }
 
     #[expect(
         clippy::too_many_arguments,
@@ -216,6 +287,126 @@ impl MenuBar {
         geometry: IslandGeometry,
         island_height: f32,
         look: &Look,
+        track: &Track,
+        cover: Option<&CompositionSurfaceBrush>,
+    ) -> Result<()> {
+        let mut canvas = PlayerCanvas {
+            island_hits: &mut self.island_hits,
+            library_list_hit: &mut self.library_list_hit,
+            library_search_hit: &mut self.library_search_hit,
+            library_viewport: &mut self.library_viewport,
+            library_scroll: &mut self.library_scroll,
+            library_dragging: self.library_drag.is_some(),
+            library_covers: &mut self.library_covers,
+            progress_controls: &mut self.progress_controls,
+            volume_controls: &mut self.volume_controls,
+            volume_target: self.volume_target,
+            volume: self.status.volume,
+            library: &look.library,
+            library_open: look.library_open,
+            library_search: &look.library_search,
+            library_search_focused: look.library_search_focused,
+            library_selected: look.library_selected,
+            player_height: look.player_height(),
+            chevron_down: false,
+        };
+        canvas.draw_player(gfx, layers, geometry, island_height, track, cover)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The card shares layout geometry, theme look, track state and cover brush"
+    )]
+    pub(super) fn draw_player_card(
+        &mut self,
+        gfx: &Gfx,
+        layers: &VisualCollection,
+        geometry: IslandGeometry,
+        island_height: f32,
+        look: &Look,
+        track: &Track,
+        cover: Option<&CompositionSurfaceBrush>,
+    ) -> Result<()> {
+        let mut canvas = PlayerCanvas {
+            island_hits: &mut self.island_hits,
+            library_list_hit: &mut self.library_list_hit,
+            library_search_hit: &mut self.library_search_hit,
+            library_viewport: &mut self.library_viewport,
+            library_scroll: &mut self.library_scroll,
+            library_dragging: self.library_drag.is_some(),
+            library_covers: &mut self.library_covers,
+            progress_controls: &mut self.progress_controls,
+            volume_controls: &mut self.volume_controls,
+            volume_target: self.volume_target,
+            volume: self.status.volume,
+            library: &look.library,
+            library_open: look.library_open,
+            library_search: &look.library_search,
+            library_search_focused: look.library_search_focused,
+            library_selected: look.library_selected,
+            player_height: look.player_height(),
+            chevron_down: false,
+        };
+        canvas.draw_player_card(gfx, layers, geometry, island_height, track, cover)
+    }
+
+    pub(super) fn draw_volume_capsule(
+        &mut self,
+        gfx: &Gfx,
+        layers: &VisualCollection,
+        geometry: IslandGeometry,
+    ) -> Result<()> {
+        let empty_library = media::LibrarySnapshot::default();
+        let empty_search = muelle_search::textfield::TextField::default();
+        let mut canvas = PlayerCanvas {
+            island_hits: &mut self.island_hits,
+            library_list_hit: &mut self.library_list_hit,
+            library_search_hit: &mut self.library_search_hit,
+            library_viewport: &mut self.library_viewport,
+            library_scroll: &mut self.library_scroll,
+            library_dragging: self.library_drag.is_some(),
+            library_covers: &mut self.library_covers,
+            progress_controls: &mut self.progress_controls,
+            volume_controls: &mut self.volume_controls,
+            volume_target: self.volume_target,
+            volume: self.status.volume,
+            library: &empty_library,
+            library_open: false,
+            library_search: &empty_search,
+            library_search_focused: false,
+            library_selected: None,
+            player_height: 180.0,
+            chevron_down: false,
+        };
+        canvas.draw_volume_capsule(gfx, layers, geometry)
+    }
+}
+
+impl PlayerCanvas<'_> {
+    fn position_library_body(&mut self) -> Result<()> {
+        let Some(viewport) = &self.library_viewport else {
+            return Ok(());
+        };
+        let offset = (*self.library_scroll * viewport.scale).round();
+        viewport
+            .content
+            .SetOffset(Vector3::new(0.0, -offset, 0.0))?;
+        let thumb_y = viewport.track_top + viewport.thumb_offset(*self.library_scroll);
+        viewport
+            .thumb
+            .SetOffset(Vector3::new(viewport.thumb_x, thumb_y, 0.0))?;
+        viewport
+            .thumb
+            .SetOpacity(if self.library_dragging { 1.0 } else { 0.78 })?;
+        Ok(())
+    }
+
+    pub(crate) fn draw_player(
+        &mut self,
+        gfx: &Gfx,
+        layers: &VisualCollection,
+        geometry: IslandGeometry,
+        island_height: f32,
         track: &Track,
         cover: Option<&CompositionSurfaceBrush>,
     ) -> Result<()> {
@@ -302,11 +493,12 @@ impl MenuBar {
             gfx,
             layers,
             geometry,
-            look.library_open,
+            self.library_open,
             (geometry.width - px(46.0) - lib_btn_w, px(9.0)),
             px(7.0),
         )?;
-        let chevron = gfx.glyph_brush(&[('', 0.72)], geometry.scale, ink)?;
+        let chevron_glyph = if self.chevron_down { '\u{E70D}' } else { '' };
+        let chevron = gfx.glyph_brush(&[(chevron_glyph, 0.72)], geometry.scale, ink)?;
         let x = geometry.width - px(22.0) - chevron.width;
         add_visual(
             c,
@@ -434,8 +626,8 @@ impl MenuBar {
             }
         }
         self.draw_progress(gfx, layers, geometry, track)?;
-        if look.library_open {
-            self.draw_library(gfx, layers, geometry, island_height, look, track, 180.0)?;
+        if self.library_open {
+            self.draw_library(gfx, layers, geometry, island_height, track, 180.0)?;
         }
         Ok(())
     }
@@ -495,7 +687,7 @@ impl MenuBar {
         radius: f32,
     ) -> Result<CompositionSurfaceBrush> {
         if self.library_covers.0 != side {
-            self.library_covers = (side, std::array::from_fn(|_| None));
+            *self.library_covers = (side, std::array::from_fn(|_| None));
         }
         let palette = crate::gfx::media::cover_palette_index(title, artist);
         if let Some(brush) = &self.library_covers.1[palette] {
@@ -508,17 +700,12 @@ impl MenuBar {
 
     /// The library drawer, from `top` (logical px, where the player ends) to
     /// the bottom of the panel.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The drawer shares the player's geometry, look and track, below either design"
-    )]
     fn draw_library(
         &mut self,
         gfx: &Gfx,
         layers: &VisualCollection,
         geometry: IslandGeometry,
         island_height: f32,
-        look: &Look,
         track: &Track,
         top: f32,
     ) -> Result<()> {
@@ -546,7 +733,7 @@ impl MenuBar {
         let refresh_size = px(30.0);
         let refresh_x = geometry.width - inset - refresh_size;
         let search_width = (refresh_x - inset - px(8.0)).max(px(80.0));
-        let search_border = if look.library_search_focused {
+        let search_border = if self.library_search_focused {
             if geometry.light {
                 rgba(20, 96, 210, 150)
             } else {
@@ -577,7 +764,7 @@ impl MenuBar {
             search_icon.height,
         )?;
         let query_left = inset + px(28.0);
-        let query_text = look.library_search.text();
+        let query_text = self.library_search.text();
         let has_query = !query_text.is_empty();
         let query_right_pad = if has_query { px(26.0) } else { px(10.0) };
         let query_max = (search_width - px(28.0) - query_right_pad).max(px(24.0));
@@ -593,8 +780,8 @@ impl MenuBar {
                 scale,
                 11.5,
                 ink,
-                look.library_search.caret_utf16(),
-                look.library_search.selection_utf16(),
+                self.library_search.caret_utf16(),
+                self.library_search.selection_utf16(),
             )?;
             if ed.caret_x > query_max {
                 scroll_x = (ed.caret_x - query_max + px(2.0)).max(0.0);
@@ -607,7 +794,7 @@ impl MenuBar {
             let clip_children = text_clip.Children()?;
             let text_y = (search_height - ed.height) / 2.0;
 
-            if look.library_search_focused
+            if self.library_search_focused
                 && let Some((sel_start, sel_end)) = ed.selection
             {
                 let sel_fill = if geometry.light {
@@ -637,7 +824,7 @@ impl MenuBar {
                 ed.height,
             )?
             .SetOpacity(0.95)?;
-            if look.library_search_focused && ed.selection.is_none() {
+            if self.library_search_focused && ed.selection.is_none() {
                 let caret_w = px(1.5).max(1.0);
                 let caret_h = ed.height.clamp(px(13.0), search_height - px(8.0));
                 let caret_x = (ed.caret_x - scroll_x).clamp(0.0, (query_max - caret_w).max(0.0));
@@ -664,7 +851,7 @@ impl MenuBar {
                 placeholder.height,
             )?
             .SetOpacity(0.48)?;
-            if look.library_search_focused {
+            if self.library_search_focused {
                 let caret_w = px(1.5).max(1.0);
                 let caret_h = px(15.0).min(search_height - px(8.0));
                 add_visual(
@@ -704,7 +891,7 @@ impl MenuBar {
         } else {
             search_width
         };
-        self.library_search_hit = Some(LibrarySearchHit {
+        *self.library_search_hit = Some(LibrarySearchHit {
             bounds: (
                 geometry.left + inset,
                 geometry.top + search_top,
@@ -745,8 +932,8 @@ impl MenuBar {
             refresh_icon.width,
             refresh_icon.height,
         )?
-        .SetOpacity(if look.library.scanning { 0.4 } else { 0.9 })?;
-        if !look.library.scanning {
+        .SetOpacity(if self.library.scanning { 0.4 } else { 0.9 })?;
+        if !self.library.scanning {
             self.island_hits.push(geometry.hit(
                 refresh_x,
                 search_top,
@@ -760,10 +947,10 @@ impl MenuBar {
         let body_top = px(top + 41.0);
         let bottom_pad = px(12.0);
         let body_height = (island_height - body_top - bottom_pad).max(0.0);
-        let filtered = crate::media::filter_songs(&look.library.songs, &query_text);
+        let filtered = crate::media::filter_songs(&self.library.songs, &query_text);
         let total_rows = filtered.len();
 
-        if look.library.scanning && look.library.songs.is_empty() {
+        if self.library.scanning && self.library.songs.is_empty() {
             let msg = gfx.text_brush_fitted(
                 text.media_scanning,
                 scale,
@@ -783,7 +970,7 @@ impl MenuBar {
             )?
             .SetOpacity(0.58)?;
         } else if filtered.is_empty() {
-            let empty_text = if look.library.songs.is_empty() {
+            let empty_text = if self.library.songs.is_empty() {
                 text.media_empty
             } else {
                 text.media_no_matches
@@ -812,10 +999,10 @@ impl MenuBar {
             let row_h = px(38.0);
             let content_height = row_stride * total_rows as f32;
             let maximum = ((content_height - body_height) / scale).max(0.0);
-            self.library_scroll = self.library_scroll.clamp(0.0, maximum);
+            *self.library_scroll = self.library_scroll.clamp(0.0, maximum);
             let viewport_logical = (body_height / scale).max(row_logical);
             let (window_start, window_end) = virtual_window(
-                self.library_scroll,
+                *self.library_scroll,
                 viewport_logical,
                 row_logical,
                 total_rows,
@@ -828,7 +1015,7 @@ impl MenuBar {
             viewport.SetClip(&c.CreateInsetClip()?)?;
             let body = c.CreateContainerVisual()?;
             body.SetSize(Vector2::new(geometry.width, content_height))?;
-            body.SetOffset(Vector3::new(0.0, -px(self.library_scroll), 0.0))?;
+            body.SetOffset(Vector3::new(0.0, -px(*self.library_scroll), 0.0))?;
             viewport.Children()?.InsertAtTop(&body)?;
             layers.InsertAtTop(&viewport)?;
             let rows = body.Children()?;
@@ -842,9 +1029,9 @@ impl MenuBar {
             for (offset, song) in filtered[window_start..window_end].iter().enumerate() {
                 let index = window_start + offset;
                 let row_y = index as f32 * row_stride;
-                let is_active = Some(song.id) == look.library.active_id
+                let is_active = Some(song.id) == self.library.active_id
                     && track.player == crate::media::LOCAL_PLAYER_ID;
-                let is_selected = look.library_selected == Some(index);
+                let is_selected = self.library_selected == Some(index);
                 if is_active {
                     add_rounded_box(
                         c,
@@ -950,7 +1137,7 @@ impl MenuBar {
                 geometry.left + inset + row_width,
                 geometry.top + body_top + body_height,
             );
-            self.library_list_hit = Some(LibraryListHit {
+            *self.library_list_hit = Some(LibraryListHit {
                 bounds: list_bounds,
                 row_stride,
                 song_ids,
@@ -992,7 +1179,7 @@ impl MenuBar {
                     geometry.left + geometry.width - px(2.0),
                     geometry.top + body_top + body_height,
                 );
-                self.library_viewport = Some(LibraryViewport {
+                *self.library_viewport = Some(LibraryViewport {
                     content: body,
                     thumb,
                     maximum,
@@ -1020,17 +1207,12 @@ impl MenuBar {
     /// transport in one row; under it the library, the volume, shuffle and
     /// repeat; then a player switcher when there are several, and the
     /// library while it is open.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The card shares layout geometry, theme look, track state and cover brush"
-    )]
-    pub(super) fn draw_player_card(
+    pub(crate) fn draw_player_card(
         &mut self,
         gfx: &Gfx,
         layers: &VisualCollection,
         geometry: IslandGeometry,
         island_height: f32,
-        look: &Look,
         track: &Track,
         cover: Option<&CompositionSurfaceBrush>,
     ) -> Result<()> {
@@ -1184,7 +1366,7 @@ impl MenuBar {
             gfx,
             layers,
             geometry,
-            look.library_open,
+            self.library_open,
             (
                 (art_x + (art - button) / 2.0).round(),
                 (modes_y + (small - button) / 2.0).round(),
@@ -1214,16 +1396,9 @@ impl MenuBar {
             }
         }
         self.draw_card_volume(gfx, layers, geometry, text_x, width, modes_y + small / 2.0)?;
-        if look.library_open {
-            self.draw_library(
-                gfx,
-                layers,
-                geometry,
-                island_height,
-                look,
-                track,
-                look.player_height(),
-            )?;
+        if self.library_open {
+            let player_height = self.player_height;
+            self.draw_library(gfx, layers, geometry, island_height, track, player_height)?;
         }
 
         let Some(timeline) = track.timeline else {
@@ -1281,7 +1456,7 @@ impl MenuBar {
             total_seconds: None,
         };
         controls.paint(gfx, timeline, Instant::now())?;
-        self.progress_controls = Some(controls);
+        *self.progress_controls = Some(controls);
         Ok(())
     }
 
@@ -1381,7 +1556,7 @@ impl MenuBar {
         width: f32,
         center_y: f32,
     ) -> Result<()> {
-        let Some(volume) = self.status.volume else {
+        let Some(volume) = self.volume else {
             return Ok(());
         };
         let px = |v| geometry.px(v);
@@ -1452,7 +1627,7 @@ impl MenuBar {
             label_percent: percent,
         };
         controls.move_to(percent)?;
-        self.volume_controls = Some(controls);
+        *self.volume_controls = Some(controls);
         self.island_hits.push(geometry.hit(
             start - px(4.0),
             center_y - px(10.0),
@@ -1468,7 +1643,7 @@ impl MenuBar {
         Ok(())
     }
 
-    pub(super) fn draw_volume_capsule(
+    pub(crate) fn draw_volume_capsule(
         &mut self,
         gfx: &Gfx,
         layers: &VisualCollection,
@@ -1477,7 +1652,7 @@ impl MenuBar {
         let px = |v| geometry.px(v);
         let c = &gfx.compositor;
         let ink = geometry.ink();
-        if let Some(volume) = self.status.volume {
+        if let Some(volume) = self.volume {
             let symbol = if volume.muted {
                 glyph::MUTE
             } else {
@@ -1552,7 +1727,7 @@ impl MenuBar {
                 label_percent: percent,
             };
             controls.move_to(percent)?;
-            self.volume_controls = Some(controls);
+            *self.volume_controls = Some(controls);
             self.island_hits.push(geometry.hit(
                 (geometry.width - px(28.0)) / 2.0,
                 top - px(8.0),
@@ -1580,7 +1755,7 @@ impl MenuBar {
         let c = &gfx.compositor;
         let width = (geometry.width - px(52.0)).max(px(1.0));
         let Some(timeline) = track.timeline else {
-            let text = if self.status.volume.is_some() {
+            let text = if self.volume.is_some() {
                 strings::text().media_no_progress
             } else {
                 strings::text().media_no_output
@@ -1668,7 +1843,7 @@ impl MenuBar {
             total_seconds: None,
         };
         controls.paint(gfx, timeline, Instant::now())?;
-        self.progress_controls = Some(controls);
+        *self.progress_controls = Some(controls);
         Ok(())
     }
 }

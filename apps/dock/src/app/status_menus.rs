@@ -8,20 +8,24 @@ use muelle_shell::{
 };
 use windows::Win32::Foundation::POINT;
 
-use super::{App, lifecycle::main_window, with_app};
+use super::{App, dock_quote::QUOTE, events::with_app_value, lifecycle::main_window, with_app};
 use crate::{
     gfx::Gfx,
     menu::{self, MenuItem},
     menubar::StatusMenu,
-    shell_work::{self, Action as ShellAction},
+    quote::Quotes,
+    shell_work::{self, Action as ShellAction, SettingsPage},
     strings,
 };
 
-/// The menus' commands: Windows' settings page, then one per choice.
-const SETTINGS: u32 = 1;
+/// The menus' commands: Windows' settings page, its volume mixer, then one
+/// per choice.
+pub(super) const SETTINGS: u32 = 1;
+const MIXER: u32 = 2;
 const OUTPUT: u32 = 100;
 const INPUT: u32 = 200;
 const MODE: u32 = 300;
+const SAVER: u32 = MODE + PowerMode::ALL.len() as u32;
 /// Devices listed per flow; more go through Windows' sound settings.
 const MAX_DEVICES: usize = 50;
 
@@ -31,8 +35,31 @@ pub(super) fn battery_has_menu() -> bool {
     power_mode::current().is_some()
 }
 
-pub(super) fn show(gfx: &Gfx, anchor: POINT, look: crate::appearance::Look, kind: StatusMenu) {
+/// Whether `kind` has a menu to open now.
+pub(super) fn has_menu(kind: StatusMenu) -> bool {
+    kind != StatusMenu::Power || battery_has_menu()
+}
+
+pub(super) fn show(
+    gfx: &Gfx,
+    anchor: POINT,
+    look: crate::appearance::Look,
+    kind: StatusMenu,
+    placement: menu::Placement,
+) {
+    let mut quotes = Quotes::default();
     let (items, outputs, inputs) = match kind {
+        StatusMenu::Quotes => {
+            let focus = with_app_value("frases de la barra", |app| {
+                quotes = Quotes::new(&app.config);
+                Ok(app.focus.is_some().then(|| app.focus_items()))
+            });
+            (
+                focus.unwrap_or_else(|| super::dock_quote::menu_items(&quotes)),
+                Vec::new(),
+                Vec::new(),
+            )
+        }
         StatusMenu::Sound => {
             let outputs = audio_devices::devices(Flow::Output);
             let inputs = audio_devices::devices(Flow::Input);
@@ -44,7 +71,11 @@ pub(super) fn show(gfx: &Gfx, anchor: POINT, look: crate::appearance::Look, kind
                 open(kind);
                 return;
             };
-            (power_items(current), Vec::new(), Vec::new())
+            (
+                power_items(current, power_mode::saver()),
+                Vec::new(),
+                Vec::new(),
+            )
         }
     };
     with_app("abrir menú de estado", |app| {
@@ -52,7 +83,7 @@ pub(super) fn show(gfx: &Gfx, anchor: POINT, look: crate::appearance::Look, kind
         app.suspend_companion();
         Ok(())
     });
-    let chosen = menu::show_below(gfx, main_window(), &items, anchor, look);
+    let chosen = menu::show(gfx, main_window(), &items, anchor, look, placement);
     with_app("cerrar menú de estado", App::after_menu);
     let Some(command) = chosen else {
         return;
@@ -64,7 +95,32 @@ pub(super) fn show(gfx: &Gfx, anchor: POINT, look: crate::appearance::Look, kind
             .map(|device| device.id.clone())
     };
     match command {
+        SETTINGS if kind == StatusMenu::Quotes => {
+            let page = ShellAction::Settings {
+                page: SettingsPage::MenuBar,
+                point: (anchor.x, anchor.y),
+            };
+            if let Err(error) = shell_work::dispatch(page) {
+                eprintln!("muelle: operación no iniciada: {error:#}");
+            }
+        }
         SETTINGS => open(kind),
+        command if kind == StatusMenu::Quotes && super::focus::is_command(command) => {
+            with_app("concentración", |app| app.focus_command(command))
+        }
+        command if command >= QUOTE => {
+            with_app("cambiar la frase", |app| app.choose_quote(&quotes, command))
+        }
+        MIXER => open_page("ms-settings:apps-volume"),
+        SAVER => {
+            let Some(saver) = power_mode::saver() else {
+                return;
+            };
+            if !power_mode::set_saver(!saver.enabled) {
+                muelle_shell::log::line("cambiar el ahorro de batería: Windows no lo aceptó");
+                shell_work::notify_not_started();
+            }
+        }
         command if command >= MODE => {
             let mode = PowerMode::ALL.get((command - MODE) as usize);
             if !mode.is_some_and(|&mode| power_mode::set(mode)) {
@@ -90,10 +146,15 @@ pub(super) fn show(gfx: &Gfx, anchor: POINT, look: crate::appearance::Look, kind
 
 /// Windows' own page for what the menu offers.
 fn open(kind: StatusMenu) {
-    let page = match kind {
+    open_page(match kind {
         StatusMenu::Sound => "ms-settings:sound",
         StatusMenu::Power => "ms-settings:powersleep",
-    };
+        // Its settings are Muelle's own.
+        StatusMenu::Quotes => return,
+    });
+}
+
+fn open_page(page: &str) {
     if let Err(error) = shell_work::dispatch(ShellAction::Open { id: page.into() }) {
         eprintln!("muelle: operación no iniciada: {error:#}");
     }
@@ -124,13 +185,15 @@ fn sound_items(outputs: &[Device], inputs: &[Device]) -> Vec<MenuItem> {
         }
         items.push(MenuItem::Separator);
     }
+    // As on the taskbar's speaker: each app's volume, then the settings.
+    items.push(MenuItem::action(MIXER, text.volume_mixer));
     items.push(MenuItem::action(SETTINGS, text.sound_settings));
     items
 }
 
 /// The power modes, the one in effect checked (none while battery saver
-/// overrides them), then Windows' battery settings.
-fn power_items(current: Option<PowerMode>) -> Vec<MenuItem> {
+/// overrides them), the battery saver toggle, then Windows' battery settings.
+fn power_items(current: Option<PowerMode>, saver: Option<power_mode::SaverState>) -> Vec<MenuItem> {
     let text = strings::text();
     let mut items = vec![MenuItem::Header(text.power_mode.to_owned())];
     for (index, (mode, label)) in PowerMode::ALL.iter().zip(text.power_modes).enumerate() {
@@ -143,6 +206,16 @@ fn power_items(current: Option<PowerMode>) -> Vec<MenuItem> {
         });
     }
     items.push(MenuItem::Separator);
+    if let Some(saver) = saver {
+        items.push(MenuItem::Action {
+            command: SAVER,
+            label: text.battery_saver.to_owned(),
+            checked: saver.enabled,
+            enabled: saver.can_toggle,
+            icon: None,
+        });
+        items.push(MenuItem::Separator);
+    }
     items.push(MenuItem::action(SETTINGS, text.battery_settings));
     items
 }
@@ -186,18 +259,19 @@ mod tests {
                 (None, false),
                 (Some(INPUT), true),
                 (None, false),
+                (Some(MIXER), false),
                 (Some(SETTINGS), false),
             ]
         );
         assert!(matches!(&items[2], MenuItem::Action { label, .. } if label == "R&&B Headphones"));
         // Without microphones, no "Input" list.
-        assert_eq!(sound_items(&outputs, &[]).len(), 5);
+        assert_eq!(sound_items(&outputs, &[]).len(), 6);
     }
 
     #[test]
     fn the_power_mode_in_effect_is_checked_and_none_under_battery_saver() {
         let checked = |current| {
-            commands(&power_items(current))
+            commands(&power_items(current, None))
                 .into_iter()
                 .filter(|(_, checked)| *checked)
                 .filter_map(|(command, _)| command)
@@ -206,8 +280,38 @@ mod tests {
         assert_eq!(checked(Some(PowerMode::Performance)), [MODE + 2]);
         assert_eq!(checked(None), Vec::<u32>::new());
         assert_eq!(
-            commands(&power_items(None)).last(),
+            commands(&power_items(None, None)).last(),
             Some(&(Some(SETTINGS), false))
         );
+
+        let saver = power_mode::SaverState {
+            enabled: true,
+            can_toggle: true,
+        };
+        let items = power_items(None, Some(saver));
+        assert!(matches!(
+            items
+                .iter()
+                .find(|item| matches!(item, MenuItem::Action { command: SAVER, .. })),
+            Some(MenuItem::Action {
+                checked: true,
+                enabled: true,
+                ..
+            })
+        ));
+        let disabled = power_mode::SaverState {
+            enabled: false,
+            can_toggle: false,
+        };
+        assert!(matches!(
+            power_items(None, Some(disabled))
+                .iter()
+                .find(|item| matches!(item, MenuItem::Action { command: SAVER, .. })),
+            Some(MenuItem::Action {
+                checked: false,
+                enabled: false,
+                ..
+            })
+        ));
     }
 }

@@ -30,9 +30,9 @@ use windows::{
                 LoadCursorW, MA_NOACTIVATE, RegisterClassW, SM_CXDRAG, SM_CYDRAG,
                 SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor,
                 SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WM_CAPTURECHANGED,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-                WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
+                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -296,7 +296,8 @@ pub(crate) fn label(
     let sprite = gfx.compositor.CreateSpriteVisual()?;
     sprite.SetBrush(&brush.brush)?;
     sprite.SetSize(Vector2::new(brush.width, brush.height))?;
-    sprite.SetOffset(Vector3::new(x, y, 0.0))?;
+    // On whole pixels: between two, the compositor blurs the letters.
+    sprite.SetOffset(Vector3::new(x.round(), y.round(), 0.0))?;
     sprite.SetOpacity(opacity)?;
     root.Children()?.InsertAtTop(&sprite)?;
     Ok(())
@@ -573,6 +574,8 @@ pub mod event {
     pub const DRAG_MOVE: usize = 5;
     pub const DROP: usize = 6;
     pub const DRAG_CANCEL: usize = 7;
+    pub const WHEEL_UP: usize = 8;
+    pub const WHEEL_DOWN: usize = 9;
 }
 
 // The window's flags (`GWLP_USERDATA`).
@@ -597,7 +600,7 @@ fn cursor() -> POINT {
 
 /// Whether the pointer moved far enough from the press to start a drag, by
 /// the system's own drag threshold.
-fn moved_to_drag(from: POINT, to: POINT) -> bool {
+pub(crate) fn moved_to_drag(from: POINT, to: POINT) -> bool {
     // SAFETY: Plain metric queries.
     let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
     (to.x - from.x).abs() > dx.max(1) || (to.y - from.y).abs() > dy.max(1)
@@ -688,6 +691,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 } else {
                     event::MENU
                 });
+            }
+        }
+        WM_MOUSEWHEEL => {
+            let delta = (w.0 >> 16) as u16 as i16;
+            if delta > 0 {
+                signal(event::WHEEL_UP);
+                return LRESULT(0);
+            }
+            if delta < 0 {
+                signal(event::WHEEL_DOWN);
+                return LRESULT(0);
             }
         }
         WM_SETCURSOR => {

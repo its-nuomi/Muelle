@@ -4,7 +4,7 @@ import { desktop05 as wallpaper } from "@/data/wallpapers";
 import Section from "@/components/layout/Section.astro";
 import SectionIntro from "@/components/showcase/SectionIntro.astro";
 import MenuBarStatus from "@/components/dock/MenuBarStatus.astro";
-import { previewIcons, safetyFacts, safetyIntro, taskbarIcons } from "@/data/showcase";
+import { reversibleIcons, safetyFacts, safetyIntro, taskbarIcons } from "@/data/showcase";
 import "@/styles/showcase.css";
 ---
 
@@ -49,7 +49,7 @@ import "@/styles/showcase.css";
       </div>
 
       <div class="flip-dock" aria-hidden="true">
-        {previewIcons.map((icon) => (
+        {reversibleIcons.map((icon) => (
           <Image src={icon} alt="" class="w-34" />
         ))}
       </div>

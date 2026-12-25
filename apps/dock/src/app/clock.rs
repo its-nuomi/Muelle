@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     menu,
-    weather::{Card, Key, Placement, card_spans, cards_length, event, place_card},
+    weather::{Card, Key, Placement, Sizes, card_spans, cards_length, event, place_card},
 };
 use anyhow::Result;
 use muelle_config::DockWidget;
@@ -33,7 +33,7 @@ pub(super) struct State {
 
 /// A card following the pointer along the Dock.
 pub(super) struct CardDrag {
-    widget: DockWidget,
+    pub(super) widget: DockWidget,
     /// The cards in the order they would drop in.
     order: Vec<DockWidget>,
     /// Where the card starts along the run of cards, following the pointer.
@@ -42,19 +42,43 @@ pub(super) struct CardDrag {
     from: (f32, f32),
 }
 
-/// Where the weather and the clock sit this frame, `right` being the Dock's
-/// end as magnified and `slide` how far it has slid away.
+/// Where each card sits this frame, by its place in `DockWidget::ALL`.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CardPlaces([Option<Placement>; DockWidget::ALL.len()]);
+
+impl CardPlaces {
+    fn slot(widget: DockWidget) -> Option<usize> {
+        DockWidget::ALL.iter().position(|&w| w == widget)
+    }
+
+    pub(super) fn get(&self, widget: DockWidget) -> Option<Placement> {
+        self.0[Self::slot(widget)?]
+    }
+
+    pub(super) fn set(&mut self, widget: DockWidget, place: Option<Placement>) {
+        if let Some(slot) = Self::slot(widget) {
+            self.0[slot] = place;
+        }
+    }
+
+    pub(super) fn all(&self) -> impl Iterator<Item = Placement> + '_ {
+        self.0.iter().flatten().copied()
+    }
+}
+
+/// Where the cards sit this frame, `right` being the Dock's end as magnified
+/// and `slide` how far it has slid away.
 pub(super) fn card_places(
     stage: &Stage,
     drag: Option<&CardDrag>,
     right: f32,
     slide: f32,
-) -> (Option<Placement>, Option<Placement>) {
+) -> CardPlaces {
     let order = drag.map_or(&stage.key.widgets, |drag| &drag.order);
-    let (edge, compact) = (stage.frame.edge, stage.key.weather_compact);
-    let run = cards_length(order, stage.icon, edge, compact);
-    let (mut weather, mut clock) = (None, None);
-    for (widget, start, length) in card_spans(order, stage.icon, edge, compact) {
+    let (edge, sizes) = (stage.frame.edge, stage.sizes);
+    let run = cards_length(order, stage.icon, edge, sizes);
+    let mut places = CardPlaces::default();
+    for (widget, start, length) in card_spans(order, stage.icon, edge, sizes) {
         let start = match drag {
             Some(drag) if drag.widget == widget => drag.at,
             _ => start,
@@ -67,18 +91,17 @@ pub(super) fn card_places(
             slide,
             (run, start, length),
         );
-        match widget {
-            DockWidget::Weather => {
-                weather = place.map(|place| Placement {
-                    compact: place.compact || compact,
-                    ..place
-                })
-            }
-            DockWidget::Clock => clock = place,
-            DockWidget::Unknown => {}
-        }
+        places.set(
+            widget,
+            place.map(|place| Placement {
+                // Only the weather's two drawings are told apart by this; the
+                // others go by their size.
+                compact: place.compact || (widget == DockWidget::Weather && sizes.is_short(widget)),
+                ..place
+            }),
+        );
     }
-    (weather, clock)
+    places
 }
 
 /// The order that puts `widget`, starting `at` along the run, nearest where
@@ -89,7 +112,7 @@ fn order_for(
     at: f32,
     icon: f32,
     edge: muelle_core::frame::DockEdge,
-    compact: bool,
+    sizes: Sizes,
 ) -> Vec<DockWidget> {
     let others: Vec<DockWidget> = cards.iter().copied().filter(|&w| w != widget).collect();
     (0..=others.len())
@@ -100,7 +123,7 @@ fn order_for(
         })
         .min_by(|a, b| {
             let distance = |order: &[DockWidget]| {
-                card_spans(order, icon, edge, compact)
+                card_spans(order, icon, edge, sizes)
                     .find(|&(w, _, _)| w == widget)
                     .map_or(f32::MAX, |(_, start, _)| (start - at).abs())
             };
@@ -110,7 +133,7 @@ fn order_for(
 }
 
 /// The local time to the minute, as one number that changes every minute.
-fn minute_now() -> (u64, u32) {
+pub(super) fn minute_now() -> (u64, u32) {
     // SAFETY: Plain query.
     let now = unsafe { GetLocalTime() };
     let stamp = ((u64::from(now.wYear) * 13 + u64::from(now.wMonth)) * 32 + u64::from(now.wDay))
@@ -131,13 +154,12 @@ fn pointer() -> POINT {
 }
 
 /// Order in which retained Dock cards are raised above the Dock visual/input
-/// windows: always both cards, with an actively dragged card raised last so it
-/// stays on top of its sibling.
-fn card_raise_order(dragged: Option<DockWidget>) -> [DockWidget; 2] {
-    match dragged {
-        Some(DockWidget::Weather) => [DockWidget::Clock, DockWidget::Weather],
-        _ => [DockWidget::Weather, DockWidget::Clock],
-    }
+/// windows: always all cards, with an actively dragged card raised last so it
+/// stays on top of its siblings.
+fn card_raise_order(dragged: Option<DockWidget>) -> [DockWidget; DockWidget::ALL.len()] {
+    let mut order = DockWidget::ALL;
+    order.sort_by_key(|&widget| Some(widget) == dragged);
+    order
 }
 
 impl App {
@@ -148,12 +170,7 @@ impl App {
     pub(super) fn raise_cards(&self) {
         let dragged = self.clock.drag.as_ref().map(|drag| drag.widget);
         for widget in card_raise_order(dragged) {
-            let card = match widget {
-                DockWidget::Weather => self.weather.card.as_ref(),
-                DockWidget::Clock => self.clock.card.as_ref(),
-                DockWidget::Unknown => None,
-            };
-            if let Some(card) = card {
+            if let Some(card) = self.main_card(widget) {
                 card.raise();
             }
         }
@@ -165,11 +182,7 @@ impl App {
         card_raise_order(dragged)
             .into_iter()
             .rev()
-            .filter_map(|widget| match widget {
-                DockWidget::Weather => self.weather.card.as_ref().map(Card::hwnd),
-                DockWidget::Clock => self.clock.card.as_ref().map(Card::hwnd),
-                DockWidget::Unknown => None,
-            })
+            .filter_map(|widget| self.main_card(widget).map(Card::hwnd))
             .collect()
     }
 
@@ -187,12 +200,30 @@ impl App {
     }
 
     pub(super) fn sync_clock(&mut self) {
+        self.sync_main_clock();
+        self.sync_mirror_card(DockWidget::Clock);
+        if self.mirrors_show(DockWidget::Clock) {
+            let (minute, wait) = minute_now();
+            self.arm_clock(minute, wait);
+        }
+    }
+
+    /// Wakes at the next minute; the same id replaces an earlier timer.
+    fn arm_clock(&mut self, minute: u64, wait: u32) {
+        if self.clock.armed != Some(minute) {
+            self.clock.armed = Some(minute);
+            // SAFETY: Our own window, on its thread.
+            unsafe { SetTimer(Some(self.input), CLOCK_TIMER, wait, None) };
+        }
+    }
+
+    fn sync_main_clock(&mut self) {
         let shown = self.config.dock_clock && self.cards_allowed();
         let Some(stage) = self.stage.as_ref().filter(|_| shown) else {
             self.suspend_clock();
             return;
         };
-        let Some(placement) = stage.clock_place else {
+        let Some(placement) = stage.places.get(DockWidget::Clock) else {
             self.suspend_clock();
             return;
         };
@@ -234,11 +265,9 @@ impl App {
         }
         self.clock.failed = None;
         if self.clock.armed != Some(minute) {
-            self.clock.armed = Some(minute);
             self.queue_weather_graphics_trim();
-            // SAFETY: Our own window, on its thread; the same id replaces it.
-            unsafe { SetTimer(Some(self.input), CLOCK_TIMER, wait, None) };
         }
+        self.arm_clock(minute, wait);
     }
 
     fn suspend_clock(&mut self) {
@@ -283,31 +312,53 @@ impl App {
             .is_some_and(|card| card.track_after_menu(pointer == card.hwnd()));
     }
 
-    /// A card's window told something: the clock's, or a drag of either.
+    /// The main Dock's own `widget` card, if it is on screen.
+    pub(super) fn main_card(&self, widget: DockWidget) -> Option<&Card> {
+        match widget {
+            DockWidget::Weather => self.weather.card.as_ref(),
+            DockWidget::Clock => self.clock.card.as_ref(),
+            DockWidget::Media => self.dock_media.card.as_ref(),
+            DockWidget::Usage => self.dock_usage.card.as_ref(),
+            DockWidget::Monitor => self.dock_monitor.card.as_ref(),
+            DockWidget::Shelf => self.dock_shelf.card.as_ref(),
+            DockWidget::Quote => self.dock_quote.card.as_ref(),
+            DockWidget::Status => self.dock_status.card.as_ref(),
+            DockWidget::Unknown => None,
+        }
+    }
+
+    /// A card's window told something: a click, the pointer or a drag.
     pub(super) fn card_event(&mut self, source: HWND, event: usize) -> Result<Option<Outside>> {
-        let widget = if self
-            .clock
-            .card
-            .as_ref()
-            .is_some_and(|card| card.hwnd() == source)
-        {
-            DockWidget::Clock
-        } else if self
-            .weather
-            .card
-            .as_ref()
-            .is_some_and(|card| card.hwnd() == source)
-        {
-            DockWidget::Weather
-        } else {
+        let Some(widget) = self.route_card(source, event) else {
             return Ok(None);
         };
-        if event >= event::DRAG_START {
+        if (event::DRAG_START..=event::DRAG_CANCEL).contains(&event) {
             self.drag_card(widget, event)?;
             return Ok(None);
         }
         if widget == DockWidget::Weather {
-            return self.weather_event(source, event);
+            return self.weather_event(event);
+        }
+        if widget == DockWidget::Media {
+            return self.dock_media_card_event(event);
+        }
+        if widget == DockWidget::Usage {
+            return self.dock_usage_card_event(event);
+        }
+        if widget == DockWidget::Monitor {
+            return self.dock_monitor_card_event(event);
+        }
+        if widget == DockWidget::Shelf {
+            return self.dock_shelf_card_event(event);
+        }
+        if widget == DockWidget::Quote {
+            return self.dock_quote_card_event(event);
+        }
+        if widget == DockWidget::Status {
+            return self.dock_status_card_event(event);
+        }
+        if event == event::WHEEL_UP || event == event::WHEEL_DOWN {
+            return Ok(None);
         }
         if event <= event::ENTER {
             self.clock.hovering = event == event::ENTER;
@@ -317,7 +368,7 @@ impl App {
         if self.drag.is_some() || self.drag_over || self.switching {
             return Ok(None);
         }
-        let Some(card) = &self.clock.card else {
+        let Some(card) = self.site_card(DockWidget::Clock) else {
             return Ok(None);
         };
         let r = card.key.placement.bounds;
@@ -386,12 +437,12 @@ impl App {
             return Ok(());
         };
         let along = stage.to_dock(pointer()).0;
-        let (edge, compact) = (stage.frame.edge, stage.key.weather_compact);
+        let (edge, sizes) = (stage.frame.edge, stage.sizes);
         match event {
             event::DRAG_START if !(self.drag.is_some() || self.drag_over || self.switching) => {
                 let order = stage.key.widgets.clone();
                 let Some((_, start, _)) =
-                    card_spans(&order, stage.icon, edge, compact).find(|&(w, _, _)| w == widget)
+                    card_spans(&order, stage.icon, edge, sizes).find(|&(w, _, _)| w == widget)
                 else {
                     return Ok(());
                 };
@@ -401,11 +452,7 @@ impl App {
                     at: start,
                     from: (start, along),
                 });
-                let card = match widget {
-                    DockWidget::Clock => self.clock.card.as_ref(),
-                    _ => self.weather.card.as_ref(),
-                };
-                if let Some(card) = card {
+                if let Some(card) = self.main_card(widget) {
                     card.raise();
                 }
             }
@@ -418,12 +465,12 @@ impl App {
                 else {
                     return Ok(());
                 };
-                let length = crate::weather::card_spans(&[widget], stage.icon, edge, compact)
+                let length = crate::weather::card_spans(&[widget], stage.icon, edge, sizes)
                     .next()
                     .map_or(0.0, |(_, _, length)| length);
-                let room = (cards_length(&drag.order, stage.icon, edge, compact) - length).max(0.0);
+                let room = (cards_length(&drag.order, stage.icon, edge, sizes) - length).max(0.0);
                 drag.at = (drag.from.0 + along - drag.from.1).clamp(0.0, room);
-                drag.order = order_for(&drag.order, widget, drag.at, stage.icon, edge, compact);
+                drag.order = order_for(&drag.order, widget, drag.at, stage.icon, edge, sizes);
             }
             event::DROP => {
                 let Some(drag) = self.clock.drag.take() else {
@@ -460,15 +507,20 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{card_raise_order, order_for};
-    use muelle_config::DockWidget::{Clock, Weather};
+    use super::{Sizes, card_raise_order, order_for};
+    use muelle_config::DockWidget::{self, Clock, Weather};
     use muelle_core::frame::DockEdge;
 
     #[test]
-    fn card_raise_order_always_raises_both_and_keeps_dragged_card_on_top() {
-        assert_eq!(card_raise_order(None), [Weather, Clock]);
-        assert_eq!(card_raise_order(Some(Clock)), [Weather, Clock]);
-        assert_eq!(card_raise_order(Some(Weather)), [Clock, Weather]);
+    fn card_raise_order_always_raises_all_and_keeps_dragged_card_on_top() {
+        assert_eq!(card_raise_order(None), DockWidget::ALL);
+        for dragged in DockWidget::ALL {
+            let order = card_raise_order(Some(dragged));
+            assert_eq!(order.last(), Some(&dragged));
+            for card in DockWidget::ALL {
+                assert!(order.contains(&card));
+            }
+        }
     }
 
     #[test]
@@ -479,23 +531,37 @@ mod tests {
             // Pulled to the very start, the clock goes first; barely moved,
             // it stays; the weather pulled to the end goes last.
             assert_eq!(
-                order_for(&cards, Clock, 0.0, icon, edge, false),
+                order_for(&cards, Clock, 0.0, icon, edge, Sizes::default()),
                 [Clock, Weather]
             );
-            let clock_start = crate::weather::card_spans(&cards, icon, edge, false)
+            let clock_start = crate::weather::card_spans(&cards, icon, edge, Sizes::default())
                 .nth(1)
                 .map_or(0.0, |(_, start, _)| start);
             assert_eq!(
-                order_for(&cards, Clock, clock_start - 4.0, icon, edge, false),
+                order_for(
+                    &cards,
+                    Clock,
+                    clock_start - 4.0,
+                    icon,
+                    edge,
+                    Sizes::default()
+                ),
                 [Weather, Clock]
             );
             assert_eq!(
-                order_for(&[Clock, Weather], Weather, 0.0, icon, edge, false),
+                order_for(
+                    &[Clock, Weather],
+                    Weather,
+                    0.0,
+                    icon,
+                    edge,
+                    Sizes::default()
+                ),
                 [Weather, Clock]
             );
-            let end = crate::weather::cards_length(&cards, icon, edge, false);
+            let end = crate::weather::cards_length(&cards, icon, edge, Sizes::default());
             assert_eq!(
-                order_for(&cards, Weather, end, icon, edge, false),
+                order_for(&cards, Weather, end, icon, edge, Sizes::default()),
                 [Clock, Weather]
             );
         }

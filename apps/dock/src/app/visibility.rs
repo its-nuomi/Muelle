@@ -35,7 +35,8 @@ use super::{
 
 /// Whether intelligent hiding keeps the dock away, from what is in front:
 /// `Some(overlaps)` for an app the dock shows, which hides it when it reaches
-/// into the dock. The desktop shows it. Anything else (Windows Search, the
+/// into the dock, or for the desktop, when a window left on screen does (see
+/// `desktop_overlap`). The desktop shows it otherwise. Anything else (Windows Search, the
 /// notification center, quick settings, the notification area flyout, a
 /// launcher such as Command Palette, mostly opened from the menu bar) comes
 /// and goes over the app that stays, so it keeps the dock as it was instead
@@ -58,6 +59,14 @@ fn app_overlap(display: RECT, dock: RECT, front: Option<RECT>) -> Option<bool> {
         Some(rect) => Some(rects_overlap(dock, rect)),
         None => Some(false),
     }
+}
+
+/// With the desktop in front no app is followed: a Dock stays away while a
+/// window still on screen, `shown`, reaches into it, as a maximized window on
+/// its display does; clicking the desktop of another display brought it out
+/// over that window (issue #295). After Win+D none is left, and all come out.
+fn desktop_overlap(dock: RECT, shown: &[RECT]) -> bool {
+    shown.iter().any(|&rect| rects_overlap(dock, rect))
 }
 
 /// Whether another display's Dock (`dockAllDisplays`) stays away: by the
@@ -131,6 +140,12 @@ impl App {
             && (self.mascot.is_some()
                 || self.weather_holds_open()
                 || self.clock_holds_open()
+                || self.dock_media_holds_open()
+                || self.dock_usage_holds_open()
+                || self.dock_monitor_holds_open()
+                || self.dock_shelf_holds_open()
+                || self.dock_quote.hovering
+                || self.dock_status_holds_open()
                 || self.menu_open
                 || self.start_open
                 || self.press.is_some()
@@ -177,7 +192,13 @@ impl App {
             .then(|| tracker::visible_rect(front));
         let desktop = judged && tracker::is_wallpaper(HWND(front as *mut _));
         let launcher = judged && tracker::is_launcher(HWND(front as *mut _));
+        let shown = if desktop {
+            self.shown_windows()
+        } else {
+            Vec::new()
+        };
         let menus = self.menu_open || self.start_open;
+        let (popup_open, popup_screen) = (self.card_popup_open(), self.popup_screen);
         let omega = self.config.dock_auto_hide_speed.omega();
         let mut changed = false;
         for mirror in &mut self.dock_mirrors {
@@ -190,10 +211,22 @@ impl App {
                 width: stage.layout.width,
                 height: stage.layout.height,
             });
-            let overlap = front_rect.and_then(|rect| app_overlap(mirror.screen, dock, rect));
+            let overlap = if desktop {
+                Some(desktop_overlap(dock, &shown))
+            } else {
+                front_rect.and_then(|rect| app_overlap(mirror.screen, dock, rect))
+            };
             let away = mirror.slide.target == 1.0;
             let covered = !launcher && smart_covered(overlap, desktop, away);
-            let hidden = mirror_hidden(auto_hide, smart_hide, covered, mirror.hovering || menus);
+            let hidden = mirror_hidden(
+                auto_hide,
+                smart_hide,
+                covered,
+                mirror.hovering
+                    || mirror.card_hover
+                    || menus
+                    || (popup_open && popup_screen == Some(mirror.screen)),
+            );
             mirror.slide.omega = omega;
             let target = if hidden { 1.0 } else { 0.0 };
             if mirror.slide.target != target {
@@ -622,6 +655,17 @@ impl App {
         Ok(())
     }
 
+    /// What shows of the app windows on screen in this virtual desktop:
+    /// none minimized or on another desktop. Asked only with the desktop
+    /// in front (see `desktop_overlap`).
+    fn shown_windows(&self) -> Vec<RECT> {
+        self.windows
+            .iter()
+            .filter(|window| !window.minimized && !tracker::is_cloaked(HWND(window.hwnd as *mut _)))
+            .filter_map(|window| tracker::visible_rect(window.hwnd))
+            .collect()
+    }
+
     pub(super) fn update_smart_hiding(&mut self) -> Result<()> {
         // Paused under automatic hiding: no competing overlap controller and
         // no native geometry query for a policy that cannot affect visibility.
@@ -637,19 +681,19 @@ impl App {
                 });
                 // What shows of it: its invisible resize borders reaching
                 // into the dock must not hide it.
-                let app_overlap = self
-                    .windows
-                    .iter()
-                    .any(|window| window.hwnd == front)
-                    .then(|| app_overlap(stage.key.screen, dock, tracker::visible_rect(front)))
-                    .flatten();
+                let desktop = tracker::is_wallpaper(HWND(front as *mut _));
+                let app_overlap = if desktop {
+                    Some(desktop_overlap(dock, &self.shown_windows()))
+                } else {
+                    self.windows
+                        .iter()
+                        .any(|window| window.hwnd == front)
+                        .then(|| app_overlap(stage.key.screen, dock, tracker::visible_rect(front)))
+                        .flatten()
+                };
                 // The launcher shows the dock, whatever is behind it.
                 !tracker::is_launcher(HWND(front as *mut _))
-                    && smart_covered(
-                        app_overlap,
-                        tracker::is_wallpaper(HWND(front as *mut _)),
-                        self.smart_hidden,
-                    )
+                    && smart_covered(app_overlap, desktop, self.smart_hidden)
             });
         if covered != self.smart_hidden {
             self.smart_hidden = covered;
@@ -785,6 +829,12 @@ impl App {
             if !fullscreen {
                 self.schedule_stand_in();
             }
+            // The desktop is back after the lock screen: sample it again.
+            if fullscreen {
+                self.behind_lock_screen = tracker::foreground_is_lock_screen();
+            } else if std::mem::take(&mut self.behind_lock_screen) {
+                super::events::queue_backdrop_recovery(self.input);
+            }
             // Windows only moved here: stop or resume the dock shimmer now, since an idle dock
             // may not draw another frame.
             if let Some(stage) = &self.stage {
@@ -889,5 +939,30 @@ mod display_tests {
             None
         );
         assert_eq!(remembered_display(None, &[laptop, external]), None);
+    }
+
+    #[test]
+    fn with_the_desktop_in_front_each_dock_stays_away_while_a_window_covers_it() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // A Dock along the bottom of a second display.
+        let dock = rect(2400, 1000, 3360, 1080);
+        let maximized = rect(1920, 0, 3840, 1040);
+        let small = rect(2000, 100, 2600, 500);
+        let elsewhere = rect(0, 0, 1920, 1040);
+        // The desktop clicked on the first display: the maximized window on
+        // the second still covers its Dock (#295).
+        assert!(smart_covered(
+            Some(desktop_overlap(dock, &[elsewhere, maximized])),
+            true,
+            false
+        ));
+        // A window that leaves it room, or none at all after Win+D.
+        assert!(!desktop_overlap(dock, &[small, elsewhere]));
+        assert!(!smart_covered(Some(desktop_overlap(dock, &[])), true, true));
     }
 }

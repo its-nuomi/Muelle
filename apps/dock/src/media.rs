@@ -45,6 +45,10 @@ const TIMELINE: u8 = 8;
 const LOCAL: u8 = 16;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Bitmask flags for independent timeline/progress consumers sharing one `Watch`.
+pub const PROGRESS_MENUBAR: u8 = 1;
+pub const PROGRESS_DOCK: u8 = 2;
+
 /// A local monotonic anchor, advanced without querying the player on each tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timeline {
@@ -308,7 +312,14 @@ pub fn artwork(track: &Track) -> Option<&IconImage> {
     })
 }
 
+#[cfg(test)]
 fn read_artwork(thumbnail: IRandomAccessStreamReference) -> Option<Arc<IconImage>> {
+    read_artwork_hashed(thumbnail).map(|(image, _)| image)
+}
+
+/// The cover, with a hash of its encoded bytes to tell whether a session
+/// still reports the same picture as before.
+fn read_artwork_hashed(thumbnail: IRandomAccessStreamReference) -> Option<(Arc<IconImage>, u64)> {
     let stream =
         complete_with_timeout(thumbnail.OpenReadAsync().ok()?, Duration::from_millis(400))?;
     let size = stream.Size().ok()?;
@@ -326,9 +337,26 @@ fn read_artwork(thumbnail: IRandomAccessStreamReference) -> Option<Arc<IconImage
     }
     let mut bytes = vec![0; size as usize];
     reader.ReadBytes(&mut bytes).ok()?;
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        hasher.finish()
+    };
     imagery::decode(&bytes, 128, 16_000_000)
         .map(imagery::circular)
-        .map(Arc::new)
+        .map(|image| (Arc::new(image), hash))
+}
+
+/// Everything a session says about a track apart from its title. Players
+/// that play a file with no tags often leave the previous file's values here.
+#[derive(Clone, PartialEq, Eq)]
+struct Details {
+    artist: String,
+    album: String,
+    album_artist: String,
+    track_number: i32,
+    cover: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -367,6 +395,7 @@ pub struct Watch {
     local_commands: SyncSender<LocalCommand>,
     seek: Arc<Mutex<SeekMailbox>>,
     progress: Arc<AtomicBool>,
+    progress_mask: AtomicU8,
     selection: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
@@ -408,6 +437,7 @@ impl Watch {
             local_commands,
             seek: Arc::new(Mutex::new(SeekMailbox::default())),
             progress: Arc::new(AtomicBool::new(false)),
+            progress_mask: AtomicU8::new(0),
             selection: Arc::new(Mutex::new(None)),
         }
     }
@@ -465,6 +495,7 @@ impl Watch {
             local_commands,
             seek,
             progress,
+            progress_mask: AtomicU8::new(0),
             selection,
         })
     }
@@ -556,10 +587,28 @@ impl Watch {
         self.events.mark(0);
     }
 
-    /// Subscribe only while the music popup is visible. Closing it also stops
-    /// timeline reads, independently of the existing metadata/playback watch.
+    /// Subscribe only while a music popup or card progress bar is visible.
+    /// Closing all consumers stops timeline reads independently of metadata/playback.
     pub fn show_progress(&self, visible: bool) {
-        if self.progress.swap(visible, Ordering::AcqRel) != visible {
+        self.show_progress_for(PROGRESS_MENUBAR, visible);
+    }
+
+    /// Reference-counted timeline subscription per UI consumer (`PROGRESS_MENUBAR` / `PROGRESS_DOCK`).
+    pub fn show_progress_for(&self, consumer: u8, visible: bool) {
+        let previous = if visible {
+            self.progress_mask.fetch_or(consumer, Ordering::AcqRel)
+        } else {
+            self.progress_mask.fetch_and(!consumer, Ordering::AcqRel)
+        };
+        let next = if visible {
+            previous | consumer
+        } else {
+            previous & !consumer
+        };
+        let was = previous != 0;
+        let now = next != 0;
+        if was != now {
+            self.progress.store(now, Ordering::Release);
             self.events.mark(TIMELINE);
         }
     }
@@ -665,6 +714,10 @@ struct Current {
     title: String,
     artist: String,
     artwork: Option<Arc<IconImage>>,
+    /// The title and details last accepted as belonging to a real track.
+    accepted: Option<(String, Details)>,
+    /// Details already judged to be left over from an earlier track.
+    stale: Option<Details>,
     needs_track: bool,
 }
 
@@ -715,6 +768,8 @@ impl Current {
             title: String::new(),
             artist: String::new(),
             artwork: None,
+            accepted: None,
+            stale: None,
             needs_track: true,
         }
     }
@@ -739,8 +794,50 @@ impl Current {
                 .Artist()
                 .map(|value| value.to_string_lossy())
                 .unwrap_or_default();
-            self.artwork = properties.Thumbnail().ok().and_then(read_artwork);
+            let cover = properties.Thumbnail().ok().and_then(read_artwork_hashed);
+            let details = Details {
+                artist: self.artist.clone(),
+                album: properties
+                    .AlbumTitle()
+                    .map(|value| value.to_string_lossy())
+                    .unwrap_or_default(),
+                album_artist: properties
+                    .AlbumArtist()
+                    .map(|value| value.to_string_lossy())
+                    .unwrap_or_default(),
+                track_number: properties.TrackNumber().unwrap_or(0),
+                cover: cover.as_ref().map(|(_, hash)| *hash),
+            };
+            self.artwork = cover.map(|(image, _)| image);
+            if self.is_stale(&details) {
+                // An untagged file: show no artist, and let the island draw
+                // its gradient cover instead of the last file's picture.
+                self.artist.clear();
+                self.artwork = None;
+            }
         }
+    }
+
+    /// Whether `details` are the previous track's, repeated under a new title.
+    /// Two tracks of one album differ at least in their track number, so a new
+    /// title over the very same artist, album, track number and picture means
+    /// the player did not update them.
+    fn is_stale(&mut self, details: &Details) -> bool {
+        if self.stale.as_ref() == Some(details) {
+            return true;
+        }
+        let repeated = details.cover.is_some()
+            && self
+                .accepted
+                .as_ref()
+                .is_some_and(|(title, last)| *title != self.title && last == details);
+        if repeated {
+            self.stale = Some(details.clone());
+        } else {
+            self.stale = None;
+            self.accepted = Some((self.title.clone(), details.clone()));
+        }
+        repeated
     }
 
     fn watch_timeline(&mut self, enabled: bool, events: &Events) {
@@ -1647,6 +1744,7 @@ mod native_probe {
             local_commands,
             seek: Arc::new(Mutex::new(SeekMailbox::default())),
             progress: Arc::new(AtomicBool::new(false)),
+            progress_mask: AtomicU8::new(0),
             selection: Arc::new(Mutex::new(None)),
         };
         watch.show_progress(false);
@@ -1655,7 +1753,13 @@ mod native_probe {
         assert!(inbox.try_recv().is_ok());
         watch.show_progress(true);
         assert!(inbox.try_recv().is_err());
+        // A second consumer subscribing while the first is active does not wake twice,
+        // and unsubscribing the first keeps timeline enabled until both are off.
+        watch.show_progress_for(PROGRESS_DOCK, true);
+        assert!(inbox.try_recv().is_err());
         watch.show_progress(false);
+        assert!(inbox.try_recv().is_err());
+        watch.show_progress_for(PROGRESS_DOCK, false);
         assert!(inbox.try_recv().is_ok());
     }
 

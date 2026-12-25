@@ -76,7 +76,9 @@ impl Fixture {
             taskbar_attempts: 0,
             taskbar_owned: false,
             taskbar_repaired: None,
+            edge_free: false,
             fullscreen: false,
+            behind_lock_screen: false,
             smart_hidden: false,
             peek_until: None,
             moving_since: None,
@@ -97,6 +99,7 @@ impl Fixture {
             attention: Attention::default(),
             attention_enabled: false,
             app_badges: None,
+            quiet: None,
             badge_counts: HashMap::new(),
             assets: HashMap::new(),
             assets_for: None,
@@ -155,6 +158,16 @@ impl Fixture {
             companion: super::super::companion::State::default(),
             weather: super::super::weather::State::default(),
             clock: super::super::clock::State::default(),
+            dock_media: super::super::dock_media::State::default(),
+            dock_usage: super::super::dock_usage::State::default(),
+            dock_monitor: super::super::dock_monitor::State::default(),
+            dock_status: super::super::dock_status::State::default(),
+            dock_shelf: super::super::dock_shelf::State::default(),
+            dock_quote: super::super::dock_quote::State::default(),
+            focus: None,
+            dock_moments: super::super::dock_moments::State::default(),
+            postcards: super::super::postcards::State::default(),
+            popup_screen: None,
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,
@@ -571,6 +584,76 @@ fn native_a_taskbar_showing_again_is_hidden_once_per_retry_delay() -> Result<()>
     Ok(())
 }
 
+/// A hidden test dock that starts no service of its own (menu bar, mascot,
+/// weather, updates): those leave the test process unable to exit.
+fn quiet_dock(app: &mut App) {
+    app.fullscreen = true;
+    app.config.menu_bar = false;
+    app.config.mascot = false;
+    app.config.weather = false;
+    app.config.show_downloads = false;
+    app.config.show_trash = false;
+    app.config.pin_explorer = false;
+    app.config.check_updates = false;
+    app.config.auto_update = false;
+}
+
+#[test]
+#[ignore = "Hidden test-owned Dock without an AppBar; no taskbar or work-area changes"]
+fn native_the_dock_reserves_no_space_while_the_taskbar_still_holds_the_edge() -> Result<()> {
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    quiet_dock(app);
+    app.refresh()?;
+    assert!(
+        !app.edge_free,
+        "beside a taskbar still showing, the strips stack (#292)"
+    );
+    // Not hidden yet, with retries left: still waiting.
+    app.taskbar_taken(false, false)?;
+    assert!(!app.edge_free);
+    // The last retry failed: beside the taskbar, then.
+    app.taskbar_attempts = super::super::TASKBAR_MAX_ATTEMPTS;
+    app.taskbar_taken(false, false)?;
+    assert!(app.edge_free);
+    assert!(app.stage.is_some(), "and the dock is laid out again");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden test-owned Dock only; Start is never opened"]
+fn native_a_clicked_start_opens_beside_the_dock_at_rest_not_the_magnified_icon() -> Result<()> {
+    use super::super::{Role, menus::rested_start_anchor};
+    use anyhow::Context;
+    use muelle_core::magnify::magnify;
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    quiet_dock(app);
+    app.config.show_start = true;
+    app.config.magnification = true;
+    app.refresh()?;
+    let stage = app.stage.as_ref().context("a laid-out dock")?;
+    let index = stage
+        .key
+        .entries
+        .iter()
+        .position(|entry| entry.role == Role::Start)
+        .context("a Start icon")?;
+    let rest = rested_start_anchor(stage, index).context("its place at rest")?;
+    let rect = magnify(&stage.layout, 0.0, 0.0, &stage.magnifier).rects[index];
+    // The pointer on Start, the dock fully magnified around it (#293).
+    app.cursor = rect.x + rect.width / 2.0;
+    app.amount.value = 1.0;
+    app.hovered = Some(index);
+    let stage = app.stage.as_ref().context("a laid-out dock")?;
+    let magnified = magnify(&stage.layout, app.cursor, 1.0, &stage.magnifier).rects[index];
+    assert!(magnified.height > rect.height, "the icon is magnified");
+    assert_eq!(app.start_anchor(), Some(rest));
+    Ok(())
+}
+
 #[test]
 fn only_the_menu_bars_of_other_displays_dim() {
     use super::menu_bar_dimmed_on;
@@ -713,14 +796,14 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
         .as_ref()
         .map(Card::hwnd)
         .unwrap_or_default();
-    app.weather_event(app.input, 1)?;
+    app.card_event(app.input, 1)?;
     assert!(
         !app.weather_holds_open(),
         "ignore an event from a stale/foreign input window"
     );
     app.hovering = true;
     app.amount.target = 1.0;
-    app.weather_event(source, 1)?;
+    app.card_event(source, 1)?;
     assert!(!app.hovering);
     assert_eq!(
         app.amount.target, 0.0,
@@ -737,7 +820,7 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
         .as_ref()
         .map(Card::hwnd)
         .unwrap_or_default();
-    app.weather_event(source, 1)?;
+    app.card_event(source, 1)?;
     app.hide_if_unused()?;
     assert!(app.weather_holds_open());
     assert_eq!(app.slide.target, 0.0);
@@ -751,7 +834,7 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
         !app.weather_holds_open(),
         "moving to another window must release the weather hold"
     );
-    app.weather_event(source, 0)?;
+    app.card_event(source, 0)?;
     app.hide_if_unused()?;
     assert!(!app.weather_holds_open());
     assert_eq!(app.slide.target, 1.0);

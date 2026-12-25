@@ -51,8 +51,10 @@ const looks: Record<string, { glyph: Glyph; tint: Tint }> = {
   "/#customize": { glyph: "gear", tint: "graphite" },
   "/#faq": { glyph: "question", tint: "indigo" },
   "/about": { glyph: "info", tint: "green" },
+  "/#cards": { glyph: "grid", tint: "launchpad" },
   "/#ai-usage": { glyph: "sparkle", tint: "violet" },
-  "/#download": { glyph: "download", tint: "blue" },
+  "/download": { glyph: "download", tint: "blue" },
+  "/make-windows-11-look-like-mac": { glyph: "document", tint: "indigo" },
   "/changelog": { glyph: "list", tint: "slate" },
   "/privacy": { glyph: "lock", tint: "blue" },
   "/code-signing-policy": { glyph: "shield", tint: "green" },
@@ -76,7 +78,7 @@ const app = (label: string, href: string): DockApp => ({
 export const dockApps: DockApp[] = navigation.map(({ label, href }) => app(label, href));
 
 /** Hidden on narrow screens, where Launchpad still lists them. */
-export const optionalDockApps = new Set(["/compare", "/about"]);
+export const optionalDockApps = new Set(["/compare", "/about", "/#faq"]);
 
 export const githubApp = app("GitHub", site.repository);
 

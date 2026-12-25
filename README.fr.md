@@ -7,7 +7,7 @@
   Muelle remplace la barre des tâches de Windows par un dock personnalisable et
   une barre de menus facultative à la manière de macOS.
 
-  [English](README.md) · [Español](README.es.md) · **Français** · [فارسی](README.fa.md)
+  [English](README.md) · [Español](README.es.md) · **Français** · [فارسی](README.fa.md) · [Deutsch](README.de.md)
 </div>
 
 <img width="1500" height="436" alt="Le dock et la barre de menus de Muelle" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />
@@ -77,9 +77,12 @@ Agrandissement fluide, aperçus des fenêtres en direct et effet génie facultat
   Claude utilise la connexion Code, avec un secours local Desktop si le compte
   et l'organisation sont vérifiés et si la mesure date de moins de 20 minutes.
   Aucune session de navigateur ni aucun déchiffrement des identifiants Desktop.
+- Une étagère sur l'îlot : déposez des fichiers sur la barre de menus pour en
+  garder une copie, puis faites-les glisser vers n'importe quelle app. Jusqu'à
+  512 Mo par fichier ; elle se vide quand Muelle se ferme.
 - Une app Réglages avec changements en direct et effet génie configurable.
-  Neuf langues : anglais, espagnol, français, chinois simplifié, hindi, arabe,
-  bengali, portugais et russe. Choisissez une langue ou suivez automatiquement Windows.
+  Douze langues : anglais, espagnol, français, allemand, chinois simplifié,
+  hindi, arabe, bengali, portugais, russe, coréen et persan. Choisissez une langue ou suivez automatiquement Windows.
 
 L'effet génie est **activé par défaut** et se désactive dans Réglages →
 Fenêtres. Tant qu'il est activé, Muelle désactive temporairement les

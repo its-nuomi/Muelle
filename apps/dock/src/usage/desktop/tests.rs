@@ -353,7 +353,7 @@ fn expired_or_rejected_local_observations_are_not_retained_by_the_monitor() -> a
 fn switching_from_desktop_to_code_after_inactivity_clears_the_old_local_account()
 -> anyhow::Result<()> {
     let fixture = Fixture::new()?;
-    let mut monitor = super::super::Monitor::new(0, 0);
+    let monitor = super::super::Monitor::new(0, 0);
     let mut clients = super::super::clients::ActiveClients::default();
     clients.providers.0[super::super::Provider::Claude as usize] = true;
     clients.claude_desktop = true;

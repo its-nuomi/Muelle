@@ -91,6 +91,7 @@ Son implementaciones en validación, todavía sin compatibilidad física certifi
 | Logitech G PRO X 2 Lightspeed, Centurion | 046D:0AF7 | FFA0:0001, interfaz 3, informes 64/64 e ID 51. Consultas Root/Bridge y Battery SoC 0104. Sin inicialización ni fallback a paquetes legacy. |
 | HyperX Cloud Alpha Wireless | 03F0:098D | Colección de fabricante con informe 21 y salida 31/32 bytes. Confirmación de enlace antes de batería; durante carga, «—». |
 | HyperX Cloud II Wireless, Kingston no DTS | 0951:1718 | Colección de fabricante con informe 06 y salida de 62 bytes. Consultas 01 (enlace) y 02 (batería), respuestas 0B/BB con eco del comando. |
+| Razer BlackShark V3 Pro (HyperSpeed 2.4 GHz) | 1532:0577 | Interfaz 5, FF14:0001, informes 64/64 con ID 02 y suma XOR en el byte 62. Una sola consulta de lectura, 21 (batería); FF significa auricular apagado. La primera espera 10 s tras aparecer el receptor, que puede quedarse mudo si se le pregunta al conectarlo. Sin validar con hardware (issue #316). |
 | Receptor Compx 2.4 GHz del Redragon M916 PRO 1K | 3554:F5D5 | Interfaz 1, FF02:0002, informes 17/17 con ID 08 y suma de control 0x55. Consulta 03 (enlace) y, solo si el ratón está enlazado, 04 (batería: porcentaje en el byte 6). Un ratón dormido conserva su última lectura como un slot de receptor. Verificado con el receptor físico. |
 
 No se amplía por marca o similitud del nombre. El filtro de Windows limita la
@@ -328,6 +329,7 @@ Se contrastaron los hechos del protocolo en estas fuentes primarias:
 - [Variantes Nova 7P](https://github.com/Sapd/HeadsetControl/blob/master/lib/devices/steelseries_arctis_nova_7p.hpp).
 - [G PRO X 2 y Centurion](https://github.com/Sapd/HeadsetControl/blob/master/lib/devices/logitech_gpro_x2_lightspeed.hpp).
 - [G PRO HID++ y lectura de voltaje](https://github.com/Sapd/HeadsetControl/blob/master/lib/devices/logitech_gpro.hpp).
+- [BlackShark V3 Pro, protocolo descrito a partir de capturas](https://github.com/Sapd/HeadsetControl/issues/661).
 - [Cloud Alpha Wireless](https://github.com/Sapd/HeadsetControl/blob/master/lib/devices/hyperx_cloud_alpha_wireless.hpp).
 - [Protocolo Kingston Cloud II](https://github.com/LennardKittner/HyperHeadset/blob/main/old_cloud_2_doc/Headset_protocol.md).
 - [Efecto de la consulta de conexión Cloud II DTS](https://github.com/LennardKittner/HyperHeadset/blob/main/src/devices/cloud_ii_wireless_dts.rs).

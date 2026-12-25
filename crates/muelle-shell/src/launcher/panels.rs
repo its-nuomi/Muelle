@@ -102,7 +102,19 @@ struct Opening {
     until: Instant,
     existing: Vec<isize>,
     target: Option<isize>,
+    /// The panel as Windows opened it, once Muelle takes it elsewhere.
+    fit: Option<Fit>,
 }
+
+/// A panel's own size, kept while it is on a display of another scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fit {
+    /// At 100%, in pixels.
+    natural: (i32, i32),
+    /// The size last asked for: Windows applies it a little later.
+    asked: (i32, i32),
+}
+
 impl Opening {
     fn accepts(&self, id: isize, now: Instant) -> bool {
         now < self.until
@@ -151,22 +163,51 @@ pub(super) fn arm_start(anchor: StartAnchor) {
     arm_request(Request::Start(anchor));
 }
 
-/// Start's host, once found: checked again with `IsWindow` before use, since
-/// a restart of StartMenuExperienceHost replaces it.
-static HOST: AtomicIsize = AtomicIsize::new(0);
-/// The host while Muelle has it away from home, 0 for none: a lock-free
-/// check for every cloak event (see `start_hidden`).
-static AWAY: AtomicIsize = AtomicIsize::new(0);
-/// Where Windows had the host before Muelle moved it.
-static HOME: Mutex<Option<(isize, (i32, i32))>> = Mutex::new(None);
-/// The host and the position Muelle last asked for. The move is
-/// asynchronous: until the host's thread makes it, the host's own rect is
-/// out of date, as when Start is opened again during its closing animation.
-static ASKED: Mutex<Option<(isize, (i32, i32))>> = Mutex::new(None);
+/// A shell window Muelle moves to another display and puts back.
+struct Host {
+    /// Once found: checked again with `IsWindow` before use, since a restart
+    /// of its process replaces it.
+    found: AtomicIsize,
+    /// The window while Muelle has it away from home, 0 for none: a
+    /// lock-free check for every cloak event.
+    away: AtomicIsize,
+    /// The window, and its rect before Muelle moved it.
+    home: Mutex<Option<(isize, RECT)>>,
+    /// The move Muelle last asked for. It is asynchronous: until the window's
+    /// thread makes it, its own rect is out of date, as when Start is opened
+    /// again during its closing animation.
+    asked: Mutex<Option<Asked>>,
+    matches: fn(HWND) -> bool,
+}
 
-/// Start's host, found by its class and process.
-fn start_host() -> Option<HWND> {
-    let cached = HWND(HOST.load(Ordering::Acquire) as *mut _);
+impl Host {
+    const fn new(matches: fn(HWND) -> bool) -> Self {
+        Self {
+            found: AtomicIsize::new(0),
+            away: AtomicIsize::new(0),
+            home: Mutex::new(None),
+            asked: Mutex::new(None),
+            matches,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Asked {
+    id: isize,
+    at: (i32, i32),
+    /// Where the window was when the move was asked for.
+    from: (i32, i32),
+}
+
+static START: Host = Host::new(super::flyouts::is_start_host);
+/// Typing in Start hands over to Search, a window of its own that Windows
+/// also keeps on the primary display.
+static SEARCH: Host = Host::new(super::flyouts::is_search_host);
+
+/// `host`'s window, found by its class and process.
+fn find(host: &Host) -> Option<HWND> {
+    let cached = HWND(host.found.load(Ordering::Acquire) as *mut _);
     // SAFETY: Read-only checks of a window handle that may be stale.
     if !cached.is_invalid() && unsafe { IsWindow(Some(cached)) }.as_bool() {
         return Some(cached);
@@ -176,8 +217,8 @@ fn start_host() -> Option<HWND> {
     while let Ok(window) =
         unsafe { FindWindowExW(None, after, w!("Windows.UI.Core.CoreWindow"), None) }
     {
-        if super::flyouts::is_start_host(window) {
-            HOST.store(window.0 as isize, Ordering::Release);
+        if (host.matches)(window) {
+            host.found.store(window.0 as isize, Ordering::Release);
             return Some(window);
         }
         after = Some(window);
@@ -188,12 +229,12 @@ fn start_host() -> Option<HWND> {
 /// Whether `window` is Start's host; remembers it if so.
 pub(super) fn is_start_window(window: HWND) -> bool {
     let id = window.0 as isize;
-    if id != 0 && HOST.load(Ordering::Acquire) == id {
+    if id != 0 && START.found.load(Ordering::Acquire) == id {
         return true;
     }
     let host = super::flyouts::is_start_host(window);
     if host {
-        HOST.store(id, Ordering::Release);
+        START.found.store(id, Ordering::Release);
     }
     host
 }
@@ -201,82 +242,137 @@ pub(super) fn is_start_window(window: HWND) -> bool {
 /// Whether Start is showing: its host exists and is not cloaked. For a
 /// check after a show or hide event was missed.
 pub(super) fn start_is_shown() -> bool {
-    let host = HWND(HOST.load(Ordering::Acquire) as *mut _);
+    let host = HWND(START.found.load(Ordering::Acquire) as *mut _);
     // SAFETY: Read-only check of a window handle that may be stale.
     !host.is_invalid()
         && unsafe { IsWindow(Some(host)) }.as_bool()
         && !crate::tracker::is_cloaked(host)
 }
 
-/// The top left corner of Start's `host` at home: where Windows had it
-/// before Muelle moved it; or where it was found, if that is on the primary
-/// display, as Windows keeps it there; or else, after a dock that ended
-/// without putting it back, the primary display's work area, which Windows
-/// gives it.
-fn home_of(host: isize, rect: RECT) -> Option<(i32, i32)> {
-    let recorded = HOME
+/// The top left corner of `id`, `host`'s window now `rect` large, at home:
+/// where Windows had it before Muelle moved it; or where it was found, if that
+/// is on the primary display, as Windows keeps it there; or else, after a dock
+/// that ended without putting it back, the primary display's work area, which
+/// Windows gives it.
+fn home_of(host: &Host, id: isize, rect: RECT) -> Option<(i32, i32)> {
+    let recorded = host
+        .home
         .lock()
         .ok()
-        .and_then(|home| home.filter(|(id, _)| *id == host).map(|(_, at)| at));
-    if recorded.is_some() {
-        return recorded;
-    }
+        .and_then(|home| home.filter(|(known, _)| *known == id).map(|(_, at)| at));
     let primary = crate::system::primary_monitor()?;
-    let centre = windows::Win32::Foundation::POINT {
-        x: rect.left + (rect.right - rect.left) / 2,
-        y: rect.top + (rect.bottom - rect.top) / 2,
-    };
-    let on_primary = (primary.screen.left..primary.screen.right).contains(&centre.x)
-        && (primary.screen.top..primary.screen.bottom).contains(&centre.y);
-    Some(if on_primary {
+    if let Some(home) = recorded {
+        let size = (rect.right - rect.left, rect.bottom - rect.top);
+        return Some(resized_home(
+            home,
+            size,
+            primary.screen,
+            crate::taskbar::is_left_aligned,
+        ));
+    }
+    Some(if centre_is_in(rect, primary.screen) {
         (rect.left, rect.top)
     } else {
         (primary.work_left, primary.work_top)
     })
 }
 
-/// The position Muelle last asked for `host`, if any.
-fn asked_for(host: isize) -> Option<(i32, i32)> {
-    ASKED
-        .lock()
-        .ok()
-        .and_then(|asked| asked.filter(|(id, _)| *id == host).map(|(_, at)| at))
+fn centre_is_in(rect: RECT, area: RECT) -> bool {
+    let x = rect.left + (rect.right - rect.left) / 2;
+    let y = rect.top + (rect.bottom - rect.top) / 2;
+    (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y)
 }
 
-/// Moves Start's hidden host to the clicked display. An open Start is left
-/// alone: the click closes it.
-fn prepare_start(anchor: StartAnchor) {
-    let Some(host) = start_host() else {
-        return;
+/// The top left corner of a host recorded at `home` that is now `size`: the
+/// same foot, and still centred if it was. Search's host is sized only when
+/// first shown, and keeping the old corner put it far from the middle. Until
+/// then it spans the display, which says nothing of its alignment: Start's,
+/// `left_aligned`, decides.
+fn resized_home(
+    home: RECT,
+    size: (i32, i32),
+    primary: RECT,
+    left_aligned: impl Fn() -> bool,
+) -> (i32, i32) {
+    let (width, height) = (home.right - home.left, home.bottom - home.top);
+    if (width, height) == size {
+        return (home.left, home.top);
+    }
+    let centred = |width: i32| primary.left + (primary.right - primary.left - width) / 2;
+    let looks_centred = (home.left - centred(width)).abs() <= 1;
+    let spans = width >= primary.right - primary.left;
+    let x = if looks_centred && !(spans && left_aligned()) {
+        centred(size.0)
+    } else {
+        home.left
     };
-    if !crate::tracker::is_cloaked(host) {
-        return;
+    (x, home.bottom - size.1)
+}
+
+/// Whether Windows itself placed the window, now `rect`, on the primary
+/// display since Muelle's move: it is neither where that move takes it nor
+/// where it started. Where it is now is then its home.
+fn windows_placed(asked: Asked, rect: RECT, primary: RECT) -> bool {
+    let now = (rect.left, rect.top);
+    now != asked.at && now != asked.from && centre_is_in(rect, primary)
+}
+
+/// Where `id`, `host`'s window now `rect`, is, or will be once a move already
+/// asked for is made. Forgets that move and the home recorded before it if
+/// Windows has placed the window since: putting it "back" would undo that.
+fn current_of(host: &Host, id: isize, rect: RECT) -> (i32, i32) {
+    let now = (rect.left, rect.top);
+    let Ok(mut asked) = host.asked.lock() else {
+        return now;
+    };
+    let Some(last) = asked.filter(|last| last.id == id) else {
+        return now;
+    };
+    let placed = crate::system::primary_monitor()
+        .is_some_and(|primary| windows_placed(last, rect, primary.screen));
+    if !placed {
+        return last.at;
     }
-    if let Err(error) = move_start(host, anchor) {
-        crate::log::line(&format!("inicio: no se pudo mover: {error}"));
+    *asked = None;
+    if let Ok(mut home) = host.home.lock() {
+        *home = None;
+    }
+    now
+}
+
+/// Moves the hidden hosts of Start and Search to the clicked display. An
+/// open one is left alone: the click closes it.
+fn prepare_start(anchor: StartAnchor) {
+    for host in [&START, &SEARCH] {
+        let Some(window) = find(host) else {
+            continue;
+        };
+        if !crate::tracker::is_cloaked(window) {
+            continue;
+        }
+        if let Err(error) = move_host(host, window, anchor) {
+            crate::log::line(&format!("inicio: no se pudo mover: {error}"));
+        }
     }
 }
 
-fn move_start(host: HWND, anchor: StartAnchor) -> windows::core::Result<()> {
+fn move_host(host: &Host, window: HWND, anchor: StartAnchor) -> windows::core::Result<()> {
     use windows::Win32::Foundation::POINT;
     let _dpi = PhysicalCoordinates::new();
     let mut rect = RECT::default();
     // SAFETY: Reads the rect of a window that may be gone, into a local.
-    unsafe { GetWindowRect(host, &mut rect)? };
-    let id = host.0 as isize;
-    // Where the host is, or will be once a move already asked for is made.
-    let current = asked_for(id).unwrap_or((rect.left, rect.top));
+    unsafe { GetWindowRect(window, &mut rect)? };
+    let id = window.0 as isize;
+    let current = current_of(host, id, rect);
     let size = (rect.right - rect.left, rect.bottom - rect.top);
+    let at_current = RECT {
+        left: current.0,
+        top: current.1,
+        right: current.0 + size.0,
+        bottom: current.1 + size.1,
+    };
     let (Some(home), Some(primary), Some(to)) = (
-        home_of(
-            id,
-            RECT {
-                left: current.0,
-                top: current.1,
-                right: current.0 + size.0,
-                bottom: current.1 + size.1,
-            },
-        ),
+        home_of(host, id, at_current),
         crate::system::primary_monitor(),
         crate::system::monitor_at(POINT {
             x: anchor.x,
@@ -290,17 +386,35 @@ fn move_start(host: HWND, anchor: StartAnchor) -> windows::core::Result<()> {
     if current == at {
         return Ok(());
     }
-    if let Ok(mut recorded) = HOME.lock() {
-        *recorded = Some((id, home));
+    if let Ok(mut recorded) = host.home.lock() {
+        *recorded = Some((
+            id,
+            RECT {
+                left: home.0,
+                top: home.1,
+                right: home.0 + size.0,
+                bottom: home.1 + size.1,
+            },
+        ));
     }
-    AWAY.store(if at == home { 0 } else { id }, Ordering::Release);
-    set_position(host, at)
+    host.away
+        .store(if at == home { 0 } else { id }, Ordering::Release);
+    set_position(host, window, (rect.left, rect.top), at)
 }
 
 /// Move only: never activate, resize or restack the shell's window.
-fn set_position(window: HWND, at: (i32, i32)) -> windows::core::Result<()> {
-    if let Ok(mut asked) = ASKED.lock() {
-        *asked = Some((window.0 as isize, at));
+fn set_position(
+    host: &Host,
+    window: HWND,
+    from: (i32, i32),
+    at: (i32, i32),
+) -> windows::core::Result<()> {
+    if let Ok(mut asked) = host.asked.lock() {
+        *asked = Some(Asked {
+            id: window.0 as isize,
+            at,
+            from,
+        });
     }
     // SAFETY: Moves another process's window without waiting for it.
     unsafe {
@@ -319,7 +433,7 @@ fn set_position(window: HWND, at: (i32, i32)) -> windows::core::Result<()> {
 /// A point on Start's display, in physical coordinates: the middle of its
 /// host's foot, which stays on the display however tall the host is.
 pub(super) fn start_point() -> Option<windows::Win32::Foundation::POINT> {
-    let host = start_host()?;
+    let host = find(&START)?;
     let _dpi = PhysicalCoordinates::new();
     let mut rect = RECT::default();
     // SAFETY: Reads the rect of a window that may be gone, into a local.
@@ -332,32 +446,50 @@ pub(super) fn start_point() -> Option<windows::Win32::Foundation::POINT> {
 
 /// Start's host was hidden (cloaked): a pending request must not move it
 /// out again, and if it is away it goes home, so the Windows key opens
-/// Start where Windows puts it.
+/// Start where Windows puts it. Start also hides when typing hands over to
+/// Search, which then stays until it is hidden itself.
 pub(super) fn start_hidden(window: HWND) {
     cancel_start();
-    if AWAY.load(Ordering::Acquire) == window.0 as isize {
-        restore_start();
+    if START.away.load(Ordering::Acquire) == window.0 as isize {
+        restore(&START);
+    }
+    if find(&SEARCH).is_some_and(crate::tracker::is_cloaked) {
+        restore(&SEARCH);
     }
 }
 
-/// Puts Start's host back where Windows keeps it, unless it is there: when
-/// Start closes, and when the dock starts or exits, in case a dock that
-/// ended without exiting left it away.
+/// A window was hidden: Search goes home if it was away.
+pub(super) fn search_hidden(window: HWND) {
+    if SEARCH.away.load(Ordering::Acquire) == window.0 as isize {
+        restore(&SEARCH);
+    }
+}
+
+/// Puts the hosts of Start and Search back where Windows keeps them: when the
+/// dock starts or exits, in case a dock that ended without exiting left them
+/// away.
 pub(super) fn restore_start() {
-    AWAY.store(0, Ordering::Release);
-    let Some(host) = start_host() else {
+    restore(&START);
+    restore(&SEARCH);
+}
+
+/// Puts `host`'s window home, unless it is there.
+fn restore(host: &Host) {
+    host.away.store(0, Ordering::Release);
+    let Some(window) = find(host) else {
         return;
     };
     let _dpi = PhysicalCoordinates::new();
     let mut rect = RECT::default();
     // SAFETY: Reads the rect of a window that may be gone, into a local.
-    if unsafe { GetWindowRect(host, &mut rect) }.is_err() {
+    if unsafe { GetWindowRect(window, &mut rect) }.is_err() {
         return;
     }
-    let id = host.0 as isize;
-    let current = asked_for(id).unwrap_or((rect.left, rect.top));
+    let id = window.0 as isize;
+    let current = current_of(host, id, rect);
     let size = (rect.right - rect.left, rect.bottom - rect.top);
     let Some(home) = home_of(
+        host,
         id,
         RECT {
             left: current.0,
@@ -368,13 +500,13 @@ pub(super) fn restore_start() {
     ) else {
         return;
     };
-    if let Ok(mut recorded) = HOME.lock() {
+    if let Ok(mut recorded) = host.home.lock() {
         *recorded = None;
     }
     if current == home {
         return;
     }
-    if let Err(error) = set_position(host, home) {
+    if let Err(error) = set_position(host, window, (rect.left, rect.top), home) {
         crate::log::line(&format!("inicio: no se pudo devolver: {error}"));
     }
 }
@@ -400,6 +532,7 @@ fn arm_request(request: Request) {
             until: Instant::now() + Duration::from_millis(1200),
             existing,
             target: None,
+            fit: None,
         });
         ACTIVE.store(true, Ordering::Release);
     }
@@ -453,6 +586,9 @@ pub fn follow_panel(window: HWND) {
     }
 }
 
+/// Moves the panel, and gives it the size it needs on a display of another
+/// scale: Windows draws its content at the new scale but leaves the window as
+/// it was, which cut the panel off on a 150% display (#308).
 fn place(window: HWND, origin: Origin) -> windows::core::Result<()> {
     let _dpi = PhysicalCoordinates::new();
     let Some(monitor) = crate::system::monitor_at(windows::Win32::Foundation::POINT {
@@ -471,37 +607,77 @@ fn place(window: HWND, origin: Origin) -> windows::core::Result<()> {
         right: monitor.work_right,
         bottom: monitor.work_bottom,
     };
-    let at = position(
-        area,
-        (rect.right - rect.left, rect.bottom - rect.top),
-        (origin.x, origin.y),
-        (6.0 * monitor.scale).round() as i32,
-    );
-    if (rect.left, rect.top) != at {
-        // Never activate, resize, reparent or change the panel's z-order/style.
-        unsafe {
-            SetWindowPos(
-                window,
-                None,
-                at.0,
-                at.1,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            )
-        }?;
+    let current = crate::system::monitor_at(windows::Win32::Foundation::POINT {
+        x: rect.left + (rect.right - rect.left) / 2,
+        y: rect.top + (rect.bottom - rect.top) / 2,
+    })
+    .map_or(monitor.scale, |current| current.scale);
+    let margin = (6.0 * monitor.scale).round() as i32;
+    let size = (rect.right - rect.left, rect.bottom - rect.top);
+    let wanted = {
+        let Ok(mut pending) = OPENING.lock() else {
+            return Ok(());
+        };
+        let Some(opening) = pending.as_mut() else {
+            return Ok(());
+        };
+        opening.fit = fit(
+            opening.fit,
+            size,
+            (current, monitor.scale),
+            (
+                area.right - area.left - 2 * margin,
+                area.bottom - area.top - 2 * margin,
+            ),
+        );
+        opening.fit.map_or(size, |fit| fit.asked)
+    }; // Released before SetWindowPos, which can send window messages.
+    let at = position(area, wanted, (origin.x, origin.y), margin);
+    if (rect.left, rect.top) != at || size != wanted {
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        if size == wanted {
+            flags |= SWP_NOSIZE;
+        }
+        // Never activate, reparent or change the panel's z-order/style.
+        unsafe { SetWindowPos(window, None, at.0, at.1, wanted.0, wanted.1, flags) }?;
     }
     Ok(())
 }
 
+/// The size to give a panel now `size` large on a display at scale `from`,
+/// being moved to one at scale `to` with `room` for it. `None` where it keeps
+/// the size Windows gives it: it never left a display of that scale.
+///
+/// Called again on every event of the panel, also once it has arrived: what
+/// it measured before leaving is kept from then on, as its size there may
+/// still be the old one.
+fn fit(
+    known: Option<Fit>,
+    size: (i32, i32),
+    (from, to): (f32, f32),
+    room: (i32, i32),
+) -> Option<Fit> {
+    let same_scale = from <= 0.0 || (from - to).abs() < 0.01;
+    let natural = match known {
+        Some(known) if same_scale || size == known.asked => known.natural,
+        None if same_scale => return None,
+        // Still where Windows opened it, perhaps not yet at its full size.
+        _ => size_on(size, from, 1.0),
+    };
+    let there = size_on(natural, 1.0, to);
+    Some(Fit {
+        natural,
+        asked: (there.0.min(room.0), there.1.min(room.1)),
+    })
+}
+
 fn place_start(window: HWND, anchor: StartAnchor) -> windows::core::Result<()> {
-    move_start(window, anchor)
+    move_host(&START, window, anchor)
 }
 
 /// Start's host of `size`, moved from `home`, its top left corner on the
-/// primary display, to the display `to`: centred on it, as Windows centres
-/// it on the primary, so the menu Windows draws in its middle is centred
-/// there; its foot as far off the display's bottom as Windows leaves it, over
+/// primary display, to the display `to`: placed across it as Windows places
+/// it on the primary (see `start_left`); its foot as far off the display's bottom as Windows leaves it, over
 /// the taskbar. Above a bottom dock the foot rests on the anchor instead, if
 /// that is higher, so the menu clears the dock; the host's empty top may
 /// then reach past the display. When `min_top` is set (Windows 10, where
@@ -517,7 +693,7 @@ fn start_position(
     min_top: Option<i32>,
 ) -> (i32, i32) {
     let (width, height) = size;
-    let x = to.left + (to.right - to.left - width) / 2;
+    let x = start_left(width, home.0, primary, to);
     let default_foot = to.bottom - (primary.bottom - (home.1 + height));
     let foot = match anchor.side {
         Side::Above => default_foot.min(anchor.y),
@@ -529,6 +705,34 @@ fn start_position(
         y = y.max(top_limit.min(default_y));
     }
     (x, y)
+}
+
+/// The left edge of a host `width` wide on `to`, whose left edge Windows put
+/// at `home_left` on the primary: centred if Windows centres it there, as it
+/// does Start's host, which spans the display; otherwise as far from the
+/// left edge, as Windows leaves Search's host under Start aligned to the
+/// left. Centring that one carried Search hundreds of pixels to the right of
+/// Start when typing in it.
+fn start_left(width: i32, home_left: i32, primary: RECT, to: RECT) -> i32 {
+    let offset = home_left - primary.left;
+    let centred = (primary.right - primary.left - width) / 2;
+    if (offset - centred).abs() <= 1 {
+        to.left + (to.right - to.left - width) / 2
+    } else {
+        to.left + offset
+    }
+}
+
+/// A window's `size` at scale `from`, for a display at scale `to`.
+fn size_on(size: (i32, i32), from: f32, to: f32) -> (i32, i32) {
+    if from <= 0.0 || (from - to).abs() < 0.01 {
+        return size;
+    }
+    let ratio = to / from;
+    (
+        (size.0 as f32 * ratio).round() as i32,
+        (size.1 as f32 * ratio).round() as i32,
+    )
 }
 
 /// Signed physical coordinates, including displays left/above the primary.
@@ -628,6 +832,7 @@ mod tests {
             until: now + Duration::from_millis(1200),
             existing: vec![10],
             target: None,
+            fit: None,
         };
         assert!(
             !opening.accepts(10, now),
@@ -819,7 +1024,8 @@ mod tests {
             ),
             (1920, menu_bar)
         );
-        // A shorter Start host still clears the dock without crossing work_top.
+        // A shorter Start host still clears the dock without crossing
+        // work_top, at the left where Windows 10 keeps it.
         assert_eq!(
             start_position(
                 (640, 700),
@@ -833,7 +1039,7 @@ mod tests {
                 },
                 Some(menu_bar),
             ),
-            (640, 280)
+            (0, 280)
         );
         // On a smaller secondary display, keep Start's foot on that display.
         let large = rect(0, 0, 3840, 2160);
@@ -886,6 +1092,121 @@ mod tests {
         // the foot is on the display.
         assert_eq!(x + size.0 / 2, 4800);
         assert!((small.top..small.bottom).contains(&(y + size.1 - 1)));
+    }
+
+    #[test]
+    fn a_host_windows_has_placed_since_the_move_is_not_put_back() {
+        let rect = |left, top, width, height| RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        };
+        let primary = rect(0, 0, 3840, 2160);
+        // Search's host before its first use, lifted over the dock.
+        let asked = Asked {
+            id: 1,
+            at: (0, -125),
+            from: (0, 0),
+        };
+        // Still on its way, or arrived.
+        assert!(!windows_placed(asked, rect(0, 0, 3840, 2160), primary));
+        assert!(!windows_placed(asked, rect(0, -125, 3840, 2160), primary));
+        // Windows sized and centred it on showing it.
+        assert!(windows_placed(asked, rect(1169, 518, 1502, 1558), primary));
+    }
+
+    #[test]
+    fn a_resized_host_goes_home_centred_on_the_same_foot() {
+        let primary = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        let narrow = RECT {
+            left: 1631,
+            top: 518,
+            right: 2209,
+            bottom: 2076,
+        };
+        let resized = |home, size, left| resized_home(home, size, primary, || left);
+        assert_eq!(resized(narrow, (578, 1558), false), (1631, 518));
+        assert_eq!(resized(narrow, (1502, 1558), false), (1169, 518));
+        // Aligned to the left, the left edge stays.
+        let left = RECT {
+            left: 57,
+            right: 1057,
+            ..narrow
+        };
+        assert_eq!(resized(left, (1502, 1000), true), (57, 1076));
+        // Not sized yet when recorded: it spans the display, so Start's own
+        // alignment tells where it belongs.
+        assert_eq!(resized(primary, (1502, 1558), false), (1169, 602));
+        assert_eq!(resized(primary, (1502, 1558), true), (0, 602));
+    }
+
+    #[test]
+    fn search_keeps_the_left_alignment_windows_gives_it_under_start() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let primary = rect(0, 0, 1920, 1080);
+        // Start aligned to the left: Windows leaves Search's host, 1000 px
+        // wide, at x 57. Centred, it was at 460, far right of Start.
+        assert_eq!(start_left(1000, 57, primary, primary), 57);
+        assert_eq!(
+            start_left(1000, 57, primary, rect(1920, 0, 4480, 1440)),
+            1977
+        );
+        // Centred by Windows (Start in the middle), it stays centred, also
+        // on a wider display.
+        assert_eq!(start_left(1000, 460, primary, primary), 460);
+        assert_eq!(
+            start_left(1000, 460, primary, rect(1920, 0, 4480, 1440)),
+            2700
+        );
+        // Start's own host spans the display: centred on any.
+        assert_eq!(start_left(1920, 0, primary, rect(-1280, 0, 0, 1024)), -1600);
+    }
+
+    #[test]
+    fn a_panel_keeps_its_scaled_size_on_a_display_of_another_scale() {
+        // Quick Settings, 480x1020 on the 100% primary, opened from the menu
+        // bar of a 2560x1600 display at 150% left of it (#308).
+        let secondary = RECT {
+            left: -2560,
+            top: 42,
+            right: 0,
+            bottom: 1600,
+        };
+        let room = (2542, 1540);
+        let opened = (480, 1020);
+        let leaving = fit(None, opened, (1.0, 1.5), room);
+        let asked = leaving.map(|fit| fit.asked);
+        assert_eq!(asked, Some((720, 1530)));
+        assert_eq!(position(secondary, (720, 1530), (-300, 42), 9), (-729, 51));
+        // Arrived, still at its old size, then at the new one: neither undoes it.
+        let arrived = fit(leaving, opened, (1.5, 1.5), room);
+        assert_eq!(arrived, leaving);
+        assert_eq!(fit(arrived, (720, 1530), (1.5, 1.5), room), leaving);
+        // An event that comes before the move, with the new size, is not
+        // taken for the panel's own.
+        assert_eq!(fit(leaving, (720, 1530), (1.0, 1.5), room), leaving);
+        // One that grew as it opened is measured again before it leaves.
+        let grown = fit(leaving, (480, 600), (1.0, 1.5), room);
+        assert_eq!(grown.map(|fit| fit.asked), Some((720, 900)));
+    }
+
+    #[test]
+    fn a_panel_on_a_display_of_the_same_scale_is_only_moved() {
+        assert_eq!(fit(None, (600, 1050), (1.5, 1.5), (2000, 1400)), None);
+        // And one too tall for a smaller display is kept inside it.
+        let small = fit(None, (720, 1530), (1.5, 1.0), (1908, 900));
+        assert_eq!(small.map(|fit| fit.asked), Some((480, 900)));
     }
 
     #[test]

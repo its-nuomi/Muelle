@@ -106,15 +106,13 @@ impl Companion {
         // Hide the hit window without forgetting whether the current act is still.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
-            if let Some(hit) = self.hit {
-                let _ = ShowWindow(hit, SW_HIDE);
-                let _ = TRACKING.compare_exchange(
-                    hit.0 as isize,
-                    0,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                );
-            }
+            let _ = ShowWindow(self.hit, SW_HIDE);
+            let _ = TRACKING.compare_exchange(
+                self.hit.0 as isize,
+                0,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
         }
         Ok(())
     }

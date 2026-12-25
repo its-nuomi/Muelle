@@ -15,6 +15,7 @@ use windows::{
                 PKEY_AppUserModel_ID, PKEY_Link_Arguments, PKEY_Link_TargetParsingPath,
             },
             FileSystem::GetDriveTypeW,
+            Packaging::Appx::GetPackagesByPackageFamily,
         },
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ},
@@ -35,6 +36,9 @@ use windows::{
 };
 
 const TASKBAND: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
+/// File Explorer's identity, which its shortcuts and jump list carry but its
+/// windows do not: the dock tracks it as `explorer.exe`.
+pub const EXPLORER_APP_ID: &str = "Microsoft.Windows.Explorer";
 
 use crate::{
     tracker::{APPS_FOLDER, is_program, normalize_id},
@@ -329,6 +333,11 @@ pub fn app_exists(id: &str) -> bool {
             .is_some_and(|profile| app_exists(&profile.executable));
     }
     if id.starts_with("shell:AppsFolder\\") {
+        if package_family(id).is_some_and(package_installed) {
+            return true;
+        }
+        // Not a package, or none found: the shell decides, as before. It can
+        // take seconds at sign-in, while it builds its list of apps.
         // SAFETY: Only asks the shell whether it can resolve the item.
         return unsafe {
             SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(id), None)
@@ -343,6 +352,31 @@ pub fn app_exists(id: &str) -> bool {
     // SAFETY: Read-only query on a drive root.
     let fixed = unsafe { GetDriveTypeW(&HSTRING::from(root)) } == DRIVE_FIXED;
     !fixed || path.exists()
+}
+
+/// The package family of a Store app's `shell:AppsFolder\\Family!App`:
+/// `Name_PublisherId`, the publisher id being 13 base-32 characters. None for
+/// other apps listed there (desktop programs with an id of their own).
+fn package_family(id: &str) -> Option<&str> {
+    let (family, _) = id.strip_prefix(APPS_FOLDER)?.split_once('!')?;
+    let (name, publisher) = family.rsplit_once('_')?;
+    (!name.is_empty()
+        && publisher.len() == 13
+        && publisher.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    .then_some(family)
+}
+
+/// Whether Windows has a package of `family` installed for this user: a
+/// lookup in its package list, microseconds, with no shell involved.
+fn package_installed(family: &str) -> bool {
+    let (mut count, mut length) = (0u32, 0u32);
+    // With packages the empty buffers are "too small" and the counts are set
+    // all the same; without, it succeeds with none: the count says which.
+    // SAFETY: Null buffers with zero lengths only ask for the counts.
+    let _ = unsafe {
+        GetPackagesByPackageFamily(&HSTRING::from(family), &mut count, None, &mut length, None)
+    };
+    count > 0
 }
 
 pub fn link_target(link: &Path) -> Option<String> {
@@ -375,14 +409,21 @@ pub fn dropped_shortcut_id(link: &Path) -> Option<String> {
     shortcut_id_with(link, true)
 }
 
+fn targetless_shortcut_id(aumid: Option<String>, exists: impl Fn(&str) -> bool) -> Option<String> {
+    // Store/MSIX shortcuts have no file target; they carry only an AUMID.
+    // File Explorer is a built-in pin tracked as `explorer.exe`, because its
+    // windows carry no AUMID.
+    aumid
+        .filter(|app| !app.eq_ignore_ascii_case(EXPLORER_APP_ID))
+        .filter(|app| exists(&format!("{APPS_FOLDER}{app}")))
+        .map(|app| format!("{APPS_FOLDER}{app}"))
+}
+
 fn shortcut_id_with(link: &Path, keep_argument_links: bool) -> Option<String> {
     let (target, arguments) = read_link(link)?;
     let aumid = link_app_id(link);
     let Some(target) = target.filter(|target| Path::new(target).exists()) else {
-        // Store/MSIX shortcuts have no file target; they carry only an AUMID.
-        return aumid
-            .filter(|app| app_exists(&format!("{APPS_FOLDER}{app}")))
-            .map(|app| format!("{APPS_FOLDER}{app}"));
+        return targetless_shortcut_id(aumid, app_exists);
     };
     if let Some(aumid) = aumid.as_deref()
         && let Some(id) = crate::browser_profiles::shortcut_id(link, &target, &arguments, aumid)
@@ -535,6 +576,49 @@ pub fn launch_target(id: &str) -> Option<String> {
             })
         })
         .map(|link| link.to_string_lossy().into_owned())
+}
+
+/// The shortcut that asks `id`, open in the notification area, for its window
+/// back. A plain launch makes some apps start a second copy, such as WeChat,
+/// whose own shortcuts say with an argument where they are opened from.
+///
+/// The taskbar's shortcut goes first, then the Start menu's: only if all those
+/// of the program agree on the arguments, so none of them (a safe mode, an
+/// uninstaller) is opened by mistake.
+///
+/// Requires COM to be initialized on the calling thread.
+#[must_use]
+pub fn reopen_target(id: &str) -> Option<String> {
+    let shortcuts = |roots: [Option<PathBuf>; 2], depth: usize| {
+        let mut links = Vec::new();
+        for root in roots.into_iter().flatten() {
+            collect_links_in_dir(&root, depth, &mut Vec::new(), &mut links);
+        }
+        links
+            .into_iter()
+            .filter_map(|link| {
+                let (target, arguments) = read_link(&link)?;
+                (normalize_id(&target?) == id)
+                    .then(|| (link.to_string_lossy().into_owned(), arguments))
+            })
+            .collect::<Vec<_>>()
+    };
+    agreed_shortcut(shortcuts([taskbar_folder(), None], 0)).or_else(|| {
+        agreed_shortcut(shortcuts(
+            [user_start_menu_programs(), common_start_menu_programs()],
+            1,
+        ))
+    })
+}
+
+/// The first of a program's `(shortcut, arguments)` when all carry the same
+/// arguments, and there are any.
+fn agreed_shortcut(shortcuts: Vec<(String, String)>) -> Option<String> {
+    let (_, arguments) = shortcuts.first()?;
+    if arguments.is_empty() || shortcuts.iter().any(|(_, other)| other != arguments) {
+        return None;
+    }
+    shortcuts.into_iter().next().map(|(link, _)| link)
 }
 
 /// Any shortcut, kept by Muelle or pinned to the Windows taskbar, that opens
@@ -1010,6 +1094,58 @@ mod firefox_web_app_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_app_is_asked_for_its_window_only_through_shortcuts_that_agree() {
+        let links = |all: &[(&str, &str)]| {
+            agreed_shortcut(
+                all.iter()
+                    .map(|&(link, arguments)| (link.to_owned(), arguments.to_owned()))
+                    .collect(),
+            )
+        };
+        assert_eq!(links(&[]), None);
+        // Nothing to add to a plain launch.
+        assert_eq!(links(&[("a.lnk", "")]), None);
+        assert_eq!(
+            links(&[("a.lnk", "--scene=1"), ("b.lnk", "--scene=1")]).as_deref(),
+            Some("a.lnk")
+        );
+        assert_eq!(
+            links(&[("a.lnk", "--scene=1"), ("b.lnk", "/uninstall")]),
+            None
+        );
+        assert_eq!(links(&[("a.lnk", "--safe"), ("b.lnk", "")]), None);
+    }
+
+    #[test]
+    fn package_family_is_read_only_from_store_app_ids() {
+        assert_eq!(
+            package_family(r"shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            Some("Microsoft.WindowsNotepad_8wekyb3d8bbwe")
+        );
+        assert_eq!(
+            package_family(
+                r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+            ),
+            Some("windows.immersivecontrolpanel_cw5n1h2txyewy")
+        );
+        // Desktop programs listed in the apps folder have no package.
+        assert_eq!(package_family(r"shell:AppsFolder\Chrome"), None);
+        assert_eq!(
+            package_family(r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\app.exe"),
+            None
+        );
+        assert_eq!(package_family(r"shell:AppsFolder\Some_App!Main"), None);
+        assert_eq!(package_family(r"shell:AppsFolder\_8wekyb3d8bbwe!App"), None);
+        assert_eq!(package_family(r"c:\windows\notepad.exe"), None);
+    }
+
+    #[test]
+    fn an_unknown_package_family_is_left_to_the_shell() {
+        // Never "missing" from the package list alone: the shell decides.
+        assert!(!package_installed("Muelle.NoSuchPackage_0000000000000"));
+    }
+
     fn utf16(text: &str) -> Vec<u8> {
         text.encode_utf16().flat_map(u16::to_le_bytes).collect()
     }
@@ -1048,6 +1184,33 @@ mod tests {
             "Microsoft.ZuneMusic_11.2312.8.0_x64__8wekyb3d8bbwe"
         ));
         assert!(!is_app_user_model_id("Name_8wekyb3d8bbwe!"));
+    }
+
+    #[test]
+    fn targetless_shortcut_id_should_exclude_file_explorer() {
+        assert_eq!(
+            targetless_shortcut_id(Some(EXPLORER_APP_ID.to_owned()), |_| true),
+            None
+        );
+        assert_eq!(
+            targetless_shortcut_id(Some("microsoft.windows.explorer".to_owned()), |_| true),
+            None
+        );
+        assert_eq!(targetless_shortcut_id(None, |_| true), None);
+        assert_eq!(
+            targetless_shortcut_id(
+                Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned()),
+                |_| true
+            ),
+            Some("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned())
+        );
+        assert_eq!(
+            targetless_shortcut_id(
+                Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned()),
+                |_| false
+            ),
+            None
+        );
     }
 
     #[test]

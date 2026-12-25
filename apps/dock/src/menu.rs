@@ -16,7 +16,10 @@ use std::{
 };
 
 use anyhow::Result;
-use muelle_shell::icons::IconImage;
+use muelle_shell::{
+    icons::IconImage,
+    launcher::{self, PanelFocus},
+};
 use windows::{
     Foundation::TimeSpan,
     UI::{
@@ -299,6 +302,8 @@ struct Popup {
     opened: Instant,
     armed: bool,
     previous: HWND,
+    /// Set when a Windows panel was in front: it closes first.
+    panel: Option<PanelFocus>,
     /// The room around the menu inside its window.
     pad: f32,
     /// The rows of a menu that springs out of a point, which move together.
@@ -613,16 +618,25 @@ impl Popup {
 
         DISMISSED.store(false, Ordering::Relaxed);
         // SAFETY: Our own window; the previous foreground is restored on close.
-        let previous = unsafe {
+        let (previous, panel) = unsafe {
             let previous = GetForegroundWindow();
             SetWindowPos(hwnd, None, left, top, w, h, SWP_NOACTIVATE)?;
             let _ = ShowWindow(hwnd, SW_SHOWNA);
             // In front with the focus, so keys reach it and clicks elsewhere
             // close it, as the native menu does.
             let _ = SetForegroundWindow(hwnd);
+            let panel = (GetForegroundWindow() != hwnd)
+                .then(|| launcher::take_focus_from_panel(hwnd.0 as isize))
+                .flatten();
             SetCapture(hwnd);
             SetTimer(Some(hwnd), FOCUS_TIMER, 250, None);
-            previous
+            // A closed panel must not get the focus back.
+            let previous = if panel.is_some() {
+                HWND::default()
+            } else {
+                previous
+            };
+            (previous, panel)
         };
         Ok(Self {
             hwnd,
@@ -637,6 +651,7 @@ impl Popup {
             opened: Instant::now(),
             armed: false,
             previous,
+            panel,
             pad,
             spring,
         })
@@ -727,7 +742,10 @@ impl Popup {
             WM_TIMER if own && msg.wParam.0 == FOCUS_TIMER => {
                 // SAFETY: Read-only query.
                 let front = unsafe { GetForegroundWindow() };
-                if front != self.hwnd && self.opened.elapsed() > ARM_DELAY {
+                if front != self.hwnd
+                    && self.opened.elapsed() > ARM_DELAY
+                    && !self.panel.as_ref().is_some_and(PanelFocus::waiting)
+                {
                     return Handled::Close(None);
                 }
                 Handled::Yes
@@ -891,7 +909,12 @@ impl Popup {
             if restore {
                 // Restore after a selection as well, but never override a
                 // different app the user activated while dismissing the menu.
-                let _ = SetForegroundWindow(self.previous);
+                let previous = self
+                    .panel
+                    .as_ref()
+                    .and_then(PanelFocus::previous)
+                    .map_or(self.previous, |window| HWND(window as *mut _));
+                let _ = SetForegroundWindow(previous);
             }
         }
     }

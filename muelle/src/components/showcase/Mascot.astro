@@ -7,10 +7,13 @@ import Section from "@/components/layout/Section.astro";
 import SectionIntro from "@/components/showcase/SectionIntro.astro";
 import { crabFacts, crabIntro, crabMoments, mascotChoices } from "@/data/crab";
 import { MASCOT_FRAME_COUNT, MASCOT_PREVIEWS } from "../../../../apps/settings/src/mascots";
+import { STYLE_PREVIEWS, STYLE_TIMELINE } from "../../../../apps/settings/src/mascot-style";
 import settingsText from "../../../../apps/settings/src/i18n/en.json";
 
 // The same sprites Settings previews: each a strip of the Dock's poses,
-// shown at its resting pose.
+// shown at its resting pose. Over each, its prop for the style act (the
+// sunglasses, the hearts, the yuzu), its two frames side by side and
+// `lift` cells taller, starting above the sprite.
 const mascotLabels = {
   santa: settingsText.mascotSanta,
   crab: settingsText.mascotCrab,
@@ -21,14 +24,23 @@ const mascotLabels = {
   girl: settingsText.mascotGirl,
 } as const;
 const REST = 2;
+const CELL = 1.6;
 const mascots = mascotChoices.map((name) => {
   const { src, width, height } = MASCOT_PREVIEWS[name];
+  const { lift } = STYLE_TIMELINE;
   return {
     name,
     label: mascotLabels[name],
+    stage: `width: ${width * CELL}px; height: ${height * CELL}px`,
+    prop: [
+      `top: ${-lift * CELL}px`,
+      `width: ${width * CELL}px`,
+      `height: ${(height + lift) * CELL}px`,
+      `background-image: url(${STYLE_PREVIEWS[name].src.src})`,
+    ].join("; "),
     style: [
-      `width: ${width * 1.6}px`,
-      `height: ${height * 1.6}px`,
+      `width: ${width * CELL}px`,
+      `height: ${height * CELL}px`,
       `background-image: url(${src.src})`,
       `background-size: ${MASCOT_FRAME_COUNT * 100}% 100%`,
       `background-position: ${(REST / (MASCOT_FRAME_COUNT - 1)) * 100}% 0`,
@@ -105,8 +117,11 @@ import "@/styles/showcase.css";
       <ul class="mascot-picks" role="list" aria-label="Mascots to pick from in Settings">
         {
           mascots.map((mascot) => (
-            <li title={mascot.label}>
-              <i class="mascot-sprite" style={mascot.style} aria-hidden="true" />
+            <li title={mascot.label} data-style={mascot.name} data-cell={CELL}>
+              <span class="mascot-stage" style={mascot.stage} data-style-stage aria-hidden="true">
+                <i class="mascot-sprite" style={mascot.style} data-style-face />
+                <i class="mascot-prop" style={mascot.prop} data-style-prop />
+              </span>
               <span>{mascot.label}</span>
             </li>
           ))
@@ -117,6 +132,7 @@ import "@/styles/showcase.css";
 </Section>
 
 <script>
+  import { initMascotStyle } from "@/scripts/mascot-style";
   import { initMoments } from "@/scripts/moments";
   import { initReveal } from "@/scripts/reveal";
 
@@ -124,6 +140,7 @@ import "@/styles/showcase.css";
   if (section) {
     initReveal(section);
     initMoments(section);
+    initMascotStyle(section);
   }
 </script>
 
@@ -375,5 +392,22 @@ import "@/styles/showcase.css";
     display: block;
     background-repeat: no-repeat;
     image-rendering: pixelated;
+  }
+
+  /* Tilts about its feet, as the Dock nods it. */
+  .mascot-stage {
+    position: relative;
+    display: block;
+    transform-origin: 50% 100%;
+  }
+
+  .mascot-prop {
+    position: absolute;
+    left: 0;
+    background-repeat: no-repeat;
+    background-size: 200% 100%;
+    image-rendering: pixelated;
+    opacity: 0;
+    pointer-events: none;
   }
 </style>

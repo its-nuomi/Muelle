@@ -19,6 +19,36 @@ mod app {
     // Like spike_mascot, this probe has no live Dock/interactive companion.
     pub(crate) fn companion_poke(_: crate::mascot::companion::Poke) {}
 }
+mod holiday {
+    use crate::gfx::Gfx;
+    use anyhow::Result;
+    use muelle_core::frame::DockEdge;
+    use windows::UI::Composition::{ContainerVisual, VisualCollection};
+
+    /// A menu has no Dock to decorate.
+    pub struct Holiday;
+
+    impl Holiday {
+        pub fn new(
+            _: &Gfx,
+            _: &VisualCollection,
+            _: &ContainerVisual,
+            _: (f32, f32),
+            _: DockEdge,
+            _: f32,
+        ) -> Result<Option<Self>> {
+            Ok(None)
+        }
+
+        pub fn apply(&self, _: (f32, f32), _: f32) -> Result<()> {
+            Ok(())
+        }
+
+        pub fn set_visible(&self, _: bool) -> Result<()> {
+            Ok(())
+        }
+    }
+}
 #[path = "../../../apps/dock/src/menu.rs"]
 mod menu;
 #[path = "../../../apps/dock/src/scene.rs"]

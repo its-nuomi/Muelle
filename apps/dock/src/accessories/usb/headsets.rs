@@ -36,8 +36,30 @@ pub fn read(model: Model, wire: &mut impl Wire) -> Result<Option<Reading>> {
         }
         Model::CloudAlpha => alpha(wire),
         Model::Cloud2Kingston => cloud2(wire),
+        Model::BlackSharkV3 => blackshark(wire),
         Model::ProX2 => centurion::read(wire),
         _ => anyhow::bail!("unexpected headset protocol"),
+    }
+}
+
+fn blackshark(wire: &mut impl Wire) -> Result<Option<Reading>> {
+    const HEADSET: u8 = 0x80;
+    const BATTERY: u8 = 0x21;
+    let mut request = [0; 64];
+    request[..11].copy_from_slice(&[2, 0, 0x60, 0, 0, 0, 4, 0, 0, HEADSET, BATTERY]);
+    request[62] = request[..62].iter().fold(0, |sum, byte| sum ^ byte);
+    // Byte 11 tells an answer (1) from what the dongle announces by itself (2).
+    let raw = checked(wire, &request, |raw| {
+        raw.len() >= 14 && raw[0] == 2 && raw[9..12] == [HEADSET, BATTERY, 1]
+    })?;
+    ensure!(raw[1] == 2 && raw[12] == 1, "BlackShark query rejected");
+    match raw[13] {
+        // The dongle answers for a headset that is off or out of range.
+        0xff => Ok(None),
+        level => {
+            ensure!(level <= 100, "invalid BlackShark battery level");
+            Ok(Some(reading(Some(level))))
+        }
     }
 }
 

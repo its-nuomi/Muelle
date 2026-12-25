@@ -1,5 +1,9 @@
 //! Three controlled curls: cached art and compositor keyframes, no frame timer.
-use super::{Character, Face, Gfx, sprite, workout_image};
+use super::{
+    Character, Gfx,
+    art::{Face, cells, shrink, workout_image},
+    sprite,
+};
 use anyhow::Result;
 use std::time::Duration;
 use windows::{
@@ -40,7 +44,7 @@ pub(crate) struct Rig {
 
 impl Rig {
     pub fn new(character: Character, size: (f32, f32), room: f32) -> Self {
-        let (columns, rows) = super::cells(character);
+        let (columns, rows) = cells(character);
         let (sx, sy) = (size.0 / columns as f32, size.1 / rows as f32);
         let (center, shoulders, grips, low, high, width, plate, arm) = match character {
             Character::Crab => (
@@ -252,7 +256,7 @@ impl Workout {
             let image = if (image.width, image.height) == (size.0 as u32, size.1 as u32) {
                 image
             } else {
-                super::shrink(
+                shrink(
                     &workout_image(character, face, 8),
                     size.0 as u32,
                     size.1 as u32,
@@ -474,7 +478,7 @@ mod tests {
             (Character::Girl, 19.0),
             (Character::Santa, 22.0),
         ] {
-            let (columns, rows) = super::super::cells(character);
+            let (columns, rows) = cells(character);
             for cell in [2.0, 3.0, 4.0, 5.0] {
                 let size = (columns as f32 * cell, rows as f32 * cell);
                 for room in [size.0, size.0 * 2.0, 800.0] {

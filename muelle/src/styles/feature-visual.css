@@ -1,0 +1,548 @@
+/* The pictures of the features page: small desktops drawn with the site's own
+   pieces. Their loops only move, scale and fade. */
+
+.fv {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 290px;
+  overflow: hidden;
+  isolation: isolate;
+  color: #fff;
+}
+
+.fv :is(i, em, u) {
+  font-style: normal;
+  text-decoration: none;
+}
+
+.fv-wall {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.fv-glass {
+  position: absolute;
+  bottom: 18px;
+  display: flex;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 19px;
+  background: var(--site-dock-glass-tint);
+  box-shadow:
+    0 12px 32px -10px rgb(0 0 0 / 0.4),
+    var(--site-dock-glass-rim);
+  -webkit-backdrop-filter: blur(12px) saturate(180%);
+  backdrop-filter: blur(12px) saturate(180%);
+}
+
+.fv-glass img {
+  width: 42px;
+  height: 42px;
+}
+
+/* The Dock: an unseen cursor passes over it. */
+.fv[data-scene="dock"] {
+  height: 340px;
+}
+
+.fv-magnify {
+  bottom: 44px;
+  gap: 14px;
+  padding: 11px 14px;
+  border-radius: 28px;
+}
+
+.fv-magnify > span {
+  transform-origin: 50% 100%;
+  animation: fv-magnify 6s calc(var(--i) * 0.16s) ease-in-out infinite;
+}
+
+.fv-magnify img {
+  width: clamp(26px, 6vw, 72px);
+  height: auto;
+}
+
+@keyframes fv-magnify {
+  0%,
+  26%,
+  100% {
+    transform: none;
+  }
+  13% {
+    transform: translateY(-6px) scale(1.55);
+  }
+}
+
+/* The cards */
+.fv-cards {
+  --icon: 54px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  width: 500px;
+  rotate: -4deg;
+}
+
+.fv-cards .dock-card.dock-card {
+  margin: 0;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.16),
+    0 14px 30px rgb(0 0 0 / 0.32);
+}
+
+/* A window that folds into its icon and comes back. */
+.fv-window {
+  position: absolute;
+  top: 34px;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  width: 250px;
+  height: 158px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #fffdf7;
+  transform-origin: 98px 204px;
+  animation: fv-genie 5.5s infinite;
+}
+
+.fv-window > span {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.fv-window i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff5f57;
+}
+
+.fv-window i:nth-child(2) {
+  background: #febc2e;
+}
+
+.fv-window i:nth-child(3) {
+  background: #28c840;
+}
+
+.fv-window b {
+  height: 9px;
+  border-radius: 5px;
+  background: rgb(0 0 0 / 0.14);
+}
+
+.fv-window b:last-child {
+  width: 60%;
+}
+
+@keyframes fv-genie {
+  0%,
+  34% {
+    clip-path: polygon(0 0, 100% 0, 100% 50%, 100% 100%, 0 100%, 0 50%);
+    transform: none;
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.6);
+  }
+  42% {
+    clip-path: polygon(0 0, 100% 0, 80% 50%, 48% 100%, 32% 100%, 16% 50%);
+    transform: scale(0.86, 1.08);
+    opacity: 1;
+  }
+  52%,
+  68% {
+    clip-path: polygon(10% 0, 80% 0, 60% 50%, 46% 100%, 34% 100%, 26% 50%);
+    transform: scale(0.08, 0.06);
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.2, 0.4, 0.4, 1);
+  }
+  78% {
+    clip-path: polygon(0 0, 100% 0, 80% 50%, 48% 100%, 32% 100%, 16% 50%);
+    transform: scale(0.86, 1.08);
+    opacity: 1;
+  }
+  88%,
+  100% {
+    clip-path: polygon(0 0, 100% 0, 100% 50%, 100% 100%, 0 100%, 0 50%);
+    transform: none;
+    opacity: 1;
+  }
+}
+
+/* The menu bar and its island */
+.fv-bar {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  padding: 0 14px;
+  background: rgb(0 0 0 / 0.28);
+  font-size: 12px;
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+}
+
+.fv-bar > span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Search */
+.fv-search {
+  width: min(400px, 88%);
+  padding: 6px;
+  border-radius: 20px;
+  background: rgb(28 30 34 / 0.72);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.16),
+    0 26px 50px rgb(0 0 0 / 0.4);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  backdrop-filter: blur(24px) saturate(170%);
+}
+
+.fv-search p {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 12px 11px;
+  font-size: 21px;
+}
+
+.fv-search p > span {
+  flex: 1;
+}
+
+.fv-search em {
+  opacity: 0.45;
+}
+
+.fv-search svg {
+  width: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.fv-search kbd {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.14);
+  font: 600 11px var(--font-sans);
+}
+
+.fv-result {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 12px;
+  border-radius: 13px;
+  font-size: 14px;
+}
+
+.fv-result.is-on {
+  background: #0a84ff;
+}
+
+.fv-result img {
+  width: 26px;
+  height: 26px;
+}
+
+.fv-result b {
+  flex: 1;
+  font-weight: 600;
+}
+
+.fv-result small {
+  opacity: 0.7;
+}
+
+/* Displays */
+.fv-displays {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.fv-displays > span {
+  position: relative;
+  display: block;
+  width: 88px;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 3px solid #101114;
+  border-radius: 9px;
+  box-shadow: 0 16px 30px rgb(0 0 0 / 0.5);
+}
+
+.fv-displays > span:nth-child(2) {
+  width: 140px;
+}
+
+.fv-displays img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.fv-displays i {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  translate: -50% 0;
+  border-radius: 5px;
+  background: rgb(20 22 26 / 0.6);
+}
+
+.fv-displays u {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: #5ac8fa;
+}
+
+.fv-displays u:nth-child(2) {
+  background: #ffcc00;
+}
+
+.fv-displays u:nth-child(3) {
+  background: #ff6482;
+}
+
+.fv-displays u:nth-child(4) {
+  background: #34c759;
+}
+
+/* Mascots: their postcards, a focus session, and themselves. */
+.fv-mail {
+  position: absolute;
+  top: 30px;
+  display: flex;
+}
+
+.fv-mail img {
+  width: 132px;
+  height: 99px;
+  margin: 0 -14px;
+  border: 5px solid #fbf3e2;
+  border-radius: 5px;
+  box-shadow: 0 12px 24px rgb(0 0 0 / 0.35);
+  image-rendering: pixelated;
+}
+
+.fv-mail img:nth-child(1) {
+  rotate: -9deg;
+}
+
+.fv-mail img:nth-child(2) {
+  z-index: 1;
+  translate: 0 -8px;
+}
+
+.fv-mail img:nth-child(3) {
+  rotate: 9deg;
+}
+
+.fv-focus {
+  position: absolute;
+  top: 154px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 99px;
+  background: rgb(20 20 24 / 0.82);
+  font-size: 13px;
+}
+
+.fv-focus i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: conic-gradient(#30d158 0 72%, rgb(255 255 255 / 0.25) 0);
+  mask: radial-gradient(closest-side, transparent 58%, #000 62%);
+}
+
+.fv-company {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 18px;
+  border-bottom: 18px solid rgb(20 22 26 / 0.55);
+}
+
+.fv-company i {
+  image-rendering: pixelated;
+  transform-origin: 50% 100%;
+  animation: fv-hop 3.4s ease-in-out infinite;
+}
+
+.fv-company i:nth-child(2) {
+  animation-delay: 0.5s;
+}
+
+.fv-company i:nth-child(3) {
+  animation-delay: 1s;
+}
+
+@keyframes fv-hop {
+  0%,
+  70%,
+  100% {
+    transform: none;
+  }
+  76% {
+    transform: scale(1.06, 0.92);
+  }
+  84% {
+    transform: translateY(-14px);
+  }
+  94% {
+    transform: scale(1.04, 0.95);
+  }
+}
+
+/* The switch: Muelle's Dock, or the taskbar. */
+.fv-switch {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 60px;
+  font-size: 22px;
+  font-weight: 700;
+  text-shadow: 0 1px 8px rgb(0 0 0 / 0.5);
+}
+
+.fv-switch i {
+  position: relative;
+  width: 62px;
+  height: 36px;
+  border-radius: 99px;
+  background: #30d158;
+  animation: fv-off 6s infinite;
+}
+
+.fv-switch i::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 29px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 5px rgb(0 0 0 / 0.3);
+  animation: fv-knob 6s infinite;
+}
+
+.fv[data-scene="safety"] .fv-glass {
+  animation: fv-leave 6s infinite;
+}
+
+.fv-taskbar {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 44px;
+  background: rgb(28 30 36 / 0.94);
+  transform: translateY(100%);
+  animation: fv-arrive 6s infinite;
+}
+
+.fv-taskbar img {
+  width: 24px;
+  height: 24px;
+}
+
+@keyframes fv-off {
+  50%,
+  92% {
+    background: rgb(120 120 128 / 0.75);
+  }
+  46%,
+  96% {
+    background: #30d158;
+  }
+}
+
+@keyframes fv-knob {
+  46%,
+  96% {
+    transform: none;
+  }
+  50%,
+  92% {
+    transform: translateX(-26px);
+  }
+}
+
+@keyframes fv-leave {
+  47%,
+  98% {
+    transform: none;
+  }
+  54%,
+  91% {
+    transform: translateY(100px);
+  }
+}
+
+@keyframes fv-arrive {
+  50%,
+  96% {
+    transform: translateY(100%);
+  }
+  57%,
+  89% {
+    transform: none;
+  }
+}
+
+@media (max-width: 639px) {
+  .fv[data-scene="dock"] {
+    height: 220px;
+  }
+
+  .fv-magnify {
+    gap: 6px;
+    padding: 7px 9px;
+    border-radius: 18px;
+  }
+
+  .fv-cards {
+    --icon: 40px;
+    gap: 11px;
+    width: 350px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fv *,
+  .fv *::after {
+    animation: none !important;
+  }
+
+  .fv-magnify > span:nth-child(5) {
+    transform: translateY(-6px) scale(1.3);
+  }
+}

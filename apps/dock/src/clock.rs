@@ -10,6 +10,9 @@ use muelle_shell::system;
 use windows::{UI::Composition::ContainerVisual, core::w};
 use windows_numerics::Vector2;
 
+/// The smallest letter of a side Dock's date, on a card 48 units wide.
+const SMALLEST: f32 = 9.0;
+
 /// The clock as it reads now.
 pub struct Face {
     time: String,
@@ -38,6 +41,12 @@ impl Face {
     }
 }
 
+/// The font that brings a line `width` wide at `font` into `room`; `None` if
+/// it fits as it is.
+fn smaller_font(font: f32, width: f32, room: f32) -> Option<f32> {
+    (width > room).then(|| (font * room / width).max(SMALLEST))
+}
+
 impl Paint for Face {
     fn paint(&self, gfx: &Gfx, key: Key, root: &ContainerVisual, size: Vector2) -> Result<()> {
         let (width, height) = (size.X, size.Y);
@@ -50,10 +59,24 @@ impl Paint for Face {
             gfx.text_brush_fitted(text, u, font, bold, ink, room)
         };
         let time = fit(&self.time, if compact { 15.0 } else { 21.0 }, true)?;
+        // Under the time on a side Dock, each line has the card's whole width:
+        // as large as fits it, up to nearly the time's size (issue #331). A
+        // long month ("30 sept") gets smaller letters instead of an ellipsis.
+        let line = |text: &str, wide: f32, narrow: f32| {
+            if !compact {
+                return fit(text, wide, false);
+            }
+            let room = (width - 4.0 * u).max(1.0);
+            let drawn = gfx.text_brush_sized(text, u, narrow, false, ink)?;
+            match smaller_font(narrow, drawn.width, room) {
+                None => Ok(drawn),
+                Some(font) => gfx.text_brush_fitted(text, u, font, false, ink, room),
+            }
+        };
         let marker = (!self.marker.is_empty())
-            .then(|| fit(&self.marker, if compact { 9.0 } else { 10.0 }, false))
+            .then(|| line(&self.marker, 10.0, 12.0))
             .transpose()?;
-        let date = fit(&self.date, if compact { 10.0 } else { 11.0 }, false)?;
+        let date = line(&self.date, 11.0, 13.0)?;
         let gap = 1.0 * u;
         if compact {
             // Stacked and centred: time, then the marker, then the date.
@@ -61,7 +84,7 @@ impl Paint for Face {
             let total: f32 = lines.iter().flatten().map(|line| line.height).sum::<f32>()
                 + gap * (lines.iter().flatten().count() - 1) as f32;
             let mut y = ((height - total) / 2.0).max(0.0);
-            for (line, opacity) in [(Some(time), 1.0), (marker, 0.8), (Some(date), 0.78)] {
+            for (line, opacity) in [(Some(time), 1.0), (marker, 0.9), (Some(date), 0.9)] {
                 if let Some(line) = line {
                     let (x, h) = (((width - line.width) / 2.0).max(0.0), line.height);
                     label(gfx, root, line, x, y, opacity)?;
@@ -99,7 +122,7 @@ impl Paint for Face {
 
 #[cfg(test)]
 mod tests {
-    use super::Face;
+    use super::{Face, SMALLEST, smaller_font};
     use crate::{
         appearance::{Look, Material},
         gfx::Gfx,
@@ -114,8 +137,15 @@ mod tests {
         },
     };
 
-    /// Draws the four clocks (wide and narrow, dark and light) at the top
-    /// left of the screen; with `MUELLE_CLOCK_SHOT` set they stay a moment
+    #[test]
+    fn a_long_line_gets_smaller_letters_down_to_a_readable_size() {
+        assert_eq!(smaller_font(13.0, 40.0, 44.0), None);
+        assert_eq!(smaller_font(13.0, 52.0, 44.0), Some(11.0));
+        assert_eq!(smaller_font(13.0, 200.0, 44.0), Some(SMALLEST));
+    }
+
+    /// Draws the clocks (wide, narrow, and narrow with a 12-hour marker and a
+    /// long month; dark and light) at the top left of the screen; with `MUELLE_CLOCK_SHOT` set they stay a moment
     /// to be captured.
     #[test]
     #[ignore = "native: draws on screen"]
@@ -133,7 +163,7 @@ mod tests {
         let mut cards = Vec::new();
         let mut x = 40;
         for light in [false, true] {
-            for compact in [false, true] {
+            for (compact, long) in [(false, false), (true, false), (true, true)] {
                 let (width, height) = if compact { (48.0, 72.0) } else { (105.6, 48.0) };
                 let bounds = RECT {
                     left: x,
@@ -161,7 +191,12 @@ mod tests {
                     temperature_unit: Default::default(),
                     style: Default::default(),
                 };
-                let face = Face::now(compact);
+                let mut face = Face::now(compact);
+                if long {
+                    face.time = "12:48".into();
+                    face.marker = "p. m.".into();
+                    face.date = "30 sept".into();
+                }
                 assert!(!face.time.is_empty() && !face.date.is_empty());
                 cards.push(Card::new(&gfx, key, &face)?);
             }

@@ -2,7 +2,7 @@ export const site = {
   name: "Muelle",
   tagline: "The macOS Dock, made for Windows.",
   description:
-    "Free, open-source macOS dock for Windows 11 and 10 in Rust. 3.1 MB idle RAM, 0% CPU, Genie effect, top menu bar, Spotlight search and AI usage.",
+    "Free, open-source macOS dock and Mac-style taskbar for Windows 11 and 10. Genie effect, menu bar, Spotlight and Launchpad, at 3.1 MB RAM and 0% CPU idle.",
   url: "https://muelle.crafter.run",
   ogImage: "/og-image.png",
   ogImageWidth: 1200,
@@ -19,6 +19,10 @@ export const site = {
   keywords: [
     "macOS dock for Windows",
     "Mac dock for Windows 11",
+    "Mac taskbar for Windows",
+    "Mac style taskbar for Windows 11",
+    "make Windows 11 look like macOS",
+    "Launchpad and Spotlight for Windows",
     "Windows 11 dock",
     "Windows 10 dock",
     "free macOS dock Windows",

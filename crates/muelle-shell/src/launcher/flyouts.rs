@@ -64,6 +64,19 @@ pub(super) fn is_start_host(window: HWND) -> bool {
     shell_window(window, start_host)
 }
 
+/// Search's own window, in SearchHost, which typing in Start hands over to.
+pub(super) fn is_search_host(window: HWND) -> bool {
+    shell_window(window, search_host)
+}
+
+fn search_host(class: &str, image: &str) -> bool {
+    class == "Windows.UI.Core.CoreWindow"
+        && Path::new(image)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("SearchHost.exe"))
+}
+
 fn start_host(class: &str, image: &str) -> bool {
     class == "Windows.UI.Core.CoreWindow"
         && Path::new(image)

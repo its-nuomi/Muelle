@@ -1,10 +1,10 @@
 use super::*;
 use super::{
     claude::parse_claude,
-    clients::console_image,
+    clients::{ActiveClients, console_image},
     codex::{parse_codex, parse_local_codex},
-    gemini::{parse_antigravity, parse_antigravity_legacy, parse_gemini},
-    monitor::merge,
+    gemini::{agy_executable, parse_antigravity, parse_antigravity_legacy, parse_gemini},
+    monitor::{ANTIGRAVITY_REFRESH_INTERVAL, RefreshPlan, merge, plan_refresh},
     opencode::{opencode_auth_path, opencode_key, opencode_token, parse_opencode},
     zai::{parse_zai, zai_key, zai_token},
 };
@@ -272,6 +272,156 @@ fn antigravity_only_reports_measured_gemini_buckets() {
 }
 
 #[test]
+fn antigravity_cli_json_reports_measured_gemini_buckets_and_rejects_errors() {
+    let windows = parse_antigravity(&json!({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.7255, "reset_time": "2026-12-30T03:32:50Z"},
+                            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.9802, "reset_time": "2026-12-24T16:57:16Z"},
+                            {"id": "gemini-missing", "window": "5h"}
+                        ]
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {"id": "3p-5h", "window": "5h", "remaining_fraction": 0.1}
+                        ]
+                    }
+                ]
+            }
+        }
+    }));
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].title(), "5 h");
+    assert_eq!(windows[0].used_percent, 2);
+    assert!(windows[0].resets_at.is_some());
+    assert_eq!(windows[1].title(), "7 d");
+    assert_eq!(windows[1].used_percent, 27);
+    assert!(windows[1].resets_at.is_some());
+
+    let failed = parse_antigravity(&json!({
+        "status": "ERROR",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {"name": "Gemini Models", "buckets": [
+                        {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5}
+                    ]}
+                ]
+            }
+        }
+    }));
+    assert!(failed.is_empty());
+}
+
+#[test]
+fn antigravity_cli_executable_prefers_path_and_falls_back_to_local_app_data() -> anyhow::Result<()>
+{
+    let root = env::temp_dir().join(format!(
+        "muelle-agy-path-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let result = (|| -> anyhow::Result<()> {
+        let local = root.join("local");
+        let fallback = local.join("agy\\bin\\agy.exe");
+        fs::create_dir_all(
+            fallback
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("missing fallback parent"))?,
+        )?;
+        fs::write(&fallback, b"")?;
+
+        assert_eq!(agy_executable(None, Some(&local)), Some(fallback.clone()));
+        assert_eq!(agy_executable(None, Some(Path::new("relative"))), None);
+
+        let path_dir = root.join("path-bin");
+        fs::create_dir_all(&path_dir)?;
+        let from_path = path_dir.join("agy.exe");
+        fs::write(&from_path, b"")?;
+        let joined = env::join_paths([&path_dir])?;
+        assert_eq!(
+            agy_executable(Some(joined.as_os_str()), Some(&local)),
+            Some(from_path)
+        );
+        Ok(())
+    })();
+    fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn antigravity_refreshes_at_lower_cadence_without_blocking_other_providers() {
+    let mut agy_only = ActiveClients::default();
+    agy_only.providers.0[Provider::Gemini as usize] = true;
+    agy_only.antigravity = true;
+
+    let mut both = agy_only;
+    both.providers.0[Provider::Codex as usize] = true;
+
+    let five_min = std::time::Duration::from_secs(5 * 60);
+    let antigravity = RefreshPlan {
+        providers: agy_only.providers,
+        antigravity: true,
+    };
+    let mut codex = RefreshPlan::default();
+    codex.providers.0[Provider::Codex as usize] = true;
+
+    // First detection of Antigravity runs immediately.
+    assert_eq!(
+        plan_refresh(agy_only, ActiveClients::default(), None, None, false),
+        antigravity
+    );
+
+    // At 5 minutes, Antigravity alone stays idle until its lower cadence elapses.
+    assert_eq!(
+        plan_refresh(agy_only, agy_only, Some(five_min), Some(five_min), false),
+        RefreshPlan::default()
+    );
+
+    // Manual refresh always queries Antigravity immediately.
+    assert_eq!(
+        plan_refresh(agy_only, agy_only, Some(five_min), Some(five_min), true),
+        antigravity
+    );
+
+    // When Codex is also running, the 5-minute refresh skips Antigravity.
+    assert_eq!(
+        plan_refresh(both, both, Some(five_min), Some(five_min), false),
+        codex
+    );
+
+    // Opening Codex while Antigravity is already fresh does not re-query Antigravity.
+    assert_eq!(
+        plan_refresh(both, agy_only, Some(five_min), Some(five_min), false),
+        codex
+    );
+
+    // Once the Antigravity interval elapses, both refresh together.
+    assert_eq!(
+        plan_refresh(
+            both,
+            both,
+            Some(five_min),
+            Some(ANTIGRAVITY_REFRESH_INTERVAL),
+            false,
+        ),
+        RefreshPlan {
+            providers: both.providers,
+            antigravity: true,
+        }
+    );
+}
+
+#[test]
 fn antigravity_ide_uses_model_quota_without_inventing_cadence() {
     let windows = parse_antigravity_legacy(&json!({"userStatus": {
         "cascadeModelConfigData": {"clientModelConfigs": [
@@ -286,6 +436,69 @@ fn antigravity_ide_uses_model_quota_without_inventing_cadence() {
     assert_eq!(windows[0].used_percent, 60);
     assert_eq!(windows[1].title(), "Flash");
     assert_eq!(windows[1].used_percent, 10);
+}
+
+#[test]
+fn closing_another_provider_while_antigravity_is_fresh_updates_active_state() {
+    let monitor = Monitor::new(0, 0);
+
+    let mut both = ActiveClients::default();
+    both.providers.0[Provider::Gemini as usize] = true;
+    both.providers.0[Provider::Codex as usize] = true;
+    both.antigravity = true;
+
+    let mut agy_only = ActiveClients::default();
+    agy_only.providers.0[Provider::Gemini as usize] = true;
+    agy_only.antigravity = true;
+
+    let now = std::time::Instant::now();
+    monitor.last_started.set(Some(now));
+    monitor.last_antigravity_started.set(Some(now));
+    monitor.last_active.set(both);
+    {
+        let mut stored = monitor
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stored.providers[Provider::Gemini as usize] = ready(vec![Window {
+            label: None,
+            minutes: 300,
+            used_percent: 12,
+            resets_at: None,
+        }]);
+        stored.providers[Provider::Gemini as usize].antigravity = true;
+    }
+    *monitor
+        .clients
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = (agy_only, Some(now));
+
+    // Closing Codex while Antigravity is still within its 15-minute window
+    // must not spawn a worker, yet still record the client transition without
+    // clearing Antigravity's measured reading.
+    monitor.refresh(false);
+    assert!(!monitor.is_refreshing());
+    assert!(monitor.last_active.get() == agy_only);
+    assert_eq!(
+        monitor.snapshot().get(Provider::Gemini).compact_text(),
+        "12%"
+    );
+
+    let mut codex = RefreshPlan::default();
+    codex.providers.0[Provider::Codex as usize] = true;
+
+    // Reopening Codex before the 5-minute interval is now recognized as a
+    // client change and refreshes Codex without re-querying Antigravity early.
+    assert_eq!(
+        plan_refresh(
+            both,
+            monitor.last_active.get(),
+            Some(std::time::Duration::from_secs(60)),
+            Some(std::time::Duration::from_secs(60)),
+            false,
+        ),
+        codex
+    );
 }
 
 #[test]

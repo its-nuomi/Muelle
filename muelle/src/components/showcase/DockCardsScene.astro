@@ -1,0 +1,75 @@
+---
+import { Image } from "astro:assets";
+import fileExplorer from "@/assets/icons/file-explorer.webp";
+import microsoftStore from "@/assets/icons/microsoft-store.webp";
+import windowsTerminal from "@/assets/icons/windows-terminal.webp";
+import DockCard from "@/components/dock/DockCard.astro";
+import Section from "@/components/layout/Section.astro";
+import SectionIntro from "@/components/showcase/SectionIntro.astro";
+import { type DockCardInfo, dockCards, dockCardsIntro } from "@/data/dock-cards";
+import { desktop01 as wallpaper } from "@/data/wallpapers";
+import "@/styles/showcase.css";
+
+const apps = [
+  { icon: fileExplorer, open: true },
+  { icon: microsoftStore, open: false },
+  { icon: windowsTerminal, open: true },
+];
+const places: { name: "air" | "dock"; cards: DockCardInfo[] }[] = [
+  { name: "air", cards: dockCards.filter(({ docked }) => !docked) },
+  { name: "dock", cards: dockCards.filter(({ docked }) => docked) },
+];
+---
+
+<Section id="cards">
+  <SectionIntro {...dockCardsIntro} />
+
+  <div class="cards-stage" data-cards data-r>
+    <Image src={wallpaper} alt="" class="cards-wall" widths={[640, 1280]} sizes="(min-width: 1200px) 1140px, 100vw" />
+    {
+      places.map(({ name, cards }) => {
+        const list = cards.map(({ kind, label, span }, order) => (
+          <li class="widget" data-widget={kind} data-label={label} data-span={span} style={`--order: ${order}`}>
+            <div class="widget-float">
+              <DockCard kind={kind} id={`scene-${kind}`} />
+            </div>
+            <span class="widget-name">{label}</span>
+            <button type="button" class="widget-badge" data-badge />
+          </li>
+        ));
+        return name === "air" ? (
+          <ul class="cards-air" data-cards-air aria-label="Cards to add to the Dock" role="list">
+            {list}
+          </ul>
+        ) : (
+          <div class="cards-shelf">
+            <div class="cards-glass" data-cards-glass />
+            <ul class="cards-dock" data-cards-dock aria-label="Cards in the Dock" role="list">
+              {apps.map(({ icon, open }) => (
+                <li class="cards-app" data-cards-app aria-hidden="true">
+                  <Image src={icon} alt="" />
+                  {open && <i />}
+                </li>
+              ))}
+              {list}
+            </ul>
+          </div>
+        );
+      })
+    }
+    <p class="sr-only" aria-live="polite" data-cards-says></p>
+  </div>
+</Section>
+
+<script>
+  import { initClock } from "@/scripts/clock";
+  import { initDockCards } from "@/scripts/dock-cards";
+  import { initReveal } from "@/scripts/reveal";
+
+  const section = document.querySelector<HTMLElement>("#cards");
+  if (section) {
+    initReveal(section);
+    initClock();
+    initDockCards(section);
+  }
+</script>

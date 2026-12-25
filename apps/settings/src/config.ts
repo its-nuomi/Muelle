@@ -5,14 +5,17 @@ export type Language =
   | "es"
   | "en"
   | "fr"
+  | "de"
   | "zh"
+  | "zh-TW"
   | "hi"
   | "ar"
   | "bn"
   | "pt"
   | "ru"
   | "ko"
-  | "fa";
+  | "fa"
+  | "tr";
 export type IslandStyle = "notch" | "bubble";
 export type PlayerStyle = "classic" | "card";
 export type IslandPosition = "left" | "center" | "right";
@@ -20,13 +23,15 @@ export type IslandPosition = "left" | "center" | "right";
 export type UsageGrouping = "together" | "capsules";
 /** What the menu bar clock shows. */
 export type ClockFormat = "full" | "day" | "time";
+/** When the bar moves on to the next of the user's phrases. */
+export type QuoteChange = "never" | "hourly" | "daily";
 /** How a quota's percentage is drawn. */
 export type UsageGauge = "classic" | "ring" | "border";
 export type GenieSpeed = "normal" | "fast" | "faster";
 /** Which apps open their window previews while hovered. */
 export type WindowPreviews = "always" | "multiple" | "never";
 /** A card at the Dock's end, after the apps. */
-export type DockWidget = "weather" | "clock";
+export type DockWidget = "weather" | "clock" | "media" | "usage" | "monitor" | "shelf" | "quote" | "status";
 export type MascotCharacter =
   | "crab"
   | "cat"
@@ -45,6 +50,10 @@ export type DockHidingMode = "visible" | "automatic" | "intelligent";
 export type IconTileStyle = "light" | "dark" | "tinted";
 /** Icons as they are, or on tiles (`iconTiles`), on the Dock and Launchpad. */
 export type IconStyle = "original" | IconTileStyle;
+/** File Explorer on the Dock: Windows' icon or macOS's Finder. */
+export type ExplorerIcon = "native" | "finder";
+/** Start on the Dock: the logo on a blue tile, or the logo alone. */
+export type StartIcon = "tile" | "logo";
 /** `auto` follows Windows' light or dark mode. */
 export type Appearance =
   | "auto"
@@ -156,6 +165,8 @@ export interface Config {
   /** Every app, folder and the Trash on the same rounded tile (#195). */
   iconTiles?: boolean;
   iconTileStyle?: IconTileStyle;
+  explorerIcon?: ExplorerIcon;
+  startIcon?: StartIcon;
   /** `#rrggbb` for tinted tiles; empty follows Windows' accent. */
   iconTint?: string;
   /** Tiles chosen by hand from an icon's menu: `#rrggbb`, or `none` to keep
@@ -202,8 +213,21 @@ export interface Config {
   weatherStyle?: WeatherStyle;
   /** The time and date in the Dock, beside the weather (issue #159). */
   dockClock?: boolean;
+  /** A Now Playing media card in the Dock (issue #314). */
+  dockMusic?: boolean;
+  dockUsage?: boolean;
+  /** Live system monitor card (CPU, RAM, network speed) in the Dock (issue #314). */
+  dockSystemMonitor?: boolean;
+  /** Compact system status controls card in the Dock (issue #314). */
+  dockStatus?: boolean;
+  /** A card that keeps copies of the files dropped on it (issue #314). */
+  dockShelf?: boolean;
+  /** One of the user's own phrases as a card. */
+  dockQuote?: boolean;
   /** The cards' order, as dragged in the Dock. */
   dockWidgetOrder?: string[];
+  /** The menu bar's tray icons, as dragged there. */
+  menuBarTrayOrder?: string[];
   weatherTemperatureUnit?: WeatherTemperatureUnit;
   weatherLocation?: WeatherLocation | null;
   weatherAutoCity?: WeatherCity | null;
@@ -236,6 +260,11 @@ export interface Config {
   menuBarIconSpacing?: number;
   menuBarClockFormat?: ClockFormat;
   menuBarClockSize?: number;
+  /** One of the user's own phrases beside the bar's status icons. */
+  menuBarQuote?: boolean;
+  /** The phrases, for the bar and the Dock's card. */
+  quotes?: string[];
+  quoteChange?: QuoteChange;
   /** The two AI spacings below apply; off, the bar keeps its own. */
   menuBarUsageManualSpacing?: boolean;
   /** Pixels between one AI and the next. */
@@ -251,6 +280,8 @@ export interface Config {
   menuBarIslandDarkPopups?: boolean;
   /** Claude Code notices in the bar; off by default, installs its hooks. */
   menuBarIslandAiNotices?: boolean;
+  /** Files dropped on the island are kept as copies to drag elsewhere; off by default. */
+  menuBarShelf?: boolean;
   showIndicators: boolean;
   showRecents: boolean;
   /** A divider between pinned apps and running apps that are not pinned. */
@@ -273,6 +304,7 @@ export interface Config {
   search: SearchConfig;
   menuBarCircle?: boolean;
   menuBarCircleMenu?: boolean;
+  menuBarCircleExtraActions?: boolean;
   menuBarIcon?: MenuBarIcon;
   menuBarIconFile?: string | null;
 }

@@ -18,6 +18,7 @@ windows = { workspace = true, features = [
     "Foundation",
     "Wdk_System_Threading",
     "Networking_Connectivity",
+    "UI_Notifications",
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Globalization",

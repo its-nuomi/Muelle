@@ -35,6 +35,21 @@ pub enum ClockFormat {
     Time,
 }
 
+/// When the menu bar moves on to the next of the user's phrases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuoteChange {
+    /// Only when another one is chosen in its menu.
+    #[default]
+    Never,
+    Hourly,
+    Daily,
+}
+
+/// How many phrases are kept, and how many characters of each.
+pub const MAX_QUOTES: usize = 6;
+pub const MAX_QUOTE_CHARS: usize = 80;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UsageGauge {

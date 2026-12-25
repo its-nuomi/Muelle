@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use super::{App, COMPANION_TIMER};
+use super::{App, COMPANION_TIMER, Outside};
 use crate::mascot::{
     Place,
     companion::{Companion, Entrance, Next, Poke},
@@ -14,10 +14,7 @@ use crate::mascot::{
 /// The pointer came over the companion or clicked it (see
 /// `mascot::companion::create_hit_window`).
 pub(crate) fn companion_poke(poke: Poke) {
-    super::with_app("mascota", |app| {
-        app.poke_companion(poke);
-        Ok(())
-    });
+    super::with_app_then("mascota", |app| Ok(app.poke_companion(poke)));
 }
 
 #[derive(Default)]
@@ -41,6 +38,8 @@ pub(super) struct State {
 
 /// Between two visits to the menu bar.
 const TRIP_EVERY: Duration = Duration::from_secs(90);
+/// The same while it carries an unopened postcard: every round.
+const MAIL_TRIP_EVERY: Duration = Duration::from_secs(40);
 
 impl App {
     pub(super) fn suspend_companion(&mut self) {
@@ -73,12 +72,13 @@ impl App {
     /// The existing render path gives immediate hide/show and geometry updates.
     pub(super) fn sync_companion(&mut self) {
         let wanted = self.config.mascot
-            && self.config.mascot_always_visible
+            // Without it, it still comes out to hand its postcard over.
+            && (self.config.mascot_always_visible || self.focusing() || self.postcard_waiting())
             && !self.companion.locked
             && !self.fullscreen
             && self.mascot.is_none()
             && !self.menu_open
-            && self.weather.popup.is_none();
+            && !self.card_popup_open();
         if self.switching {
             if wanted {
                 self.pause_companion();
@@ -177,8 +177,12 @@ impl App {
             return;
         }
         let entrance = std::mem::take(&mut self.companion.entrance);
+        let working = self.focusing();
+        let mail = !working && self.postcard_waiting();
         let built = (|| -> anyhow::Result<_> {
             let mut view = Companion::new(&self.gfx, character, place, scale, entrance, owner)?;
+            view.carry(&self.gfx, mail)?;
+            view.work(&self.gfx, working)?;
             let delay = view.set_motion(companion_motion())?;
             Ok((view, delay))
         })();
@@ -334,7 +338,13 @@ impl App {
             .companion
             .next_trip
             .get_or_insert_with(|| Instant::now() + TRIP_EVERY);
+        // Between two acts: midnight brings the next one.
+        let working = self.focusing();
+        // Its postcard waits until the work is done.
+        let mail = !working && self.postcard_waiting();
         let result = self.companion.view.as_mut().map(|view| {
+            view.carry(&self.gfx, mail)?;
+            view.work(&self.gfx, working)?;
             view.set_trip_due(Instant::now() >= next_trip);
             view.advance(&self.gfx)
         });
@@ -349,13 +359,23 @@ impl App {
         Ok(())
     }
 
-    fn poke_companion(&mut self, poke: Poke) {
+    fn poke_companion(&mut self, poke: Poke) -> Option<Outside> {
         if self.companion.paused_at.is_some() || self.switching {
-            return;
+            return None;
         }
-        let Some(view) = &mut self.companion.view else {
-            return;
-        };
+        let view = self.companion.view.as_mut()?;
+        if poke == Poke::Menu {
+            let (spot, scale) = (view.stands_at()?, view.scale());
+            return Some(self.mascot_menu(spot, scale));
+        }
+        if let Some(spot) = view.hands_over().filter(|_| poke == Poke::Click) {
+            let scale = view.scale();
+            if let Err(error) = self.open_postcard(spot, scale) {
+                crate::recovery::graphics_error(&error);
+                muelle_shell::log::line(&format!("abrir la postal: {error:#}"));
+            }
+            return None;
+        }
         match view.react(&self.gfx, poke) {
             // Its next act waits until the reaction is over.
             Ok(Some(time)) => {
@@ -367,6 +387,7 @@ impl App {
             Ok(None) => {}
             Err(error) => self.companion_failed(&error),
         }
+        None
     }
 
     /// It left the dock for the menu bar, or the bar for the dock: it shows
@@ -379,7 +400,12 @@ impl App {
                 .is_some_and(|bar| bar.walkway().is_some());
         if !to_bar {
             // Back from the bar, or no room there: the next visit later.
-            self.companion.next_trip = Some(Instant::now() + TRIP_EVERY);
+            let wait = if self.postcard_waiting() {
+                MAIL_TRIP_EVERY
+            } else {
+                TRIP_EVERY
+            };
+            self.companion.next_trip = Some(Instant::now() + wait);
         }
         self.companion.on_bar = to_bar;
         self.companion.entrance = Entrance::Arrive;
@@ -428,7 +454,7 @@ impl App {
     }
 }
 
-fn companion_motion() -> bool {
+pub(super) fn companion_motion() -> bool {
     muelle_shell::system::animations_enabled() && !muelle_shell::system::energy_saver_on()
 }
 

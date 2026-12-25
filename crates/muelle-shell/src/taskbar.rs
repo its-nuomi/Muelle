@@ -153,6 +153,30 @@ fn state_file() -> PathBuf {
         .join("taskbar-original")
 }
 
+/// Whether Windows aligns Start to the left: always on Windows 10; on Windows
+/// 11, when the user chose it over the default, centred.
+pub(crate) fn is_left_aligned() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    if !crate::system::is_windows_11() {
+        return true;
+    }
+    let mut value = 1u32;
+    let mut bytes = size_of::<u32>() as u32;
+    // SAFETY: `value` and `bytes` describe a valid buffer; read-only query.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
+            w!("TaskbarAl"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut bytes),
+        )
+    };
+    read.is_ok() && value == 0
+}
+
 /// Hides the taskbar on all monitors.
 ///
 /// Idempotent; can be called again after Explorer restarts or Windows redraws
@@ -211,6 +235,9 @@ fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
         }
     }
     remember(preference);
+    if !autohide {
+        crate::desktop_icons::hold();
+    }
     if !autohide && !set_autohide(true) {
         return false;
     }
@@ -253,6 +280,9 @@ pub fn give_back() -> bool {
         // auto-hide is still the dock's, a running dock would take it over
         // again and could read that auto-hide as the user's.
         if let Some(original) = saved.or_else(remembered) {
+            if autohide_enabled() != Some(original) {
+                crate::desktop_icons::hold();
+            }
             restored &= set_autohide(original);
         }
         for hwnd in bars {

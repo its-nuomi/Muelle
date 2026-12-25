@@ -6,18 +6,18 @@
 }
 
 @theme {
-  --color-bg: #f5f3ec;
-  --color-card: #fbfaf6;
-  --color-fg: #14110f;
-  --color-mute: #6b675e;
-  --color-line: #dcd8cc;
+  --color-bg: #0c0e0f;
+  --color-card: #141719;
+  --color-fg: #f2f1ec;
+  --color-mute: #9a978d;
+  --color-line: #26292b;
   /* 0.46 keeps the ghost half of a heading at 3.1:1 on --bg: still clearly secondary,
      but large text meets the 3:1 floor instead of 2.4:1. */
-  --color-dim: rgb(20 17 15 / 0.46);
+  --color-dim: rgb(242 241 236 / 0.56);
   --color-primary: #f97c03;
   --color-primary-end: #f9cd5a;
   --color-ink: #06161c;
-  --color-signal: #994900;
+  --color-signal: #f9cd5a;
   --color-amber: #ffb547;
 }
 
@@ -69,21 +69,9 @@
   border-radius: 50%;
 }
 
-/* Theme variables live in Tailwind's `theme` layer, so an unlayered override wins without `!important`. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #0c0e0f;
-    --color-card: #141719;
-    --color-fg: #f2f1ec;
-    --color-mute: #9a978d;
-    --color-line: #26292b;
-    --color-dim: rgb(242 241 236 / 0.56);
-    --color-signal: #f9cd5a;
-  }
-}
-
 @layer base {
   html {
+    color-scheme: dark;
     scroll-behavior: smooth;
     scroll-padding-top: 5rem;
   }

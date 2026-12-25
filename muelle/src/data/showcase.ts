@@ -90,7 +90,7 @@ export const anatomy: AnatomyGroup[] = [
 export const customizeIntro = {
   eyebrow: "Settings",
   title: "Make it yours.",
-  lead: "Adjust your Dock’s size, spacing and animation speed. Available in 8 languages; try them in the preview.",
+  lead: "Size, spacing, speed. In 14 languages; try some in the preview.",
 } as const;
 
 /** The preview dock in the Customize scene. */
@@ -109,6 +109,15 @@ export const previewDockItems: {
 
 /** Shared decorative docks keep their existing icon list. */
 export const previewIcons: ImageMetadata[] = previewDockItems.map(({ icon }) => icon);
+
+/** The reversible scene stays readable in small mockups, especially on phones. */
+export const reversibleIcons: ImageMetadata[] = [
+  previewDockItems[0].icon,
+  previewDockItems[2].icon,
+  previewDockItems[4].icon,
+  previewDockItems[5].icon,
+  previewDockItems[6].icon,
+];
 
 /** Same defaults as the app (`crates/muelle-config`). */
 export const settingsDefaults = {

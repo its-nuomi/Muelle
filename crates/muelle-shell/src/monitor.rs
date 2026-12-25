@@ -181,7 +181,8 @@ fn network_bytes() -> Option<(u64, u64)> {
 
 /// A network speed as the bar shows it, at most 4 characters plus the
 /// unit: "0 KB/s", "850 KB/s", "1.2 MB/s", "35 MB/s", "1.1 GB/s". `comma`
-/// writes the decimal mark as a comma (Spanish, French, Portuguese, Russian).
+/// writes the decimal mark as a comma (Spanish, French, German, Portuguese, Russian,
+/// Turkish).
 #[must_use]
 pub fn format_rate(bytes_per_second: u64, comma: bool) -> String {
     const KB: f64 = 1024.0;

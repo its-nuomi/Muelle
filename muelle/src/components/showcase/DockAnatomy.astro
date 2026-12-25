@@ -32,11 +32,22 @@ const columns: (AnatomyGroup | "divider")[] = anatomy.flatMap((group) =>
                     </span>
                   ) : tile.kind === "start" ? (
                     <span class="anatomy-tile anatomy-start" role="img" aria-label="Start">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <rect x="2" y="2" width="9.5" height="9.5" rx="1.2" />
-                        <rect x="12.5" y="2" width="9.5" height="9.5" rx="1.2" />
-                        <rect x="2" y="12.5" width="9.5" height="9.5" rx="1.2" />
-                        <rect x="12.5" y="12.5" width="9.5" height="9.5" rx="1.2" />
+                      <svg viewBox="0 0 9.25 9.25" aria-hidden="true">
+                        <defs>
+                          <radialGradient id="anatomy-start-logo-grey" cx="4.625" cy="4.625" r="4.625" gradientUnits="userSpaceOnUse">
+                            <stop stop-color="#cdcdcf" />
+                            <stop offset=".430686" stop-color="#c7c7c9" />
+                            <stop offset="1" stop-color="#d7d7d7" />
+                          </radialGradient>
+                          <linearGradient id="anatomy-start-logo-lit" x1=".625" y1=".625" x2="4.625" y2="4.625" gradientUnits="userSpaceOnUse">
+                            <stop offset=".514473" stop-color="#fff" />
+                            <stop offset=".870412" stop-color="#ccccce" />
+                          </linearGradient>
+                        </defs>
+                        <rect width="4.42" height="4.42" fill="url(#anatomy-start-logo-lit)" />
+                        <rect x="4.83" width="4.42" height="4.42" fill="url(#anatomy-start-logo-grey)" />
+                        <rect y="4.83" width="4.42" height="4.42" fill="url(#anatomy-start-logo-grey)" />
+                        <rect x="4.83" y="4.83" width="4.42" height="4.42" fill="url(#anatomy-start-logo-grey)" />
                       </svg>
                     </span>
                   ) : (

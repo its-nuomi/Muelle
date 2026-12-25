@@ -1,5 +1,4 @@
 import type { ImageMetadata } from "astro";
-import downloads from "@/assets/icons/downloads.webp";
 import fileExplorer from "@/assets/icons/file-explorer.webp";
 import microsoftPhotos from "@/assets/icons/microsoft-photos.webp";
 import microsoftStore from "@/assets/icons/microsoft-store.webp";
@@ -15,7 +14,7 @@ export type DockItemKind = "app" | "folder" | "trash";
 export interface DockItem {
   id: string;
   label: string;
-  icon: ImageMetadata;
+  icon?: ImageMetadata;
   kind: DockItemKind;
   /** Apps that show an open indicator dot in the mockup. */
   open?: boolean;
@@ -27,6 +26,7 @@ export interface DockItem {
 export const dockWeather = { condition: "Sunny", place: "Lisbon", degrees: "24°" };
 
 export const dockItems: DockItem[] = [
+  { id: "start", label: "Start", kind: "app" },
   { id: "explorer", label: "File Explorer", icon: fileExplorer, kind: "app", open: true },
   { id: "store", label: "Microsoft Store", icon: microsoftStore, kind: "app", optional: true },
   { id: "terminal", label: "Windows Terminal", icon: windowsTerminal, kind: "app", open: true },
@@ -34,6 +34,5 @@ export const dockItems: DockItem[] = [
   { id: "media-player", label: "Windows Media Player", icon: windowsMediaPlayer, kind: "app" },
   { id: "weather", label: "MSN Weather", icon: msnWeather, kind: "app", optional: true },
   { id: "settings", label: "Settings", icon: settings, kind: "app" },
-  { id: "downloads", label: "Downloads", icon: downloads, kind: "folder" },
   { id: "trash", label: "Recycle Bin", icon: recycleBin, kind: "trash" },
 ];

@@ -1,4 +1,5 @@
 //! Explicit export of the actual renderer, keeping Settings previews in sync.
+use super::art::cells;
 use super::*;
 
 const CHARACTERS: [(&str, Character); 7] = [
@@ -75,6 +76,41 @@ fn export_settings_mascot_previews() -> Result<()> {
     }
     source.push_str("} as const;\n");
     std::fs::write(output.join("mascots.ts"), source)?;
+    // The style act: each prop's two frames and the timeline they play.
+    let mut style =
+        String::from("// Generated from the Dock renderer by export_settings_mascot_previews.\n");
+    for (name, _) in CHARACTERS {
+        writeln!(
+            style,
+            "import {name} from \"./assets/mascots/{name}-style.png\";"
+        )?;
+    }
+    style.push('\n');
+    style.push_str(&groove::preview_timeline());
+    style.push_str("\nexport const STYLE_PREVIEWS = {\n");
+    for (name, character) in CHARACTERS {
+        let image = groove::preview_strip(character, 4);
+        let mut rgba = Vec::with_capacity(image.bgra.len());
+        for p in image.bgra.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+        let mut encoder = png::Encoder::new(
+            std::fs::File::create(output.join(format!("assets/mascots/{name}-style.png")))?,
+            image.width,
+            image.height,
+        );
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&rgba)?;
+        writeln!(
+            style,
+            "  {name}: {{ src: {name}, face: {}, sways: {} }},",
+            groove::preview_face(character),
+            groove::preview_sways(character)
+        )?;
+    }
+    style.push_str("} as const;\n");
+    std::fs::write(output.join("mascot-style.ts"), style)?;
     // Contact sheet: five expressions × two stepping poses from the renderer.
     let (tile_w, tile_h) = (26 * 8, 29 * 8);
     let (width, height) = (tile_w * 5, tile_h * 2);

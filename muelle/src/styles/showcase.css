@@ -3,27 +3,14 @@
 
 :root {
   --mac-accent: #0a84ff;
-  --mac-window: rgb(255 255 255 / 0.86);
-  --mac-sidebar: rgb(240 238 232 / 0.75);
-  --mac-card: rgb(255 255 255 / 0.9);
-  --mac-hairline: rgb(0 0 0 / 0.09);
-  --mac-track: rgb(0 0 0 / 0.14);
-  --mac-segment: #ffffff;
-  --glass: rgb(255 255 255 / 0.28);
-  --glass-edge: rgb(255 255 255 / 0.55);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --mac-window: rgb(32 34 36 / 0.92);
-    --mac-sidebar: rgb(44 46 48 / 0.7);
-    --mac-card: rgb(255 255 255 / 0.05);
-    --mac-hairline: rgb(255 255 255 / 0.08);
-    --mac-track: rgb(255 255 255 / 0.2);
-    --mac-segment: rgb(255 255 255 / 0.2);
-    --glass: rgb(40 40 44 / 0.4);
-    --glass-edge: rgb(255 255 255 / 0.18);
-  }
+  --mac-window: rgb(32 34 36 / 0.92);
+  --mac-sidebar: rgb(44 46 48 / 0.7);
+  --mac-card: rgb(255 255 255 / 0.05);
+  --mac-hairline: rgb(255 255 255 / 0.08);
+  --mac-track: rgb(255 255 255 / 0.2);
+  --mac-segment: rgb(255 255 255 / 0.2);
+  --glass: rgb(40 40 44 / 0.4);
+  --glass-edge: rgb(255 255 255 / 0.18);
 }
 
 /* ---------------------------------------------------------------- Intro */
@@ -52,6 +39,7 @@
   margin: 22px auto 0;
   font-size: clamp(1.0625rem, 1.6vw, 1.25rem);
   line-height: 1.5;
+  text-wrap: balance;
   color: var(--color-mute);
 }
 
@@ -145,15 +133,13 @@
 }
 
 .anatomy-start {
-  corner-shape: squircle;
-  border-radius: 22%;
-  background: linear-gradient(160deg, #3c9bff, #0062d1);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
+  background: none;
+  box-shadow: none;
 }
 
 .anatomy-start svg {
-  width: 52%;
-  fill: #fff;
+  width: 76%;
+  height: 76%;
 }
 
 .anatomy-window {
@@ -730,6 +716,7 @@
 /* ------------------------------------------------------------- Reversible */
 
 .flip {
+  width: 100%;
   max-width: 980px;
   margin: 56px auto 0;
 }
@@ -747,6 +734,7 @@
 
 .flip-desk {
   position: relative;
+  width: 100%;
   aspect-ratio: 16 / 8;
   min-height: 260px;
   overflow: hidden;
@@ -796,11 +784,19 @@
   display: flex;
   gap: clamp(4px, 1vw, 8px);
   padding: clamp(5px, 1vw, 8px) clamp(6px, 1.2vw, 10px);
-  border: 1px solid rgb(255 255 255 / 0.4);
   border-radius: 20px;
-  background: rgb(255 255 255 / 0.22);
+  background: var(
+    --site-dock-glass-tint,
+    rgb(30 31 33 / 0.46)
+  );
   backdrop-filter: blur(20px) saturate(170%);
-  box-shadow: 0 14px 34px rgb(0 0 0 / 0.28);
+  box-shadow:
+    var(
+      --site-dock-glass-rim,
+      inset 0 1px 0 rgb(255 255 255 / 0.22),
+      inset 0 0 0 1px rgb(255 255 255 / 0.1)
+    ),
+    0 14px 34px rgb(0 0 0 / 0.28);
 }
 
 .flip-dock img {
@@ -1114,6 +1110,12 @@
 
   .flip-desk {
     aspect-ratio: 4 / 3;
+    min-height: 0;
+  }
+
+  .flip-dock {
+    max-width: calc(100% - 16px);
+    justify-content: center;
   }
 }
 

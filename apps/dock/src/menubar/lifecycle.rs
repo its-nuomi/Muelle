@@ -10,7 +10,8 @@ use muelle_shell::{
     watch::RegistryWatch,
 };
 use std::{
-    sync::atomic::Ordering,
+    rc::Rc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 use windows::{
@@ -41,21 +42,32 @@ use crate::{
 };
 
 use super::{
-    ACCESSORIES_CHANGED, APPBAR_CALLBACK, AUDIO_CHANGED, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
-    HEIGHT, Island, Look, MEDIA_CHANGED, MenuBar, MenuBarWidgets, Mirror, REGISTRY_CHANGED,
-    STATUS_CHANGED, Span, Status, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, keyboard,
+    ACCESSORIES_CHANGED, APPBAR_CALLBACK, AUDIO_CHANGED, AUDIO_TICK_PENDING, AccessoryReading,
+    BLUETOOTH_CHANGED, HEIGHT, Island, Look, MEDIA_CHANGED, MenuBar, MenuBarWidgets, Mirror,
+    REGISTRY_CHANGED, STATUS_CHANGED, Span, Status, TRAY_CHANGED, TRAY_REGISTRY_CHANGED,
+    accessory_readings, keyboard, shelf_panel,
     window::{ISLAND_HOOK_WINDOW, bar_proc, mirror_proc, set_hit_zones},
 };
 
 impl MenuBar {
+    #[cfg(test)]
     pub fn create(
         gfx: &Gfx,
-        usage_enabled: bool,
         media_enabled: bool,
         auto_hide: bool,
         widgets: MenuBarWidgets,
     ) -> Result<Self> {
-        Self::new(gfx, usage_enabled, media_enabled, auto_hide, widgets, None)
+        Self::new(gfx, media_enabled, None, auto_hide, widgets, None)
+    }
+
+    pub fn create_with_media(
+        gfx: &Gfx,
+        media: Option<Arc<media::Watch>>,
+        auto_hide: bool,
+        widgets: MenuBarWidgets,
+    ) -> Result<Self> {
+        let enabled = media.is_some();
+        Self::new(gfx, enabled, media, auto_hide, widgets, None)
     }
 
     /// A copy of the bar for `display`: its own window and reserved strip,
@@ -70,13 +82,13 @@ impl MenuBar {
             display,
             source: None,
         };
-        Self::new(gfx, false, false, auto_hide, widgets, Some(mirror))
+        Self::new(gfx, false, None, auto_hide, widgets, Some(mirror))
     }
 
     pub(super) fn new(
         gfx: &Gfx,
-        usage_enabled: bool,
         media_enabled: bool,
+        shared_media: Option<Arc<media::Watch>>,
         auto_hide: bool,
         widgets: MenuBarWidgets,
         mirror: Option<Mirror>,
@@ -139,6 +151,7 @@ impl MenuBar {
         let mut bar = Self {
             accessories: None,
             accessories_enabled: false,
+            accessories_shared: false,
             accessory_retry_at: Instant::now() + Duration::from_secs(60),
             monitor: None,
             monitor_reading: muelle_shell::monitor::Reading::default(),
@@ -176,16 +189,20 @@ impl MenuBar {
             },
             widgets,
             clock_target: None,
-            usage: usage_enabled.then(|| UsageMonitor::new(hwnd.0 as isize, USAGE_CHANGED)),
+            quotes: crate::quote::Quotes::default(),
+            focus: None,
+            usage: None,
             usage_anchors: Vec::new(),
             cue: None,
             online: None,
             offline_since: None,
             track_gone_since: None,
             offline_told: false,
-            media: media_enabled
-                .then(|| media::Watch::start(hwnd, MEDIA_CHANGED))
-                .flatten(),
+            media: shared_media.or_else(|| {
+                media_enabled
+                    .then(|| media::Watch::start(hwnd, MEDIA_CHANGED).map(Arc::new))
+                    .flatten()
+            }),
             media_enabled,
             local_music_enabled: false,
             local_music_folder: None,
@@ -230,6 +247,15 @@ impl MenuBar {
             visual_height: 0,
             triggers_span: Span::default(),
             usage_span: Span::default(),
+            shelf_span: Span::default(),
+            shelf_press: None,
+            tray_order: Vec::new(),
+            tray_drag: None,
+            tray_moved: false,
+            shelf_accepts: false,
+            shelf_dropping: false,
+            // Every bar takes files, the copies on other displays too.
+            shelf_target: shelf_panel::register_drop_target(hwnd),
             merged_clip: None,
             previous_reveal: None,
             opening: None,
@@ -289,11 +315,14 @@ impl MenuBar {
             input_timer_active: false,
             notifications: ToastSummary::default(),
             notifications_seen: 0,
+            notifications_silenced: false,
         };
         // A copy draws once the primary bar gives it something to draw.
         if primary {
             bar.tray = tray::Watch::new(hwnd.0 as isize, TRAY_CHANGED);
             bar.tray_input = bar.tray.as_ref().map(tray::Watch::interaction);
+            // The primary bar redraws itself and its copies on any change.
+            crate::shelf::set_listener(crate::shelf::Listener::MenuBar, hwnd.0 as isize);
             AUDIO_TICK_PENDING.store(false, Ordering::Relaxed);
             bar.update_status();
             bar.refresh(gfx)?;
@@ -312,10 +341,10 @@ impl MenuBar {
     pub fn set_app_name(&mut self, gfx: &Gfx, name: &str) -> Result<()> {
         // The transient music popup is keyboard-active, not a new document
         // app. Keep the app name that was shown when the user opened it.
-        if self
-            .keyboard
-            .as_ref()
-            .is_some_and(keyboard::MusicKeyboard::owns_focus)
+        if std::iter::once(&*self)
+            .chain(&self.mirrors)
+            .filter_map(|bar| bar.keyboard.as_ref())
+            .any(keyboard::MusicKeyboard::owns_focus)
         {
             return Ok(());
         }
@@ -485,6 +514,7 @@ impl MenuBar {
             bar.tray_input.clone_from(&self.tray_input);
             bar.set_smart_hide(self.smart)?;
             bar.set_clock_target(self.clock_target.as_deref());
+            bar.tray_order.clone_from(&self.tray_order);
             bar.visible = self.visible;
             bar.picture.clone_from(&self.picture);
             self.mirrors.push(bar);
@@ -556,9 +586,22 @@ impl MenuBar {
             .collect()
     }
 
+    /// What a copy shows of its own in the primary bar's `look`: its popup, if
+    /// open there, its pressed button and what is typed in its music search.
+    pub(super) fn keep_own(&self, look: &mut Look) {
+        look.panel = self.panel;
+        look.held = self.held;
+        // Files are dragged over one display's bar at a time.
+        look.shelf_dropping = self.shelf_dropping;
+        look.library_open = self.library_open;
+        look.library_search = self.library_search.clone();
+        look.library_search_focused = self.library_search_focused;
+        look.library_selected = self.library_selected;
+    }
+
     /// Draws the primary bar's `look` on this copy's display.
     pub(super) fn follow(&mut self, gfx: &Gfx, primary: &Look, active: Option<RECT>) -> Result<()> {
-        let Some(mirror) = &mut self.mirror else {
+        let Some(mirror) = &self.mirror else {
             return Ok(());
         };
         let display = mirror.display;
@@ -574,9 +617,7 @@ impl MenuBar {
         // The window under the primary bar says nothing about this display.
         look.tint = None;
         look.light = crate::appearance::menu_bar().light;
-        // Its own popup, if open there, and its own pressed button.
-        look.panel = self.panel;
-        look.held = self.held;
+        self.keep_own(&mut look);
         look.picture = self.picture.as_ref().map(|(file, _)| file.clone());
         look.dim_app = active.is_some_and(|active| active != display);
         // Only the primary bar shows the notices.
@@ -584,7 +625,9 @@ impl MenuBar {
         if look.panel == Some(Island::Notice) {
             look.panel = None;
         }
-        mirror.source = Some(look.clone());
+        if let Some(mirror) = &mut self.mirror {
+            mirror.source = Some(look.clone());
+        }
         // Whether there is a volume to slide, as on the primary bar.
         self.status = look.status;
         self.apply_look(gfx, look)
@@ -730,30 +773,36 @@ impl MenuBar {
         self.refresh(gfx)
     }
 
-    pub fn set_usage_enabled(&mut self, gfx: &Gfx, enabled: bool) -> Result<()> {
-        if self.usage.is_some() == enabled {
+    /// Attaches or detaches the usage monitor `App` shares with the Dock.
+    pub fn set_usage_monitor(&mut self, gfx: &Gfx, usage: Option<Rc<UsageMonitor>>) -> Result<()> {
+        let same = match (&self.usage, &usage) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
             return Ok(());
         }
-        self.usage = enabled.then(|| UsageMonitor::new(self.hwnd.0 as isize, USAGE_CHANGED));
+        self.usage = usage;
         self.refresh(gfx)
     }
 
-    /// Shows or hides what is playing. Off, the media watch stops too, so
-    /// nothing follows playback changes.
-    pub fn set_media_enabled(&mut self, gfx: &Gfx, enabled: bool) -> Result<()> {
-        if self.media_enabled == enabled {
+    /// Attaches or detaches a shared `media::Watch` owned by `App`.
+    pub fn set_media_watch(&mut self, gfx: &Gfx, watch: Option<Arc<media::Watch>>) -> Result<()> {
+        let same = match (&self.media, &watch) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same && self.media_enabled == watch.is_some() {
             return Ok(());
         }
-        self.media_enabled = enabled;
-        self.media = enabled
-            .then(|| media::Watch::start(self.hwnd, MEDIA_CHANGED))
-            .flatten();
-        if let Some(media) = &self.media
-            && (self.local_music_enabled || self.local_music_folder.is_some())
-        {
-            media.set_local_music(self.local_music_enabled, self.local_music_folder.clone());
+        if let Some(old) = &self.media {
+            old.show_progress_for(media::PROGRESS_MENUBAR, false);
         }
-        if !enabled {
+        self.media_enabled = watch.is_some();
+        self.media = watch;
+        if !self.media_enabled {
             self.library_open = false;
             self.library_search.clear();
             self.library_search_focused = false;
@@ -761,7 +810,7 @@ impl MenuBar {
         self.refresh(gfx)
     }
 
-    pub fn set_local_music(
+    pub fn set_local_music_state(
         &mut self,
         gfx: &Gfx,
         enabled: bool,
@@ -772,42 +821,8 @@ impl MenuBar {
             return Ok(());
         }
         self.local_music_enabled = enabled;
-        self.local_music_folder = folder.clone();
-        if let Some(media) = &self.media {
-            media.set_local_music(enabled, folder);
-        }
+        self.local_music_folder = folder;
         self.refresh(gfx)
-    }
-
-    /// Pauses local audio cleanly before system sleep or session lock.
-    pub fn pause_local_music(&self) {
-        if let Some(media) = &self.media {
-            media.pause_local();
-        }
-    }
-
-    /// Flushes the current local track & playback position without pausing (`WM_QUERYENDSESSION`).
-    pub fn save_local_music(&self) {
-        if let Some(media) = &self.media {
-            media.save_local();
-        }
-    }
-
-    /// Releases the native `MediaPlayer` and saves final position on shutdown/logoff.
-    pub fn stop_local_music(&self) {
-        if let Some(media) = &self.media {
-            media.stop_local();
-        }
-    }
-
-    /// Re-scans an empty local library after waking from sleep (e.g. remounted drive).
-    pub fn resume_local_music(&self) {
-        if self.local_music_enabled
-            && let Some(media) = &self.media
-            && media.library().songs.is_empty()
-        {
-            media.refresh_library();
-        }
     }
 
     pub fn set_accessories_enabled(&mut self, gfx: &Gfx, enabled: bool) -> Result<()> {
@@ -821,6 +836,20 @@ impl MenuBar {
             self.accessories = None;
             self.refresh(gfx)
         }
+    }
+
+    /// What the accessories have left, for the Dock's status card, and whether
+    /// that card wants it.
+    pub(crate) fn share_accessories(&mut self, shared: bool) -> [Option<AccessoryReading>; 3] {
+        if self.accessories_shared != shared {
+            self.accessories_shared = shared;
+            if let Some(monitor) = &self.accessories {
+                monitor.set_visible(shared || (self.visible && (!self.auto_hide || self.revealed)));
+            }
+        }
+        self.accessories
+            .as_ref()
+            .map_or([None; 3], |monitor| accessory_readings(&monitor.snapshot()))
     }
 
     pub fn accessories_changed(&mut self, gfx: &Gfx) -> Result<()> {
@@ -887,6 +916,25 @@ impl MenuBar {
         self.refresh(gfx)
     }
 
+    /// The user's phrases. The copies draw the primary bar's look, so only it
+    /// needs them.
+    pub fn set_quotes(&mut self, gfx: &Gfx, quotes: crate::quote::Quotes) -> Result<()> {
+        if self.quotes == quotes {
+            return Ok(());
+        }
+        self.quotes = quotes;
+        self.refresh(gfx)
+    }
+
+    /// The time left to concentrate, which stands in for the phrase.
+    pub fn set_focus_label(&mut self, gfx: &Gfx, label: Option<String>) -> Result<()> {
+        if self.focus == label {
+            return Ok(());
+        }
+        self.focus = label;
+        self.refresh(gfx)
+    }
+
     /// What clicking the clock opens; `None` for the notification center.
     pub fn set_clock_target(&mut self, target: Option<&str>) {
         for mirror in &mut self.mirrors {
@@ -915,7 +963,9 @@ impl Drop for MenuBar {
         self.bluetooth = None;
         self.accessories = None;
         self.exit_animation = None;
-        self.media = None;
+        if let Some(media) = self.media.take() {
+            media.show_progress_for(media::PROGRESS_MENUBAR, false);
+        }
         let _ = ISLAND_HOOK_WINDOW.compare_exchange(
             self.hwnd.0 as isize,
             0,
@@ -932,6 +982,12 @@ impl Drop for MenuBar {
         }
         // Give the reserved strip back before the window goes away.
         self.appbar = None;
+        if self.shelf_target.take().is_some() {
+            shelf_panel::revoke_drop_target(self.hwnd);
+        }
+        if self.mirror.is_none() {
+            crate::shelf::set_listener(crate::shelf::Listener::MenuBar, 0);
+        }
         // SAFETY: Our own window, destroyed once.
         unsafe {
             let _ = DestroyWindow(self.hwnd);

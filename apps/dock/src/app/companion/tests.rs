@@ -131,6 +131,11 @@ fn native_paused_mascot_waits_for_bar_space_and_disposes_on_opt_out() -> Result<
     app.switching = true;
     app.sync_companion();
     app.config.mascot_always_visible = false;
+    // With today's postcard opened, nothing else brings it out.
+    let today = crate::moments::today();
+    let mut mailbox = crate::postcards::Mailbox::default();
+    mailbox.open(&today, mailbox.card(&today));
+    app.postcards.mailbox = Some(mailbox);
     app.sync_companion();
     assert!(app.companion.view.is_none());
     assert!(
@@ -138,5 +143,32 @@ fn native_paused_mascot_waits_for_bar_space_and_disposes_on_opt_out() -> Result<
             && app.companion.due.is_none()
             && app.companion.wake.is_none()
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Owned offscreen windows only; no real switcher, focus or system preferences"]
+fn native_focus_borrows_a_dock_card_only_while_it_runs() -> Result<()> {
+    use crate::focus::{LENGTHS, Phase, Session};
+    use muelle_config::DockWidget;
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    app.config.dock_quote = false;
+    assert!(app.menubar.is_none() && !app.shown_widgets().contains(&DockWidget::Quote));
+    // Title, 25 and 50 minutes; then the time left and the way out.
+    assert_eq!(app.focus_items().len(), 3);
+    let start = Instant::now();
+    app.focus = Some(Session::new(LENGTHS[0], start));
+    assert!(app.focusing() && app.shown_widgets().contains(&DockWidget::Quote));
+    assert_eq!(app.focus_items().len(), 2);
+    // Its break shows too, but the mascot is no longer at work.
+    if let Some(session) = &mut app.focus {
+        session.advance(start + Duration::from_secs(25 * 60));
+        assert_eq!(session.phase(), Phase::Break);
+    }
+    assert!(!app.focusing() && app.shown_widgets().contains(&DockWidget::Quote));
+    app.focus = None;
+    assert!(!app.shown_widgets().contains(&DockWidget::Quote));
     Ok(())
 }

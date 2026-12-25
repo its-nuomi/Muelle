@@ -4,6 +4,7 @@
 use super::{Gfx, Island, MediaControl, MenuBar};
 use anyhow::Result;
 use muelle_search::input::{Edit, edit_key};
+use muelle_shell::launcher::{self, PanelFocus};
 use windows::Win32::{
     Foundation::HWND,
     UI::{
@@ -15,26 +16,43 @@ use windows::Win32::{
     },
 };
 
-pub(super) struct MusicKeyboard {
+pub(crate) struct MusicKeyboard {
     owner: HWND,
     previous: HWND,
+    /// Set when a Windows panel was in front: it closes first.
+    panel: Option<PanelFocus>,
 }
 
 impl MusicKeyboard {
-    fn acquire(owner: HWND) -> Option<Self> {
+    pub(crate) fn acquire(owner: HWND) -> Option<Self> {
         // SetForegroundWindow is allowed after the user's explicit click.
         // WS_EX_NOACTIVATE continues protecting other bar/popup interactions.
         unsafe {
             let previous = GetForegroundWindow();
             let _ = SetForegroundWindow(owner);
             if GetForegroundWindow() != owner {
-                return None;
+                // Windows focuses the window itself once it is in front.
+                let panel = launcher::take_focus_from_panel(owner.0 as isize)?;
+                return Some(Self {
+                    owner,
+                    // The closed panel must not get the focus back.
+                    previous: HWND::default(),
+                    panel: Some(panel),
+                });
             }
             let _ = SetFocus(Some(owner));
-            Some(Self { owner, previous })
+            Some(Self {
+                owner,
+                previous,
+                panel: None,
+            })
         }
     }
-    pub(super) fn owns_focus(&self) -> bool {
+    /// Whether a Windows panel is still closing to give up the focus.
+    pub(crate) fn waiting(&self) -> bool {
+        self.panel.as_ref().is_some_and(PanelFocus::waiting)
+    }
+    pub(crate) fn owns_focus(&self) -> bool {
         unsafe { GetForegroundWindow() == self.owner }
     }
 }
@@ -45,12 +63,17 @@ impl Drop for MusicKeyboard {
         // another window must never activate an unrelated app over it.
         unsafe {
             if self.owns_focus() {
-                let target = if self.previous != self.owner
-                    && IsWindow(Some(self.previous)).as_bool()
-                    && IsWindowVisible(self.previous).as_bool()
-                    && !IsIconic(self.previous).as_bool()
+                let previous = self
+                    .panel
+                    .as_ref()
+                    .and_then(PanelFocus::previous)
+                    .map_or(self.previous, |window| HWND(window as *mut _));
+                let target = if previous != self.owner
+                    && IsWindow(Some(previous)).as_bool()
+                    && IsWindowVisible(previous).as_bool()
+                    && !IsIconic(previous).as_bool()
                 {
-                    self.previous
+                    previous
                 } else {
                     GetShellWindow()
                 };
@@ -79,8 +102,10 @@ impl MenuBar {
             && !self
                 .keyboard
                 .as_ref()
-                .is_some_and(MusicKeyboard::owns_focus)
+                .is_some_and(|keyboard| keyboard.owns_focus() || keyboard.waiting())
         {
+            // Dropped first: a stale one would give the new focus away.
+            self.keyboard = None;
             self.keyboard = MusicKeyboard::acquire(self.hwnd);
         }
     }
@@ -238,6 +263,78 @@ mod tests {
         assert!(!space_action(0x20, true, false));
         assert!(!space_action(0x20, false, true));
         assert!(!space_action(0x41, false, false));
+    }
+
+    #[test]
+    #[ignore = "Opens Quick Settings for a moment and closes it; uses an offscreen window"]
+    fn native_keyboard_arrives_once_quick_settings_gives_way() -> Result<()> {
+        use std::time::{Duration, Instant};
+        use windows::{
+            Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+                SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            },
+            core::w,
+        };
+        fn pump_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+            let started = Instant::now();
+            while !done() && started.elapsed() < limit {
+                let mut msg = MSG::default();
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&msg) };
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done()
+        }
+        let before = unsafe { GetForegroundWindow() };
+        let owner = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("Muelle keyboard fixture"),
+                WS_POPUP,
+                -32000,
+                -32000,
+                2,
+                2,
+                None,
+                None,
+                None,
+                None,
+            )?
+        };
+        unsafe {
+            let _ = ShowWindow(owner, SW_SHOWNOACTIVATE);
+        }
+        launcher::open_quick_settings();
+        let opened = pump_until(Duration::from_secs(3), || {
+            before != unsafe { GetForegroundWindow() }
+        });
+        pump_until(Duration::from_millis(600), || false);
+        let mut class = [0u16; 64];
+        let len = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetClassNameW(
+                GetForegroundWindow(),
+                &mut class,
+            )
+        };
+        let front = String::from_utf16_lossy(&class[..len as usize]);
+        let keyboard = MusicKeyboard::acquire(owner);
+        let waited = keyboard.as_ref().is_some_and(MusicKeyboard::waiting);
+        let owned = pump_until(Duration::from_secs(1), || {
+            keyboard.as_ref().is_some_and(MusicKeyboard::owns_focus)
+        });
+        drop(keyboard);
+        let restored = pump_until(Duration::from_secs(1), || {
+            before == unsafe { GetForegroundWindow() }
+        });
+        unsafe { DestroyWindow(owner)? };
+        anyhow::ensure!(opened, "Quick Settings did not open");
+        assert!(waited, "in front was {front}, not Quick Settings");
+        assert!(owned, "the popup never got the keyboard");
+        assert!(restored, "the app in use did not get the focus back");
+        Ok(())
     }
 
     #[test]

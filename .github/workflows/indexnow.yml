@@ -1,0 +1,38 @@
+name: IndexNow
+
+# Tells Bing, and through it Copilot and ChatGPT search, plus the other IndexNow
+# engines (Yandex, Seznam, Naver), that the site's pages changed. A release is when
+# they change most; by the time it is published, Vercel has deployed its commit.
+# The key is public by design: muelle/public/2733f4ffda33a726f4ec948ac1bb6556.txt proves we own the host.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: indexnow
+  cancel-in-progress: true
+
+jobs:
+  notify:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HOST: muelle.crafter.run
+      KEY: 2733f4ffda33a726f4ec948ac1bb6556
+    steps:
+      - name: Send the sitemap's pages to IndexNow
+        run: |
+          set -euo pipefail
+          # Stop unless the live site serves the key: without it IndexNow rejects the list.
+          test "$(curl -fsSL "https://$HOST/$KEY.txt")" = "$KEY"
+          urls=$(curl -fsSL "https://$HOST/sitemap-0.xml" | grep -o '<loc>[^<]*' | sed 's/<loc>//' | jq -R . | jq -s .)
+          test "$(jq length <<<"$urls")" -gt 0
+          jq -n --arg host "$HOST" --arg key "$KEY" --argjson urls "$urls" \
+            '{host: $host, key: $key, keyLocation: "https://\($host)/\($key).txt", urlList: $urls}' |
+            curl -fsS -o /dev/null -w 'IndexNow answered %{http_code}\n' -X POST https://api.indexnow.org/indexnow \
+              -H 'Content-Type: application/json; charset=utf-8' --data-binary @-

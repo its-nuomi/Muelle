@@ -53,7 +53,7 @@ fn native_alt_tab_retains_clocks_poses_workouts_and_windows_for_every_mascot() -
             let art = view.neutral.Brush()?;
             view.set_motion(true)?;
             for act in [
-                Act::Walk(Spot::Away),
+                Act::Walk(Stop::Away),
                 Act::Hop(2),
                 Act::Workout,
                 Act::Rest(Duration::from_secs(3)),
@@ -85,7 +85,7 @@ fn native_alt_tab_retains_clocks_poses_workouts_and_windows_for_every_mascot() -
                 view.resume()?;
                 let foreground = unsafe { GetForegroundWindow() };
                 assert_ne!(foreground, view.hwnd);
-                assert_ne!(Some(foreground), view.hit);
+                assert_ne!(foreground, view.hit);
                 assert!(!view.is_paused());
                 assert!(unsafe { IsWindowVisible(view.hwnd) }.as_bool());
                 for clock in clocks {
@@ -119,7 +119,7 @@ fn native_resumed_bar_motion_preserves_position_and_clamps_only_when_needed() ->
         let original = place(scale);
         let mut view = Companion::new(&gfx, character, original, scale, Entrance::Quiet, None)?;
         view.set_motion(true)?;
-        view.script = VecDeque::from([Act::Walk(Spot::Away), Act::Workout]);
+        view.script = VecDeque::from([Act::Walk(Stop::Away), Act::Workout]);
         view.advance(&gfx)?;
         let clock = view.path.TryGetAnimationController(h!("Offset"))?;
         view.pause()?;

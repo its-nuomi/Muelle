@@ -1,6 +1,6 @@
 //! Papá Noel: red cap and coat, ivory beard/cuffs, peach skin and gold buckle.
 //! Shares the retained sprite renderer and every event/companion choreography.
-use super::{Face, Mark, Patch, Pet};
+use super::art::{Face, Mark, Patch, Pet};
 
 pub(super) const SANTA: Pet = Pet {
     half: &[

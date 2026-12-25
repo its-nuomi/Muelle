@@ -1,7 +1,7 @@
 //! DPI/theme-aware icon and label cache; bounded shell asset delivery.
 
 use anyhow::Result;
-use muelle_config::IconPlate;
+use muelle_config::{ExplorerIcon, IconPlate, StartIcon};
 use muelle_core::frame::DockEdge;
 use muelle_shell::{icons::IconImage, recycle_bin, tracker};
 
@@ -11,6 +11,10 @@ use super::{
     App, Asset, GROUP_LABEL_CHARS, Role, START_ID, WINDOW_TITLE_CHARS, preferences::explorer_id,
     shorten, window_of,
 };
+
+/// The Windows logo with no tile under it, as a fraction of the tile's side:
+/// about as large as the art on the tiles beside it.
+const LOGO_ALONE: f32 = 0.76;
 
 impl App {
     /// `wanted` is the pixel side icons are drawn at: their magnified size.
@@ -22,6 +26,11 @@ impl App {
         edge: DockEdge,
     ) {
         let light = look.light;
+        // Loaded again, with the other picture, only when the choice changes.
+        let finder = (self.config.explorer_icon == ExplorerIcon::Finder)
+            .then(crate::assets::finder_icon)
+            .flatten();
+        self.icons.replace_icon(&explorer_id(), finder);
         let tiles = self.icon_tiles();
         // Names kept while their icons are drawn again on other tiles.
         let mut kept = std::collections::HashMap::new();
@@ -180,7 +189,14 @@ impl App {
                 } else {
                     (0.08, 0.44)
                 };
-                let icon = self.gfx.start_brush(wanted, inset, logo_fraction).ok();
+                let icon = match self.config.start_icon {
+                    StartIcon::Tile => self.gfx.start_brush(wanted, inset, logo_fraction),
+                    // With no tile, the logo spans most of the tile's place.
+                    StartIcon::Logo => self
+                        .gfx
+                        .start_logo_brush(wanted, (1.0 - 2.0 * inset) * LOGO_ALONE),
+                }
+                .ok();
                 let (label, label_text) = kept.remove(id).unwrap_or_else(|| {
                     let label_text = text().start.to_owned();
                     (
@@ -253,6 +269,16 @@ impl App {
                 })
                 || windows.iter().any(|window| window.app_id == id)
         });
+    }
+
+    /// The Start button's picture changed: drawn again on the next refresh,
+    /// on the Dock and its copies on other displays.
+    pub(super) fn redraw_start(&mut self) {
+        self.assets.remove(START_ID);
+        for mirror in &mut self.dock_mirrors {
+            mirror.stage = None;
+        }
+        self.stage = None;
     }
 
     /// The per-app tiles, when every icon is on a tile (#195).

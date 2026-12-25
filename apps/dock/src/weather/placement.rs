@@ -14,21 +14,102 @@ pub struct Placement {
 
 #[cfg(test)]
 fn length(icon: f32, edge: DockEdge) -> f32 {
-    card_length(DockWidget::Weather, icon, edge, false)
+    card_length(DockWidget::Weather, icon, edge, Sizes::default())
 }
 
-/// How long a card runs along the Dock. `compact` shortens the weather along
-/// the bottom to its degrees and sky (#198); a side Dock is always compact.
-pub fn card_length(widget: DockWidget, icon: f32, edge: DockEdge, compact: bool) -> f32 {
+/// What makes a card longer or shorter, besides the icon size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sizes {
+    /// The user's choice: only the degrees and the sky (#198).
+    pub weather_compact: bool,
+    /// How many kinds of card are drawn short for lack of room, in the order
+    /// of `is_short`.
+    pub tight: u8,
+    /// Columns of the status card, which grow with what it shows.
+    pub status_columns: u8,
+}
+
+impl Sizes {
+    pub const TIGHTEST: u8 = 4;
+
+    /// Whether `widget` is drawn short along the bottom. The cards that lose
+    /// the least go first; a side Dock already draws them all compact.
+    pub fn is_short(self, widget: DockWidget) -> bool {
+        match widget {
+            DockWidget::Weather => self.weather_compact || self.tight >= 1,
+            DockWidget::Monitor | DockWidget::Quote => self.tight >= 2,
+            DockWidget::Media => self.tight >= 3,
+            DockWidget::Usage => self.tight >= 4,
+            _ => false,
+        }
+    }
+}
+
+/// How long a card runs along the Dock.
+pub fn card_length(widget: DockWidget, icon: f32, edge: DockEdge, sizes: Sizes) -> f32 {
+    let short = sizes.is_short(widget);
+    let columns = f32::from(sizes.status_columns.max(2));
     icon * match (widget, edge.is_vertical()) {
         (DockWidget::Weather, true) => 2.2,
         // The full card's last 104 of 48 units, and its 12-unit margin.
-        (DockWidget::Weather, false) if compact => 2.4,
+        (DockWidget::Weather, false) if short => 2.4,
         (DockWidget::Weather, false) => 4.0,
         (DockWidget::Clock, true) => 1.5,
         (DockWidget::Clock, false) => 2.2,
+        (DockWidget::Media, true) => 1.6,
+        // The cover, play and next.
+        (DockWidget::Media, false) if short => 2.4,
+        (DockWidget::Media, false) => 5.2,
+        // The same whatever the number of AIs: only what is inside changes.
+        (DockWidget::Usage, true) => 1.8,
+        (DockWidget::Usage, false) if short => 2.6,
+        (DockWidget::Usage, false) => 5.0,
+        (DockWidget::Monitor, true) => 2.1,
+        // Without the network's speeds.
+        (DockWidget::Monitor, false) if short => 2.75,
+        (DockWidget::Monitor, false) => 4.4,
+        // The newest file and how many there are.
+        (DockWidget::Shelf, true) => 1.45,
+        (DockWidget::Shelf, false) => 2.2,
+        // Two lines of a short phrase; longer ones take a smaller letter.
+        (DockWidget::Quote, true) => 1.8,
+        (DockWidget::Quote, false) if short => 2.4,
+        (DockWidget::Quote, false) => 3.4,
+        // Two buttons in every row on a side Dock, two in every column below.
+        (DockWidget::Status, true) => 0.15 + 0.6 * columns,
+        (DockWidget::Status, false) => 0.2 + 0.86 * columns,
         (DockWidget::Unknown, _) => 0.0,
     }
+}
+
+/// Where a popup of `size` goes beside the card at `anchor`: over it on a
+/// bottom Dock, to its side on the others, always inside `screen`.
+pub fn popup_origin(
+    anchor: RECT,
+    screen: RECT,
+    edge: DockEdge,
+    scale: f32,
+    (width, height): (f32, f32),
+) -> (f32, f32) {
+    let margin = (8.0 * scale).round();
+    let inside = |at: f32, length: f32, start: i32, end: i32| {
+        let start = start as f32 + margin;
+        at.clamp(start, (end as f32 - margin - length).max(start))
+            .round()
+    };
+    let across = (anchor.top + anchor.bottom) as f32 / 2.0 - height / 2.0;
+    let (left, top) = match edge {
+        DockEdge::Bottom => (
+            (anchor.left + anchor.right) as f32 / 2.0 - width / 2.0,
+            anchor.top as f32 - margin - height,
+        ),
+        DockEdge::Left => (anchor.right as f32 + margin, across),
+        DockEdge::Right => (anchor.left as f32 - margin - width, across),
+    };
+    (
+        inside(left, width, screen.left, screen.right),
+        inside(top, height, screen.top, screen.bottom),
+    )
 }
 
 /// The space between two cards, in icons.
@@ -39,10 +120,10 @@ pub fn card_spans(
     cards: &[DockWidget],
     icon: f32,
     edge: DockEdge,
-    compact: bool,
+    sizes: Sizes,
 ) -> impl Iterator<Item = (DockWidget, f32, f32)> + '_ {
     cards.iter().scan(0.0, move |at, &widget| {
-        let length = card_length(widget, icon, edge, compact);
+        let length = card_length(widget, icon, edge, sizes);
         let start = *at;
         *at += length + CARD_GAP * icon;
         Some((widget, start, length))
@@ -50,8 +131,8 @@ pub fn card_spans(
 }
 
 /// The length of the run of `cards`, gaps included.
-pub fn cards_length(cards: &[DockWidget], icon: f32, edge: DockEdge, compact: bool) -> f32 {
-    card_spans(cards, icon, edge, compact)
+pub fn cards_length(cards: &[DockWidget], icon: f32, edge: DockEdge, sizes: Sizes) -> f32 {
+    card_spans(cards, icon, edge, sizes)
         .last()
         .map_or(0.0, |(_, start, length)| start + length)
 }
@@ -60,7 +141,13 @@ pub fn cards_length(cards: &[DockWidget], icon: f32, edge: DockEdge, compact: bo
 /// inserted, so previews, pinning, keyboard selection and drag IDs stay intact.
 #[cfg(test)]
 pub fn reserve(layout: &mut Layout, metrics: &Metrics, edge: DockEdge) {
-    reserve_cards(layout, metrics, edge, &[DockWidget::Weather], false);
+    reserve_cards(
+        layout,
+        metrics,
+        edge,
+        &[DockWidget::Weather],
+        Sizes::default(),
+    );
 }
 
 /// `reserve`, for the run of `cards` at the Dock's end.
@@ -69,12 +156,12 @@ pub fn reserve_cards(
     metrics: &Metrics,
     edge: DockEdge,
     cards: &[DockWidget],
-    compact: bool,
+    sizes: Sizes,
 ) {
     if cards.is_empty() {
         return;
     }
-    layout.width += cards_length(cards, metrics.icon, edge, compact)
+    layout.width += cards_length(cards, metrics.icon, edge, sizes)
         + if layout.slots.is_empty() {
             0.0
         } else {
@@ -154,17 +241,39 @@ mod tests {
     #[test]
     fn compact_weather_is_shorter_only_along_the_bottom() {
         let icon = 48.0;
-        let weather = |edge, compact| card_length(DockWidget::Weather, icon, edge, compact);
+        let sizes = |weather_compact| Sizes {
+            weather_compact,
+            ..Sizes::default()
+        };
+        let weather = |edge, compact| card_length(DockWidget::Weather, icon, edge, sizes(compact));
         assert!(weather(DockEdge::Bottom, true) < weather(DockEdge::Bottom, false) * 0.7);
         for edge in [DockEdge::Left, DockEdge::Right] {
             assert_eq!(weather(edge, true), weather(edge, false));
         }
         for edge in [DockEdge::Bottom, DockEdge::Left] {
             assert_eq!(
-                card_length(DockWidget::Clock, icon, edge, true),
-                card_length(DockWidget::Clock, icon, edge, false)
+                card_length(DockWidget::Clock, icon, edge, sizes(true)),
+                card_length(DockWidget::Clock, icon, edge, sizes(false))
             );
         }
+    }
+
+    #[test]
+    fn a_tighter_dock_shortens_one_more_card_and_never_a_side_one() {
+        let run = |edge, tight| {
+            let sizes = Sizes {
+                tight,
+                status_columns: 3,
+                ..Sizes::default()
+            };
+            cards_length(&DockWidget::ALL, 48.0, edge, sizes)
+        };
+        for tight in 0..Sizes::TIGHTEST {
+            assert!(run(DockEdge::Bottom, tight + 1) < run(DockEdge::Bottom, tight));
+            assert_eq!(run(DockEdge::Left, tight + 1), run(DockEdge::Left, tight));
+        }
+        // Room for four or five icons more.
+        assert!(run(DockEdge::Bottom, 0) - run(DockEdge::Bottom, 4) > 4.0 * 48.0);
     }
 
     #[test]
@@ -259,12 +368,12 @@ mod tests {
                 let metrics = Metrics::DEFAULT;
                 let mut dock = layout(&[ItemKind::Icon; 5], &metrics);
                 let apps = dock.clone();
-                reserve_cards(&mut dock, &metrics, edge, &cards, false);
-                let run = cards_length(&cards, metrics.icon, edge, false);
+                reserve_cards(&mut dock, &metrics, edge, &cards, Sizes::default());
+                let run = cards_length(&cards, metrics.icon, edge, Sizes::default());
                 assert!((dock.width - apps.width - run - metrics.gap).abs() < 0.01);
                 let frame = Frame::new(edge, (0.0, 0.0), dock.height);
                 let mut ends = Vec::new();
-                for (_, start, length) in card_spans(&cards, metrics.icon, edge, false) {
+                for (_, start, length) in card_spans(&cards, metrics.icon, edge, Sizes::default()) {
                     let card = place_card(
                         frame,
                         &dock,

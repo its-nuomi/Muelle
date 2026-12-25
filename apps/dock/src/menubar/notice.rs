@@ -9,7 +9,8 @@ use windows::{
 };
 
 use super::{
-    Island, IslandAction, Look, MenuBar, NOTICE_HEIGHT, NOTICE_TIMER, NOTICE_WIDTH, Span,
+    Island, IslandAction, IslandHit, Look, MenuBar, NOTICE_HEIGHT, NOTICE_TIMER, NOTICE_WIDTH,
+    Span,
     island::IslandGeometry,
     merged::{Reveal, content_span, merged_span, merged_surface},
     paint::{add_rounded_box, add_visual, rgba},
@@ -21,10 +22,10 @@ use crate::{
     usage::{self, Provider},
 };
 
-const POLL_MS: u32 = 300;
+pub(crate) const POLL_MS: u32 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NoticeButton {
+pub(crate) enum NoticeButton {
     /// Brings Claude Code's window to the front.
     Open,
 }
@@ -36,17 +37,7 @@ impl MenuBar {
         if self.mirror.is_some() {
             return Ok(());
         }
-        let mut next = claude::pending();
-        // Nothing to say with no bar, or with Claude Code already in front.
-        while let Some(notice) = &next {
-            let shown = self.widgets.claude_notices && self.visible;
-            if shown && !claude::in_front(notice) {
-                break;
-            }
-            claude::dismiss(notice);
-            next = claude::pending();
-        }
-        match next {
+        match claude::next(self.widgets.claude_notices && self.visible) {
             Some(notice) => self.show_notice(gfx, notice),
             None => self.close_notice(gfx),
         }
@@ -103,12 +94,8 @@ impl MenuBar {
             return Ok(());
         };
         match button {
-            NoticeButton::Open if notice.window != 0 => {
-                muelle_shell::launcher::activate(&[notice.window]);
-            }
-            NoticeButton::Open => {}
+            NoticeButton::Open => claude::open(&notice),
         }
-        claude::dismiss(&notice);
         self.claude_changed(gfx)
     }
 
@@ -142,7 +129,7 @@ impl MenuBar {
         )?;
         let geometry =
             IslandGeometry::new(content_span(self.panel_span, look.scale), bar_height, look);
-        self.draw_notice_content(gfx, &content, geometry, notice)?;
+        draw_notice_content(gfx, &content, geometry, notice, &mut self.island_hits)?;
         layers.InsertAtTop(&group)?;
         let closed = Reveal {
             left: row.left,
@@ -154,110 +141,112 @@ impl MenuBar {
         self.panel_visual = Some(group);
         Ok(())
     }
+}
 
-    fn draw_notice_content(
-        &mut self,
-        gfx: &Gfx,
-        layers: &VisualCollection,
-        geometry: IslandGeometry,
-        notice: &Notice,
-    ) -> Result<()> {
-        let px = |v| geometry.px(v);
-        let c = &gfx.compositor;
-        let ink = geometry.ink();
-        let scale = geometry.scale;
-        let text = strings::text();
-        let inset = px(18.0);
+/// Draws the notice in one row, on the bar or over the Dock, and what its
+/// button does.
+pub(crate) fn draw_notice_content(
+    gfx: &Gfx,
+    layers: &VisualCollection,
+    geometry: IslandGeometry,
+    notice: &Notice,
+    hits: &mut Vec<IslandHit>,
+) -> Result<()> {
+    let px = |v| geometry.px(v);
+    let c = &gfx.compositor;
+    let ink = geometry.ink();
+    let scale = geometry.scale;
+    let text = strings::text();
+    let inset = px(18.0);
 
-        // One row: Claude's mark, what happened, where, and the button.
-        let middle = px(21.0);
-        let mut left = inset;
-        if let Some(logo) = usage::logo(Provider::Claude) {
-            let side = px(16.0);
-            let brush = gfx.icon_brush(logo, side as u32)?;
-            add_visual(
-                c,
-                layers,
-                &brush.cast()?,
-                left,
-                middle - side / 2.0,
-                side,
-                side,
-            )?;
-            left += side + px(8.0);
-        }
-        let title = gfx.text_brush_sized(
-            match notice.kind {
-                Kind::Permission => text.claude_permission,
-                Kind::Question => text.claude_question,
-                Kind::Done => text.claude_done,
-            },
-            scale,
-            13.0,
-            true,
-            ink,
-        )?;
+    // One row: Claude's mark, what happened, where, and the button.
+    let middle = px(21.0);
+    let mut left = inset;
+    if let Some(logo) = usage::logo(Provider::Claude) {
+        let side = px(16.0);
+        let brush = gfx.icon_brush(logo, side as u32)?;
         add_visual(
             c,
             layers,
-            &title.brush.cast()?,
+            &brush.cast()?,
             left,
-            middle - title.height / 2.0,
-            title.width,
-            title.height,
+            middle - side / 2.0,
+            side,
+            side,
         )?;
-        left += title.width + px(10.0);
+        left += side + px(8.0);
+    }
+    let title = gfx.text_brush_sized(
+        match notice.kind {
+            Kind::Permission => text.claude_permission,
+            Kind::Question => text.claude_question,
+            Kind::Done => text.claude_done,
+        },
+        scale,
+        13.0,
+        true,
+        ink,
+    )?;
+    add_visual(
+        c,
+        layers,
+        &title.brush.cast()?,
+        left,
+        middle - title.height / 2.0,
+        title.width,
+        title.height,
+    )?;
+    left += title.width + px(10.0);
 
-        let label = gfx.text_brush_sized(text.notice_open, scale, 11.5, true, Ink::Light)?;
-        let (width, height) = (label.width + px(24.0), px(26.0));
-        let (x, y) = (geometry.width - px(12.0) - width, middle - height / 2.0);
-        if !notice.project.is_empty() {
-            let project = gfx.text_brush_fitted(
-                &notice.project,
-                scale,
-                11.5,
-                false,
-                ink,
-                (x - px(10.0) - left).max(px(1.0)),
-            )?;
-            add_visual(
-                c,
-                layers,
-                &project.brush.cast()?,
-                left,
-                middle - project.height / 2.0,
-                project.width,
-                project.height,
-            )?
-            .SetOpacity(0.6)?;
-        }
-        add_rounded_box(
-            c,
-            layers,
-            x,
-            y,
-            width,
-            height,
-            height / 2.0,
-            rgba(37, 99, 235, 255),
-            None,
+    let label = gfx.text_brush_sized(text.notice_open, scale, 11.5, true, Ink::Light)?;
+    let (width, height) = (label.width + px(24.0), px(26.0));
+    let (x, y) = (geometry.width - px(12.0) - width, middle - height / 2.0);
+    if !notice.project.is_empty() {
+        let project = gfx.text_brush_fitted(
+            &notice.project,
+            scale,
+            11.5,
+            false,
+            ink,
+            (x - px(10.0) - left).max(px(1.0)),
         )?;
         add_visual(
             c,
             layers,
-            &label.brush.cast()?,
-            x + px(12.0),
-            y + (height - label.height) / 2.0,
-            label.width,
-            label.height,
-        )?;
-        self.island_hits.push(geometry.hit(
-            x,
-            y,
-            width,
-            height,
-            IslandAction::Notice(NoticeButton::Open),
-        ));
-        Ok(())
+            &project.brush.cast()?,
+            left,
+            middle - project.height / 2.0,
+            project.width,
+            project.height,
+        )?
+        .SetOpacity(0.6)?;
     }
+    add_rounded_box(
+        c,
+        layers,
+        x,
+        y,
+        width,
+        height,
+        height / 2.0,
+        rgba(37, 99, 235, 255),
+        None,
+    )?;
+    add_visual(
+        c,
+        layers,
+        &label.brush.cast()?,
+        x + px(12.0),
+        y + (height - label.height) / 2.0,
+        label.width,
+        label.height,
+    )?;
+    hits.push(geometry.hit(
+        x,
+        y,
+        width,
+        height,
+        IslandAction::Notice(NoticeButton::Open),
+    ));
+    Ok(())
 }

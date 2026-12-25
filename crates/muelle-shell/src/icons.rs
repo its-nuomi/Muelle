@@ -13,7 +13,7 @@ use windows::{
         UI::{
             Shell::{
                 IShellItem, IShellItem2, IShellItemImageFactory, SHCreateItemFromParsingName,
-                SHCreateStreamOnFileEx, SHDefExtractIconW, SIIGBF_ICONONLY,
+                SHCreateStreamOnFileEx, SHDefExtractIconW, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
             },
             WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
         },
@@ -317,6 +317,50 @@ pub fn item_icon(item: &IShellItem, size: u32) -> Option<IconImage> {
     read_pixels(&bitmap)
 }
 
+/// A file's picture at up to `size` pixels, as Explorer's large icons view
+/// shows it: a thumbnail of an image, a video or a document when Windows has
+/// one, else its icon. Centred on a transparent square, so a wide photo keeps
+/// its shape. Thumbnail handlers can be slow: call it off the UI thread, from
+/// a thread with COM initialized.
+#[must_use]
+pub fn thumbnail(path: &str, size: u32) -> Option<IconImage> {
+    let side = size as i32;
+    // SAFETY: The strings passed remain alive for each call; the bitmap is
+    // owned from here.
+    let bitmap = unsafe {
+        let factory: IShellItemImageFactory =
+            SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        OwnedBitmap(
+            factory
+                .GetImage(SIZE { cx: side, cy: side }, SIIGBF_RESIZETOFIT)
+                .ok()?,
+        )
+    };
+    read_pixels(&bitmap).map(|image| centred_square(&image))
+}
+
+/// `image` in the middle of a transparent square as large as its longer side.
+fn centred_square(image: &IconImage) -> IconImage {
+    let side = image.width.max(image.height);
+    if image.width == image.height || image.bgra.len() != (image.width * image.height * 4) as usize
+    {
+        return image.clone();
+    }
+    let mut bgra = vec![0; (side * side * 4) as usize];
+    let (left, top) = ((side - image.width) / 2, (side - image.height) / 2);
+    let row = (image.width * 4) as usize;
+    for y in 0..image.height {
+        let from = (y * image.width * 4) as usize;
+        let to = (((top + y) * side + left) * 4) as usize;
+        bgra[to..to + row].copy_from_slice(&image.bgra[from..from + row]);
+    }
+    IconImage {
+        width: side,
+        height: side,
+        bgra,
+    }
+}
+
 /// The first icon in a program's resources at `size` pixels; `None` when the
 /// program has none, and the shell gives Windows' generic program icon.
 fn program_icon(path: &str, size: u32) -> Option<IconImage> {
@@ -396,18 +440,33 @@ fn premultiply(bgra: &mut [u8]) {
 
 fn read_pixels(bitmap: &OwnedBitmap) -> Option<IconImage> {
     let (width, height, mut bgra) = read_bits(bitmap)?;
-    // Legacy icons without an alpha channel have an alpha value of 0 for every pixel.
-    if bgra.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
-        bgra.as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .for_each(|px| px[3] = 255);
-    }
+    normalize_alpha(&mut bgra);
     Some(IconImage {
         width,
         height,
         bgra,
     })
+}
+
+/// Makes the pixels of a shell bitmap premultiplied. The shell gives some
+/// that way (Store apps) and others with straight alpha (icons of programs,
+/// shortcuts and web apps), and does not say which. Drawn as they came, the
+/// straight ones had a bright, jagged edge (issue #327).
+fn normalize_alpha(bgra: &mut [u8]) {
+    let pixels = bgra.as_chunks::<4>().0;
+    // Legacy icons without an alpha channel have an alpha value of 0 for every pixel.
+    if pixels.iter().all(|px| px[3] == 0) {
+        bgra.as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|px| px[3] = 255);
+    // A premultiplied color never exceeds its alpha.
+    } else if pixels
+        .iter()
+        .any(|px| px[..3].iter().any(|&channel| channel > px[3]))
+    {
+        premultiply(bgra);
+    }
 }
 
 /// The bitmap's pixels as 32-bit BGRA, rows from top to bottom.
@@ -463,6 +522,37 @@ fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wide_thumbnail_is_centred_on_a_transparent_square() {
+        // 4×2 opaque white: one transparent row above and one below.
+        let wide = IconImage {
+            width: 4,
+            height: 2,
+            bgra: vec![255; 4 * 2 * 4],
+        };
+        let square = centred_square(&wide);
+        assert_eq!((square.width, square.height), (4, 4));
+        let rows: Vec<bool> = square
+            .bgra
+            .chunks(4 * 4)
+            .map(|row| row.iter().all(|&byte| byte == 255))
+            .collect();
+        assert_eq!(rows, [false, true, true, false]);
+        assert!(square.bgra[..16].iter().all(|&byte| byte == 0));
+
+        let tall = IconImage {
+            width: 1,
+            height: 3,
+            bgra: vec![255; 3 * 4],
+        };
+        let square = centred_square(&tall);
+        assert_eq!((square.width, square.height), (3, 3));
+        for row in square.bgra.chunks(3 * 4) {
+            assert_eq!(row, [0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0]);
+        }
+        assert_eq!(centred_square(&square), square);
+    }
 
     #[test]
     fn the_unplated_logo_closest_to_the_size_is_chosen() {
@@ -647,6 +737,22 @@ mod tests {
         let mut bgra = [200, 100, 50, 128, 10, 20, 30, 255, 90, 90, 90, 0];
         premultiply(&mut bgra);
         assert_eq!(bgra, [100, 50, 25, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn shell_bitmaps_end_up_premultiplied_whichever_way_they_come() {
+        // Straight: a white edge pixel at half opacity.
+        let mut straight = [255, 255, 255, 128, 10, 20, 30, 255];
+        normalize_alpha(&mut straight);
+        assert_eq!(straight, [128, 128, 128, 128, 10, 20, 30, 255]);
+        // Already premultiplied: the same edge is not darkened again.
+        let mut ready = straight;
+        normalize_alpha(&mut ready);
+        assert_eq!(ready, straight);
+        // No alpha channel at all: opaque.
+        let mut legacy = [10, 20, 30, 0, 255, 255, 255, 0];
+        normalize_alpha(&mut legacy);
+        assert_eq!(legacy, [10, 20, 30, 255, 255, 255, 255, 255]);
     }
 
     #[test]

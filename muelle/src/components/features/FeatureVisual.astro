@@ -1,0 +1,197 @@
+---
+/** The picture of one feature: drawn with the site's own pieces, no screenshots. */
+import { Image } from "astro:assets";
+import microsoftTeams from "@/assets/icons/microsoft-teams.webp";
+import mediaPlayer from "@/assets/icons/windows-media-player.webp";
+import DockCard from "@/components/dock/DockCard.astro";
+import MenuBarStatus from "@/components/dock/MenuBarStatus.astro";
+import UsageIsland from "@/components/dock/UsageIsland.astro";
+import { postcards } from "@/data/postcards";
+import { previewIcons, reversibleIcons, taskbarIcons } from "@/data/showcase";
+import { desktop01, desktop02, desktop04, desktop05, desktop07, desktop10, desktop11, desktop24 } from "@/data/wallpapers";
+import { MASCOT_FRAME_COUNT, MASCOT_PREVIEWS } from "../../../../apps/settings/src/mascots";
+import "@/styles/feature-visual.css";
+
+const walls = {
+  dock: desktop24,
+  cards: desktop01,
+  genie: desktop10,
+  menubar: desktop07,
+  search: desktop04,
+  displays: desktop11,
+  mascots: desktop02,
+  safety: desktop05,
+};
+
+interface Props {
+  name: keyof typeof walls;
+}
+
+const { name } = Astro.props;
+const wide = name === "dock";
+const [explorer, store, terminal, photos] = previewIcons;
+const mail = [postcards[3], postcards[4], postcards[0]];
+const company = ["cat", "crab", "capybara"] as const;
+const REST = 2;
+const sprite = (mascot: keyof typeof MASCOT_PREVIEWS) => {
+  const { src, width, height } = MASCOT_PREVIEWS[mascot];
+  return [
+    `width: ${width * 2.5}px`,
+    `height: ${height * 2.5}px`,
+    `background: url(${src.src}) ${(REST / (MASCOT_FRAME_COUNT - 1)) * 100}% 0 / ${MASCOT_FRAME_COUNT * 100}% 100%`,
+  ].join("; ");
+};
+---
+
+<div class="fv" data-scene={name} aria-hidden="true">
+  <Image
+    src={walls[name]}
+    alt=""
+    class="fv-wall"
+    widths={wide ? [640, 1280] : [400, 720]}
+    sizes={wide ? "(min-width: 1200px) 1140px, 100vw" : "(min-width: 720px) 50vw, 100vw"}
+  />
+
+  {
+    name === "dock" && (
+      <div class="fv-glass fv-magnify">
+        {[...previewIcons.slice(0, 4), mediaPlayer, microsoftTeams, ...previewIcons.slice(4)].map((icon, index) => (
+          <span style={`--i: ${index}`}>
+            <Image src={icon} alt="" />
+          </span>
+        ))}
+      </div>
+    )
+  }
+  {
+    name === "cards" && (
+      <div class="fv-cards">
+        <DockCard kind="weather" id="fv-weather" still />
+        <DockCard kind="clock" id="fv-clock" still />
+        <DockCard kind="media" id="fv-media" still />
+        <DockCard kind="usage" id="fv-usage" usage={4} still />
+        <DockCard kind="shelf" id="fv-shelf" still />
+        <DockCard kind="status" id="fv-status" still />
+      </div>
+    )
+  }
+  {
+    name === "genie" && (
+      <>
+        <div class="fv-window">
+          <span>
+            <i />
+            <i />
+            <i />
+          </span>
+          <b />
+          <b />
+          <b />
+        </div>
+        <div class="fv-glass">
+          {[explorer, store, terminal, photos].map((icon) => (
+            <Image src={icon} alt="" />
+          ))}
+        </div>
+      </>
+    )
+  }
+  {
+    name === "menubar" && (
+      <>
+        <div class="fv-bar">
+          <b>Terminal</b>
+          <span>
+            <MenuBarStatus compact />
+            <span class="tabular-nums" data-clock>
+              9:41
+            </span>
+          </span>
+        </div>
+        <UsageIsland mode="open" />
+      </>
+    )
+  }
+  {
+    name === "search" && (
+      <div class="fv-search">
+        <p>
+          <svg viewBox="0 0 16 16">
+            <circle cx="7" cy="7" r="4.6" />
+            <path d="m10.6 10.6 3.4 3.4" />
+          </svg>
+          <span>
+            ter<em>minal</em>
+          </span>
+          <kbd>Win S</kbd>
+        </p>
+        {[
+          { icon: terminal, label: "Windows Terminal", kind: "App", on: true },
+          { icon: explorer, label: "Terms.pdf", kind: "Documents" },
+          { icon: photos, label: "terrace-2026.jpg", kind: "Pictures" },
+        ].map(({ icon, label, kind, on }) => (
+          <div class:list={["fv-result", on && "is-on"]}>
+            <Image src={icon} alt="" />
+            <b>{label}</b>
+            <small>{kind}</small>
+          </div>
+        ))}
+      </div>
+    )
+  }
+  {
+    name === "displays" && (
+      <div class="fv-displays">
+        {[desktop04, desktop24, desktop10].map((wall) => (
+          <span>
+            <Image src={wall} alt="" widths={[320]} sizes="180px" />
+            <i>
+              <u />
+              <u />
+              <u />
+              <u />
+            </i>
+          </span>
+        ))}
+      </div>
+    )
+  }
+  {
+    name === "mascots" && (
+      <>
+        <div class="fv-mail">
+          {mail.map(({ picture }) => (
+            <img src={picture} alt="" width="112" height="84" loading="lazy" />
+          ))}
+        </div>
+        <b class="fv-focus">
+          <i /> Focus · 24 min
+        </b>
+        <div class="fv-company">
+          {company.map((mascot) => (
+            <i style={sprite(mascot)} />
+          ))}
+        </div>
+      </>
+    )
+  }
+  {
+    name === "safety" && (
+      <>
+        <div class="fv-switch">
+          Muelle <i />
+        </div>
+        <div class="fv-glass">
+          {reversibleIcons.map((icon) => (
+            <Image src={icon} alt="" />
+          ))}
+        </div>
+        <div class="fv-taskbar">
+          {taskbarIcons.map((icon) => (
+            <Image src={icon} alt="" />
+          ))}
+        </div>
+      </>
+    )
+  }
+</div>

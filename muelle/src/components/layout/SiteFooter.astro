@@ -70,8 +70,8 @@ import { author, organization, site } from "@/data/site";
     height: auto;
     object-fit: contain;
     object-position: right bottom;
-    opacity: 0.34;
-    filter: saturate(0.92);
+    opacity: 0.42;
+    filter: brightness(0.92) saturate(0.95);
     -webkit-mask-image:
       linear-gradient(to bottom left, #000 45%, transparent 80%),
       linear-gradient(to top, transparent 0%, #000 12%, #000 84%, transparent 100%);
@@ -85,19 +85,6 @@ import { author, organization, site } from "@/data/site";
   @media (min-width: 768px) {
     .footer-bridge {
       width: min(860px, 58vw);
-      opacity: 0.4;
-    }
-  }
-
-  @media (prefers-color-scheme: dark) {
-    .footer-bridge {
-      opacity: 0.42;
-      filter: brightness(0.92) saturate(0.95);
-    }
-  }
-
-  @media (prefers-color-scheme: dark) and (min-width: 768px) {
-    .footer-bridge {
       opacity: 0.48;
     }
   }

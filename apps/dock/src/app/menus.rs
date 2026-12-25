@@ -22,7 +22,10 @@ use super::{
     CMD_FOLDER_VIEW_FAN, CMD_FOLDER_VIEW_GRID, CMD_FOLDER_VIEW_LIST, CMD_FORGET_RECENT,
     CMD_HIDE_FIXED, CMD_ICON_COLOR, CMD_JUMP, CMD_OPEN, CMD_PINNED_FOLDER_REMOVE, CMD_QUIT_APP,
     CMD_QUIT_DOCK, CMD_REMOVE_FOLDER, CMD_REMOVE_SEPARATOR, CMD_REVEAL, CMD_RUN_AS_ADMIN,
-    CMD_SETTINGS, CMD_TASK_MANAGER, CMD_TOGGLE_HIDING, CMD_TOGGLE_PIN, CMD_UNGROUP, CMD_WINDOW,
+    CMD_SETTINGS, CMD_START_APPS, CMD_START_COMPUTER_MANAGEMENT, CMD_START_DESKTOP,
+    CMD_START_DEVICE_MANAGER, CMD_START_DISK_MANAGEMENT, CMD_START_EVENT_VIEWER,
+    CMD_START_MOBILITY, CMD_START_NETWORK, CMD_START_RUN, CMD_START_SHELL, CMD_START_SHELL_ADMIN,
+    CMD_START_SYSTEM, CMD_TASK_MANAGER, CMD_TOGGLE_HIDING, CMD_TOGGLE_PIN, CMD_UNGROUP, CMD_WINDOW,
     CMD_WINDOWS_SETTINGS, MAIN_WINDOW, MENU_TITLE_CHARS, MENU_WINDOWS, MenuRequest, MenuTarget,
     Outside, Role, Stage,
     events::menu_bar_refresh,
@@ -46,6 +49,8 @@ pub(super) fn run_outside(outside: Outside) {
         Outside::Open(id) => submit(ShellAction::Open { id }),
         Outside::OpenStart(Some(anchor)) => launcher::open_start_menu_from(anchor),
         Outside::OpenStart(None) => launcher::open_start_menu(),
+        Outside::OpenRun => launcher::open_run(),
+        Outside::ShowDesktop => launcher::show_desktop(),
         Outside::OpenLaunchpad => crate::search_worker::open_launchpad(),
         Outside::Activate(windows) => launcher::activate(&windows),
         Outside::Minimize(windows) => launcher::minimize(&windows),
@@ -70,7 +75,12 @@ pub(super) fn run_outside(outside: Outside) {
             page,
             point: (point.x, point.y),
         }),
-        Outside::InputMenu { gfx, anchor, look } => {
+        Outside::InputMenu {
+            gfx,
+            anchor,
+            look,
+            placement,
+        } => {
             use muelle_shell::keyboard;
             let context = keyboard::Context::current();
             let layouts = keyboard::layouts(strings::text().keyboard);
@@ -134,7 +144,7 @@ pub(super) fn run_outside(outside: Outside) {
                 app.suspend_companion();
                 Ok(())
             });
-            let chosen = menu::show_below(&gfx, owner, &items, anchor, look);
+            let chosen = menu::show(&gfx, owner, &items, anchor, look, placement);
             with_app("cerrar selector de teclado", App::after_menu);
             if chosen == Some(SETTINGS) {
                 submit(ShellAction::Open {
@@ -157,8 +167,9 @@ pub(super) fn run_outside(outside: Outside) {
             anchor,
             look,
             kind,
+            placement,
         } => {
-            super::status_menus::show(&gfx, anchor, look, kind);
+            super::status_menus::show(&gfx, anchor, look, kind, placement);
             menu_bar_refresh();
         }
         Outside::IslandMenu {
@@ -372,17 +383,13 @@ impl App {
         Some(stage.beside(*rect, gap))
     }
 
-    /// Where Start opens for the Start icon under the pointer.
+    /// Where Start opens for the Start icon under the pointer: beside it at
+    /// rest, as for the Windows key. The pointer leaves the dock for Start,
+    /// which shrinks back; above the magnified icon, a tall Start went up to
+    /// the top of the display (#293).
     pub(super) fn start_anchor(&self) -> Option<launcher::StartAnchor> {
         let stage = self.stage.as_ref()?;
-        let state = magnify(
-            &stage.layout,
-            self.cursor,
-            self.amount.value,
-            &stage.magnifier,
-        );
-        let rect = state.rects.get(self.hovered?)?;
-        Some(stage.start_anchor(*rect))
+        rested_start_anchor(stage, self.hovered?)
     }
 
     /// Takes a tap of the Windows key from Start, to open it on the display
@@ -528,7 +535,9 @@ impl App {
                 } else {
                     text().turn_hiding_on
                 };
-                let items = vec![
+                let mut items = self.focus_items();
+                items.extend([
+                    MenuItem::Separator,
                     MenuItem::action(CMD_TOGGLE_HIDING, hiding),
                     MenuItem::Separator,
                     MenuItem::action(CMD_TASK_MANAGER, text().task_manager),
@@ -538,7 +547,7 @@ impl App {
                     MenuItem::action(CMD_SETTINGS, text().settings),
                     MenuItem::Separator,
                     MenuItem::action(CMD_QUIT_DOCK, text().quit_dock),
-                ];
+                ]);
                 (MenuTarget::Dock, items, anchor)
             }
         };
@@ -677,7 +686,15 @@ impl App {
             Role::Separator => {
                 items.push(MenuItem::action(CMD_REMOVE_SEPARATOR, t.remove_from_dock));
             }
-            Role::Start => items.push(MenuItem::action(CMD_OPEN, t.open)),
+            Role::Start => {
+                items.push(MenuItem::action(CMD_OPEN, t.open));
+                start_menu_items(
+                    &mut items,
+                    t,
+                    muelle_shell::system::battery().is_some(),
+                    has_windows_terminal(),
+                );
+            }
             Role::Window => {
                 items.push(MenuItem::action(CMD_OPEN, t.open));
                 items.push(MenuItem::Separator);
@@ -771,11 +788,40 @@ impl App {
         command: u32,
         point: POINT,
     ) -> Result<Option<Outside>> {
+        if super::focus::is_command(command)
+            && matches!(
+                &target,
+                MenuTarget::Dock | MenuTarget::Quote | MenuTarget::Mascot { .. }
+            )
+        {
+            return self.focus_command(command).map(|()| None);
+        }
+        if let MenuTarget::Mascot { spot, scale } = target {
+            return self.mascot_command(command, spot, scale).map(|()| None);
+        }
         if matches!(&target, MenuTarget::Weather) {
             return self.weather_command(command, point);
         }
         if matches!(&target, MenuTarget::Clock) {
             return self.clock_command(command);
+        }
+        if matches!(&target, MenuTarget::Media) {
+            return self.dock_media_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Status) {
+            return self.dock_status_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Monitor) {
+            return self.dock_monitor_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Shelf) {
+            return self.dock_shelf_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Quote) {
+            return self.dock_quote_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Usage) {
+            return self.dock_usage_command(command, point);
         }
         if let MenuTarget::IconColor { id } = target {
             return self.icon_color_command(id, command);
@@ -931,6 +977,7 @@ impl App {
             }
             CMD_END_TASK => end_task.map(Outside::EndTask),
             CMD_EMPTY_BIN => Some(Outside::EmptyBin),
+            command if role == Role::Start => start_command(command, has_windows_terminal()),
             command if command >= CMD_JUMP => {
                 let target = jump.into_iter().nth((command - CMD_JUMP) as usize);
                 target.map(|target| {
@@ -958,6 +1005,222 @@ fn rest_start_anchor(stage: &Stage) -> Option<launcher::StartAnchor> {
         .entries
         .iter()
         .position(|e| e.role == Role::Start)?;
+    rested_start_anchor(stage, index)
+}
+
+/// Where Start opens for the icon at `index`, the dock at rest.
+pub(super) fn rested_start_anchor(stage: &Stage, index: usize) -> Option<launcher::StartAnchor> {
     let rest = magnify(&stage.layout, 0.0, 0.0, &stage.magnifier);
     Some(stage.start_anchor(*rest.rects.get(index)?))
+}
+
+fn has_windows_terminal() -> bool {
+    std::env::var_os("LOCALAPPDATA").is_some_and(|dir| {
+        std::fs::symlink_metadata(std::path::Path::new(&dir).join(r"Microsoft\WindowsApps\wt.exe"))
+            .is_ok()
+    })
+}
+
+/// Selected Win+X system items shown under the Start icon's right-click menu
+/// (issue #285), excluding Task Manager, Settings, File Explorer, Search, and
+/// power options that already live elsewhere in Muelle.
+fn start_menu_items(
+    items: &mut Vec<MenuItem>,
+    t: &strings::Strings,
+    has_battery: bool,
+    has_terminal: bool,
+) {
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action(CMD_START_APPS, t.start_apps_and_features));
+    if has_battery {
+        items.push(MenuItem::action(
+            CMD_START_MOBILITY,
+            t.start_mobility_center,
+        ));
+    }
+    items.push(MenuItem::action(
+        CMD_START_EVENT_VIEWER,
+        t.start_event_viewer,
+    ));
+    items.push(MenuItem::action(CMD_START_SYSTEM, t.start_system));
+    items.push(MenuItem::action(
+        CMD_START_DEVICE_MANAGER,
+        t.start_device_manager,
+    ));
+    items.push(MenuItem::action(
+        CMD_START_NETWORK,
+        t.start_network_connections,
+    ));
+    items.push(MenuItem::action(
+        CMD_START_DISK_MANAGEMENT,
+        t.start_disk_management,
+    ));
+    items.push(MenuItem::action(
+        CMD_START_COMPUTER_MANAGEMENT,
+        t.start_computer_management,
+    ));
+    let (shell_label, shell_admin_label) = if has_terminal {
+        (t.start_terminal, t.start_terminal_admin)
+    } else {
+        (t.start_powershell, t.start_powershell_admin)
+    };
+    items.push(MenuItem::action(CMD_START_SHELL, shell_label));
+    items.push(MenuItem::action(CMD_START_SHELL_ADMIN, shell_admin_label));
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action(CMD_START_RUN, t.start_run));
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::action(CMD_START_DESKTOP, t.start_desktop));
+}
+
+fn start_command(command: u32, has_terminal: bool) -> Option<Outside> {
+    let shell = if has_terminal {
+        "wt.exe"
+    } else {
+        "powershell.exe"
+    };
+    match command {
+        CMD_START_APPS => Some(Outside::Open("ms-settings:appsfeatures".into())),
+        CMD_START_MOBILITY => Some(Outside::Open("mblctr.exe".into())),
+        CMD_START_EVENT_VIEWER => Some(Outside::Open("eventvwr.exe".into())),
+        CMD_START_SYSTEM => Some(Outside::Open("ms-settings:about".into())),
+        CMD_START_DEVICE_MANAGER => Some(Outside::Open("devmgmt.msc".into())),
+        CMD_START_NETWORK => Some(Outside::Open("ncpa.cpl".into())),
+        CMD_START_DISK_MANAGEMENT => Some(Outside::Open("diskmgmt.msc".into())),
+        CMD_START_COMPUTER_MANAGEMENT => Some(Outside::Open("compmgmt.msc".into())),
+        CMD_START_SHELL => Some(Outside::Open(shell.into())),
+        CMD_START_SHELL_ADMIN => Some(Outside::OpenAsAdmin(shell.into())),
+        CMD_START_RUN => Some(Outside::OpenRun),
+        CMD_START_DESKTOP => Some(Outside::ShowDesktop),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(items: &[MenuItem]) -> Vec<&str> {
+        items
+            .iter()
+            .map(|item| match item {
+                MenuItem::Action { label, .. } => label.as_str(),
+                MenuItem::Header(label) => label.as_str(),
+                MenuItem::Separator => "---",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn start_menu_items_match_requested_winx_subset() {
+        strings::set_language(muelle_config::Language::En);
+        let t = strings::text();
+
+        let mut laptop_terminal = vec![MenuItem::action(CMD_OPEN, t.open)];
+        start_menu_items(&mut laptop_terminal, t, true, true);
+        assert_eq!(
+            labels(&laptop_terminal),
+            vec![
+                "&Open",
+                "---",
+                "Apps and Features",
+                "Mobility Center",
+                "Event Viewer",
+                "System",
+                "Device Manager",
+                "Network Connections",
+                "Disk Management",
+                "Computer Management",
+                "Terminal",
+                "Terminal (Admin)",
+                "---",
+                "Run",
+                "---",
+                "Desktop",
+            ]
+        );
+
+        let mut desktop_powershell = vec![MenuItem::action(CMD_OPEN, t.open)];
+        start_menu_items(&mut desktop_powershell, t, false, false);
+        assert_eq!(
+            labels(&desktop_powershell),
+            vec![
+                "&Open",
+                "---",
+                "Apps and Features",
+                "Event Viewer",
+                "System",
+                "Device Manager",
+                "Network Connections",
+                "Disk Management",
+                "Computer Management",
+                "Windows PowerShell",
+                "Windows PowerShell (Admin)",
+                "---",
+                "Run",
+                "---",
+                "Desktop",
+            ]
+        );
+    }
+
+    #[test]
+    fn start_commands_dispatch_expected_actions() {
+        assert!(matches!(
+            start_command(CMD_START_APPS, false),
+            Some(Outside::Open(id)) if id == "ms-settings:appsfeatures"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_MOBILITY, false),
+            Some(Outside::Open(id)) if id == "mblctr.exe"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_EVENT_VIEWER, false),
+            Some(Outside::Open(id)) if id == "eventvwr.exe"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_SYSTEM, false),
+            Some(Outside::Open(id)) if id == "ms-settings:about"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_DEVICE_MANAGER, false),
+            Some(Outside::Open(id)) if id == "devmgmt.msc"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_NETWORK, false),
+            Some(Outside::Open(id)) if id == "ncpa.cpl"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_DISK_MANAGEMENT, false),
+            Some(Outside::Open(id)) if id == "diskmgmt.msc"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_COMPUTER_MANAGEMENT, false),
+            Some(Outside::Open(id)) if id == "compmgmt.msc"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_SHELL, false),
+            Some(Outside::Open(id)) if id == "powershell.exe"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_SHELL_ADMIN, false),
+            Some(Outside::OpenAsAdmin(id)) if id == "powershell.exe"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_SHELL, true),
+            Some(Outside::Open(id)) if id == "wt.exe"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_SHELL_ADMIN, true),
+            Some(Outside::OpenAsAdmin(id)) if id == "wt.exe"
+        ));
+        assert!(matches!(
+            start_command(CMD_START_RUN, false),
+            Some(Outside::OpenRun)
+        ));
+        assert!(matches!(
+            start_command(CMD_START_DESKTOP, false),
+            Some(Outside::ShowDesktop)
+        ));
+        assert!(start_command(u32::MAX, false).is_none());
+    }
 }

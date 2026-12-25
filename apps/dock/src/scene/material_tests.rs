@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    theme::{UNBLURRED_PANEL_ALPHA, lens_bevel_stops, lens_coating_stops},
+    *,
+};
 
 #[test]
 fn popup_panels_keep_one_translucent_tint_in_each_palette() {
@@ -26,8 +29,14 @@ fn popup_panels_keep_one_translucent_tint_in_each_palette() {
                 let popup = Theme::for_popup_look(look);
                 assert_eq!(popup.panel_tint, owner.panel_tint);
                 assert_eq!(popup.tint, owner.panel_tint);
-                // The foreground coating leaves the backdrop or wallpaper visible.
-                assert!((112..=160).contains(&popup.panel_tint.A));
+                if glass.has_backdrop() {
+                    // The coating leaves the blurred backdrop visible.
+                    assert!((112..=160).contains(&popup.panel_tint.A));
+                } else {
+                    // With no blur under it, what is behind must not read
+                    // through the items: nearly opaque, never solid.
+                    assert_eq!(popup.panel_tint.A, UNBLURRED_PANEL_ALPHA);
+                }
             }
         }
     }
@@ -198,7 +207,16 @@ fn solid_fallback_is_opaque_while_translucent_preserves_explicit_themes_without_
             let bar_alpha = Theme::for_bar(translucent);
             assert!(!dock_alpha.glass.has_backdrop() && dock_alpha.glass.is_translucent());
             assert_eq!(dock_alpha.tint, dock_blur.tint);
-            assert_eq!(dock_alpha.panel_tint, dock_blur.panel_tint);
+            // The same colour as with the blur; only menus and panels grow
+            // denser without it, never the dock or the bar.
+            assert_eq!(
+                Color {
+                    A: dock_blur.panel_tint.A,
+                    ..dock_alpha.panel_tint
+                },
+                dock_blur.panel_tint
+            );
+            assert_eq!(dock_alpha.panel_tint.A, UNBLURRED_PANEL_ALPHA);
             assert_eq!(dock_alpha.sheen, dock_blur.sheen);
             assert_eq!(dock_alpha.rim, dock_blur.rim);
             assert_eq!(dock_alpha.lens, dock_blur.lens);

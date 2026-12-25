@@ -4,6 +4,14 @@ export interface FaqItem {
   link?: { label: string; href: string };
 }
 
+/** Asked on the home page and again where people download. */
+export const smartScreenFaq: FaqItem = {
+  question: "Why does Windows SmartScreen show a warning on the installer?",
+  answer:
+    "Windows SmartScreen warns on newly released open-source executables until a production code-signing certificate builds reputation. Muelle is built publicly on GitHub Actions from MIT source code and is integrating SignPath Foundation code signing; click More info → Run anyway, or build directly from source.",
+  link: { label: "Read the code signing policy", href: "/code-signing-policy" },
+};
+
 export const homeFaqs: FaqItem[] = [
   {
     question: "What is Muelle?",
@@ -33,17 +41,18 @@ export const homeFaqs: FaqItem[] = [
       "Yes. Muelle supports 64-bit Windows 10 (version 1903 or later) and Windows 11 across single and multi-monitor setups. You can place the dock on your primary display, a specific monitor, follow your active display, or mirror it across all screens, and filter open apps per display.",
   },
   {
-    question: "What macOS features are included besides the Dock?",
+    question: "How do I make Windows 11 look like a Mac?",
     answer:
-      "Beyond the glass Dock and Genie minimize effect, Muelle includes an optional macOS-style top menu bar, a Dynamic Island with music playback controls and a real-time audio visualizer, Spotlight-style search via Win+S (replacing Windows Search while Spotlight is active), pinned folder stacks, Liquid Glass themes, weather and clock widgets, and AI usage tracking for Claude Code, Codex, Gemini CLI, OpenCode Go, and Antigravity.",
-    link: { label: "See the complete feature list", href: "/features" },
+      "Install Muelle for the parts you use all day: a Mac-style Dock in place of the Windows taskbar, the top menu bar, Spotlight-style search, Launchpad, the Genie effect and Mac-style icons. Then set Windows to dark or light mode with transparency. It takes about ten minutes, costs nothing and changes no system files.",
+    link: { label: "Follow the step-by-step guide", href: "/make-windows-11-look-like-mac" },
   },
   {
-    question: "Why does Windows SmartScreen show a warning on the installer?",
+    question: "What macOS features are included besides the Dock?",
     answer:
-      "Windows SmartScreen warns on newly released open-source executables until a production code-signing certificate builds reputation. Muelle is built publicly on GitHub Actions from MIT source code and is integrating SignPath Foundation code signing; click More info → Run anyway, or build directly from source.",
-    link: { label: "Read the code signing policy", href: "/code-signing-policy" },
+      "Beyond the glass Dock and Genie minimize effect, Muelle includes an optional macOS-style top menu bar, a Dynamic Island with music playback controls and a real-time audio visualizer, Spotlight-style search via Win+S (replacing Windows Search while Spotlight is active), pinned folder stacks, Liquid Glass themes, live Dock cards for weather, music, AI usage, system status and files, and AI usage tracking for Claude Code, Codex, Gemini CLI, OpenCode Go, and Antigravity.",
+    link: { label: "See the complete feature list", href: "/features" },
   },
+  smartScreenFaq,
   {
     question: "Does Muelle collect telemetry or send personal data?",
     answer:

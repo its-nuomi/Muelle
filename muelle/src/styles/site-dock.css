@@ -5,20 +5,10 @@
 
 :root {
   --site-dock-glass-blur: 12px;
-  --site-dock-glass-tint: rgb(255 255 255 / 0.36);
+  --site-dock-glass-tint: rgb(30 31 33 / 0.46);
   --site-dock-glass-rim:
-    inset 0 1px 0 rgb(255 255 255 / 0.75),
-    inset 0 0 0 1px rgb(255 255 255 / 0.28),
-    inset 0 -1px 0 rgb(255 255 255 / 0.14);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --site-dock-glass-tint: rgb(30 31 33 / 0.46);
-    --site-dock-glass-rim:
-      inset 0 1px 0 rgb(255 255 255 / 0.22),
-      inset 0 0 0 1px rgb(255 255 255 / 0.1);
-  }
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    inset 0 0 0 1px rgb(255 255 255 / 0.1);
 }
 
 .site-dock-defs {

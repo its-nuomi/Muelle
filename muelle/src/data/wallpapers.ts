@@ -57,4 +57,4 @@ export const wallpapers: ImageMetadata[] = [
   desktop24,
 ];
 
-export { desktop02, desktop05, desktop10 };
+export { desktop01, desktop02, desktop04, desktop05, desktop07, desktop10, desktop11, desktop24 };

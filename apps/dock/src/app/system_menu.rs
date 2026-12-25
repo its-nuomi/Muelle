@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashSet,
+    env,
     sync::atomic::{AtomicBool, Ordering},
     thread,
 };
@@ -49,6 +50,8 @@ const TASK_MANAGER: u32 = 8;
 const SLEEP: u32 = 9;
 const RESTART: u32 = 10;
 const SHUT_DOWN: u32 = 11;
+const LOCK: u32 = 12;
+const SIGN_OUT: u32 = 13;
 const FIRST_APP: u32 = 100;
 /// Icon pixels asked for; the menu scales them to its rows.
 const ICON_PIXELS: u32 = 32;
@@ -78,6 +81,7 @@ pub(crate) struct Request {
     shown: Vec<TrackedWindow>,
     /// The window in front.
     front: isize,
+    extra_actions: bool,
 }
 
 /// Something that ends what the user is doing, or pauses it.
@@ -85,6 +89,8 @@ enum Act {
     Sleep,
     Restart,
     ShutDown,
+    Lock,
+    SignOut,
     ForceQuit(String, PreparedEndTask),
 }
 
@@ -93,9 +99,10 @@ impl Act {
     fn question(&self) -> Option<String> {
         let text = text();
         match self {
-            Self::Sleep => None,
+            Self::Sleep | Self::Lock => None,
             Self::Restart => Some(text.system_ask_restart.into()),
             Self::ShutDown => Some(text.system_ask_shut_down.into()),
+            Self::SignOut => Some(text.system_ask_sign_out.into()),
             Self::ForceQuit(name, _) => Some(text.system_ask_force_quit.replace("{app}", name)),
         }
     }
@@ -105,6 +112,8 @@ impl Act {
             Self::Sleep => session::sleep(),
             Self::Restart => session::restart(),
             Self::ShutDown => session::shut_down(),
+            Self::Lock => session::lock(),
+            Self::SignOut => session::sign_out(),
             Self::ForceQuit(_, target) => {
                 if let Err(error) = target.terminate() {
                     muelle_shell::log::line(&format!("forzar salida: {error}"));
@@ -211,7 +220,7 @@ fn label(name: &str) -> String {
     shorten(name, MENU_TITLE_CHARS).replace('&', "&&")
 }
 
-fn main_items(front: Option<&str>) -> Vec<MenuItem> {
+fn main_items(front: Option<&str>, extra_actions: bool, user: &str) -> Vec<MenuItem> {
     let text = text();
     let mut items = vec![
         MenuItem::action(ABOUT, text.system_about),
@@ -234,6 +243,17 @@ fn main_items(front: Option<&str>) -> Vec<MenuItem> {
         MenuItem::action(RESTART, text.system_restart),
         MenuItem::action(SHUT_DOWN, text.system_shut_down),
     ]);
+    if extra_actions {
+        items.extend([
+            MenuItem::Separator,
+            MenuItem::action(LOCK, text.system_lock),
+            MenuItem::action(
+                SIGN_OUT,
+                text.system_sign_out
+                    .replace("{user}", &user.replace('&', "&&")),
+            ),
+        ]);
+    }
     items
 }
 
@@ -266,6 +286,7 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
         windows,
         shown,
         front,
+        extra_actions,
     } = request;
     let below = |items: &[MenuItem]| match spring {
         Some(origin) => menu::show_springing(&gfx, owner, items, anchor, look, origin),
@@ -282,7 +303,8 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
         });
     let front_name = front_target.as_ref().map(|(name, _)| name.as_str());
     let open = |id: &str| Some(Outside::Open(id.to_owned()));
-    match below(&main_items(front_name))? {
+    let user = env::var("USERNAME").unwrap_or_default();
+    match below(&main_items(front_name, extra_actions, &user))? {
         ABOUT => return open("ms-settings:about"),
         WINDOWS_SETTINGS => return open("ms-settings:"),
         MUELLE_SETTINGS => {
@@ -324,6 +346,8 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
         SLEEP => Act::Sleep.perform(),
         RESTART => Act::Restart.perform(),
         SHUT_DOWN => Act::ShutDown.perform(),
+        LOCK => Act::Lock.perform(),
+        SIGN_OUT => Act::SignOut.perform(),
         _ => {}
     }
     None
@@ -373,6 +397,7 @@ impl App {
             windows,
             shown: self.windows.clone(),
             front,
+            extra_actions: self.config.menu_bar_circle_extra_actions,
         })))
     }
 
@@ -425,15 +450,16 @@ mod tests {
     #[test]
     fn only_what_loses_work_asks_first() {
         assert!(Act::Sleep.question().is_none());
-        for act in [Act::Restart, Act::ShutDown] {
+        assert!(Act::Lock.question().is_none());
+        for act in [Act::Restart, Act::ShutDown, Act::SignOut] {
             assert!(act.question().is_some_and(|asked| !asked.is_empty()));
         }
     }
 
     #[test]
     fn the_menu_names_the_app_in_front_only_when_it_can_be_ended() {
-        let commands = |front| -> Vec<u32> {
-            main_items(front)
+        let commands = |front, extra_actions| -> Vec<u32> {
+            main_items(front, extra_actions, "Ana")
                 .iter()
                 .filter_map(|item| match item {
                     MenuItem::Action { command, .. } => Some(*command),
@@ -441,15 +467,18 @@ mod tests {
                 })
                 .collect()
         };
-        assert!(commands(Some("Notes")).contains(&FORCE_FRONT));
-        let without = commands(None);
+        assert!(commands(Some("Notes"), false).contains(&FORCE_FRONT));
+        let without = commands(None, false);
         assert!(!without.contains(&FORCE_FRONT));
         for wanted in [FORCE, SLEEP, RESTART, SHUT_DOWN] {
             assert!(without.contains(&wanted));
         }
-        for removed in [4u32, 5, 12, 13] {
+        for removed in [4u32, 5, LOCK, SIGN_OUT] {
             assert!(!without.contains(&removed));
         }
+        let with_extra = commands(None, true);
+        assert!(with_extra.contains(&LOCK));
+        assert!(with_extra.contains(&SIGN_OUT));
         assert_eq!(label("A & B"), "A && B");
     }
 }

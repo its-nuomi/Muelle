@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use muelle_core::{
     bounce,
     frame::{DockEdge, Frame as DockFrame},
-    layout::{ItemKind, Metrics, Rect, layout},
+    layout::{ItemKind, Layout, Metrics, Rect, layout},
     magnify::{Magnified, Magnifier, magnify},
     roster::is_separator_id,
     shimmer,
@@ -26,6 +26,7 @@ use windows::Win32::{
 
 use crate::scene::{Drag, Frame, Scene, SceneInput, SlotContent, Theme};
 use crate::thumbnails::Corners;
+use crate::weather::{Sizes, reserve_cards};
 
 use super::{
     App, BADGE_CORNER, BOUNCE_HEIGHT, ENTER_HALO, Entry, FLOAT_MARGIN, LABEL_ROOM, LEAVE_HALO,
@@ -183,6 +184,57 @@ fn pointed_at(entries: &[Entry], state: &Magnified, stage: &Stage, cursor: f32) 
     state
         .icon_at(&stage.layout, cursor, stage.gap)
         .or_else(|| separator_at(entries, &state.rects, cursor, stage.gap))
+}
+
+/// The Dock's layout with its cards, in `available` pixels along the screen:
+/// the metrics it ends up with and how long its cards are.
+pub(super) fn fitted_layout(
+    key: &StageKey,
+    mut metrics: Metrics,
+    available: f32,
+) -> (Metrics, Sizes, Layout) {
+    let kinds: Vec<ItemKind> = key.entries.iter().map(|entry| entry.kind).collect();
+    let vertical = key.edge.is_vertical();
+    let make_layout = |metrics: &Metrics, sizes| {
+        let mut dock = layout(&kinds, metrics);
+        reserve_cards(&mut dock, metrics, key.edge, &key.widgets, sizes);
+        dock
+    };
+    let mut sizes = key.card_sizes;
+    let mut dock = make_layout(&metrics, sizes);
+    // A side dock often fills the height. Magnified, it spreads by up to
+    // half its growth past each end, which would put the first icon
+    // under the menu bar and the last off screen: room is kept for it.
+    // It scales with the icons, so one ratio fits both exactly.
+    let spread = if vertical {
+        Magnifier {
+            range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
+            max_scale: key.max_scale,
+        }
+        .max_growth()
+    } else {
+        0.0
+    };
+    // The cards give way first: shorter, they say almost the same, while
+    // smaller icons are harder to hit. A side Dock has no shorter cards.
+    while !vertical
+        && !key.widgets.is_empty()
+        && dock.width + spread > available
+        && sizes.tight < Sizes::TIGHTEST
+    {
+        sizes.tight += 1;
+        dock = make_layout(&metrics, sizes);
+    }
+    if dock.width + spread > available {
+        // Keep the roster reachable on a smaller display without changing the
+        // user's saved icon size. Indicators stay crisp at display DPI, so
+        // their gutter is preserved.
+        let edge_padding = metrics.edge_padding;
+        metrics = metrics.scaled(available / (dock.width + spread));
+        metrics.edge_padding = edge_padding;
+        dock = make_layout(&metrics, sizes);
+    }
+    (metrics, sizes, dock)
 }
 
 impl App {
@@ -355,9 +407,11 @@ impl App {
             density: self.config.dock_density,
             max_scale: self.config.max_scale(),
             indicators: self.config.show_indicators,
-            widgets: self.config.dock_widgets(),
-            weather_compact: self.config.weather_compact,
+            widgets: self.shown_widgets(),
+            card_sizes: self.card_sizes(edge),
             tiles: self.icon_tiles(),
+            explorer_icon: self.config.explorer_icon,
+            start_icon: self.config.start_icon,
             entries: self.entries_on_display(monitor.screen),
         };
         if self.stage.as_ref().is_some_and(|stage| stage.key == key) {
@@ -413,41 +467,8 @@ impl App {
         } else {
             screen_width
         };
-        let kinds: Vec<ItemKind> = key.entries.iter().map(|entry| entry.kind).collect();
-        let make_layout = |metrics: &Metrics| {
-            let mut dock = layout(&kinds, metrics);
-            crate::weather::reserve_cards(
-                &mut dock,
-                metrics,
-                edge,
-                &key.widgets,
-                key.weather_compact,
-            );
-            dock
-        };
-        let mut dock = make_layout(&metrics);
         let available = (length_room - 2.0 * px(FLOAT_MARGIN)).max(1.0);
-        // A side dock often fills the height. Magnified, it spreads by up to
-        // half its growth past each end, which would put the first icon
-        // under the menu bar and the last off screen: room is kept for it.
-        // It scales with the icons, so one ratio fits both exactly.
-        let spread = if edge.is_vertical() {
-            Magnifier {
-                range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
-                max_scale,
-            }
-            .max_growth()
-        } else {
-            0.0
-        };
-        if dock.width + spread > available {
-            // Keep the roster reachable on a smaller display without
-            // changing the user's saved icon size.
-            metrics = metrics.scaled(available / (dock.width + spread));
-            // Indicators stay crisp at display DPI, so preserve their gutter.
-            metrics.edge_padding = edge_padding;
-            dock = make_layout(&metrics);
-        }
+        let (metrics, sizes, mut dock) = fitted_layout(&key, metrics, available);
         dock.width = dock.width.round();
         if key.widgets.is_empty() {
             dock.elastic_width = dock.width;
@@ -577,6 +598,7 @@ impl App {
                 theme,
                 scale,
                 frame: window_frame,
+                shimmer_enabled: self.config.dock_shimmer,
                 remove_label: self.remove_label.as_ref(),
             },
         )?;
@@ -680,8 +702,8 @@ impl App {
                 },
             },
             slide_distance: dock.height + margin + room,
-            weather_place: None,
-            clock_place: None,
+            places: Default::default(),
+            sizes,
             layout: dock,
         };
         self.stage = Some(stage);
@@ -693,7 +715,9 @@ impl App {
         // Last: reserving space is a synchronous call to Explorer (40-60 ms
         // measured), and the dock is already on screen meanwhile.
         let automatic = self.config.hides_automatically();
-        if let Some(appbar) = &mut self.appbar {
+        if self.edge_free
+            && let Some(appbar) = &mut self.appbar
+        {
             // Auto-hide reserves zero height. Moving the dock must never
             // change the destination monitor's work area.
             let reservation = if automatic {
@@ -873,8 +897,8 @@ impl App {
             && stage.reorder.is_none()
             && drag.is_none();
         let slide = self.slide.value * stage.slide_distance;
-        (stage.weather_place, stage.clock_place) =
-            super::clock::card_places(stage, self.clock.drag.as_ref(), state.right, slide);
+        let places = super::clock::card_places(stage, self.clock.drag.as_ref(), state.right, slide);
+        stage.places = places;
         stage.scene.apply(&Frame {
             state: &state,
             hovered: self.hovered.filter(|&index| {

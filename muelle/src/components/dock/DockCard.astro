@@ -1,0 +1,171 @@
+---
+/**
+ * One of the Dock's cards, drawn as the app draws it, in units of the Dock's
+ * icon (`--icon`). The values are examples; `dock-cards.ts` brings them to life.
+ */
+import { Image } from "astro:assets";
+import ClockFace from "@/components/dock/ClockFace.astro";
+import WeatherFace from "@/components/dock/WeatherFace.astro";
+import { dockWeather } from "@/data/dock";
+import { type DockCardKind, dockPhrases, dockTracks } from "@/data/dock-cards";
+import { usageProviders } from "@/data/usage";
+import "@/styles/dock.css";
+import "@/styles/dock-cards.css";
+
+interface Props {
+  kind: DockCardKind;
+  /** Unique in the page, for the weather's gradients. */
+  id: string;
+  /** Decorative copies have no working buttons. */
+  still?: boolean;
+  /** How many AIs the usage card shows: its layout follows. */
+  usage?: 1 | 2 | 4;
+}
+
+const { kind, id, still = false, usage = 2 } = Astro.props;
+const [track] = dockTracks;
+const [claude] = usageProviders;
+const Control = still ? "i" : "button";
+const control = (label: string, name: string) =>
+  still ? {} : { type: "button" as const, "aria-label": label, "data-media": name };
+const limits = [
+  { label: "Session", used: 46, left: "2h 10m" },
+  { label: "Weekly", used: 35, left: "4d" },
+];
+const high = (used: number) => (used >= 75 ? "" : undefined);
+---
+
+{
+  kind === "clock" && (
+    <div class="dock-card dock-clock">
+      <ClockFace />
+    </div>
+  )
+}
+{
+  kind === "weather" && (
+    <div
+      class="dock-card dock-weather"
+      role="img"
+      aria-label={`${dockWeather.condition} in ${dockWeather.place}, ${dockWeather.degrees}`}
+    >
+      <WeatherFace id={id} />
+    </div>
+  )
+}
+{
+  kind === "media" && (
+    <div class="dock-card card-media" data-playing>
+      <i class="card-cover" style={`background: ${track.cover}`} data-cover />
+      <span class="card-song">
+        <b data-title>{track.title}</b>
+        <span data-artist>{track.artist}</span>
+        <i class="card-bar"><i style="width: 38%" data-progress /></i>
+      </span>
+      <span class="card-controls">
+        <Control class="card-skip is-previous" {...control("Previous track", "previous")}>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 2v8l6-4zM8.6 2h1.6v8H8.6z" /></svg>
+        </Control>
+        <Control class="card-play" {...control("Play or pause", "play")}>
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path class="when-paused" d="M3.4 1.8v8.4l7-4.2z" />
+            <path class="when-playing" d="M2.8 2h2.3v8H2.8zM6.9 2h2.3v8H6.9z" />
+          </svg>
+        </Control>
+        <Control class="card-skip" {...control("Next track", "next")}>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 2v8l6-4zM8.6 2h1.6v8H8.6z" /></svg>
+        </Control>
+      </span>
+    </div>
+  )
+}
+{
+  kind === "usage" && (
+    <div class="dock-card card-usage" data-view={usage} role="img" aria-label="AI plan usage, example values">
+      <span class="usage-one">
+        <Image src={claude.logo} alt="" />
+        <span>
+          {limits.map(({ label, used, left }) => (
+            <span class="usage-line">
+              <em>{label}</em>
+              <i class="card-bar">
+                <i style={`width: ${used}%`} />
+              </i>
+              <small>{left}</small>
+              <b>{used}%</b>
+            </span>
+          ))}
+        </span>
+      </span>
+      <span class="usage-two">
+        {usageProviders.slice(0, 2).map(({ logo, primary }, index) => (
+          <span class="usage-line">
+            <Image src={logo} alt="" />
+            <i class="card-bar">
+              <i data-high={high(index ? 78 : primary.used)} style={`width: ${index ? 78 : primary.used}%`} />
+            </i>
+            <b>{index ? 78 : primary.used}%</b>
+          </span>
+        ))}
+      </span>
+      <span class="usage-four">
+        {usageProviders.map(({ logo, primary, color }) => (
+          <span class="usage-cell" style={`--ring: ${color}; --used: ${primary.used}%`}>
+            <Image src={logo} alt="" />
+            <b>{primary.used}%</b>
+            <i class="usage-ring" />
+          </span>
+        ))}
+      </span>
+    </div>
+  )
+}
+{
+  kind === "monitor" && (
+    <div class="dock-card card-monitor" role="img" aria-label="Processor, memory and network, example values">
+      <span class="monitor-load">
+        <span class="usage-line">
+          <em>CPU</em>
+          <i class="card-bar is-cpu"><i style="width: 26%" data-load="cpu" /></i>
+          <b data-value="cpu">26%</b>
+        </span>
+        <span class="usage-line">
+          <em>RAM</em>
+          <i class="card-bar is-ram"><i style="width: 64%" data-load="ram" /></i>
+          <b data-value="ram">64%</b>
+        </span>
+      </span>
+      <span class="monitor-net">
+        <span class="is-up" data-value="up">12 KB/s</span>
+        <span class="is-down" data-value="down">1.2 MB/s</span>
+      </span>
+    </div>
+  )
+}
+{
+  kind === "status" && (
+    <div class="dock-card card-status" role="img" aria-label="Wi-Fi, volume, notifications, language and battery">
+      <span><svg viewBox="0 0 14 14"><path class="line" d="M2.2 6.2a7 7 0 0 1 9.6 0M4.2 8.4a4.2 4.2 0 0 1 5.6 0" /><circle cx="7" cy="10.8" r="1.1" /></svg></span>
+      <span><svg viewBox="0 0 14 14"><path d="M2.5 5.4h2.2L7.4 3v8L4.7 8.6H2.5z" /><path class="line" d="M9.6 5a3 3 0 0 1 0 4" /></svg></span>
+      <span><svg viewBox="0 0 14 14"><path class="line" d="M3 9.6c1-.9 1-2 1-3.4a3 3 0 0 1 6 0c0 1.4 0 2.5 1 3.4zM6 11.6h2" /></svg></span>
+      <span><svg viewBox="0 0 14 14"><path class="line" d="M4 8.6 7 5.4l3 3.2" /></svg></span>
+      <span class="status-lang">EN</span>
+      <span><svg viewBox="0 0 16 14"><rect class="line" x="1.6" y="4" width="11.2" height="6" rx="1.6" /><rect class="charge" x="3" y="5.4" width="7.2" height="3.2" rx=".8" /><rect x="13.4" y="5.7" width="1.2" height="2.6" rx=".6" /></svg></span>
+    </div>
+  )
+}
+{
+  kind === "shelf" && (
+    <div class="dock-card card-shelf" role="img" aria-label="Files kept on the shelf">
+      <i class="shelf-files"><i /><i /><i /></i>
+      <span><b data-files>3</b><small>files</small></span>
+    </div>
+  )
+}
+{
+  kind === "quote" && (
+    <div class="dock-card card-quote">
+      <span data-phrase>{dockPhrases[0]}</span>
+    </div>
+  )
+}

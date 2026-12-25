@@ -10,6 +10,8 @@ For the complete single-file technical reference, comparison table, and FAQ, rea
 
 - [Home](https://muelle.crafter.run/): overview, live interactive dock preview, Genie animation demo, FAQ, and installer download.
 - [Features](https://muelle.crafter.run/features): full breakdown of the Dock, top menu bar, Dynamic Island, Spotlight-style search, multi-monitor support, themes, and Rust architecture.
+- [Download](https://muelle.crafter.run/download): installer, system requirements, silent install (`/S`), build verification, updates, and uninstall.
+- [How to make Windows 11 look like macOS](https://muelle.crafter.run/make-windows-11-look-like-mac): step-by-step guide to a Mac-style Dock, menu bar, Spotlight, Launchpad, Genie effect, and icons on Windows 11 and 10.
 - [Compare](https://muelle.crafter.run/compare): factual comparison of Muelle vs MyDockFinder, Winstep Nexus, RocketDock, and the default Windows 11 taskbar.
 - [Changelog](https://muelle.crafter.run/changelog): full version history built from public GitHub releases.
 - [About](https://muelle.crafter.run/about): maker profile (Cristian Olivera Chávez), Crafter Station, and open-source governance.
@@ -19,7 +21,8 @@ For the complete single-file technical reference, comparison table, and FAQ, rea
 ## Download
 
 - [Muelle-Setup.exe](https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe): ~2.4 MB per-user installer for 64-bit Windows 10 (1903+) and Windows 11. No administrator rights required.
-- Winget: `winget install CrafterStation.Muelle`
+- Silent install: `Muelle-Setup.exe /S`. Muelle is not in the winget catalog yet.
+- Verify: `gh attestation verify Muelle-Setup.exe --repo crafter-station/Muelle`.
 - [All releases](https://github.com/crafter-station/Muelle/releases): version history, checksums, and release notes.
 
 ## Source
@@ -33,7 +36,7 @@ For the complete single-file technical reference, comparison table, and FAQ, rea
 - Price & license: 100% free and open source under the MIT license (no paid tier, no ads, no Steam purchase required).
 - Platform: 64-bit Windows 10 (version 1903 or later) and Windows 11, including multi-monitor setups and automatic fullscreen hiding for games and videos.
 - Resource usage: ~3.1 MB idle RAM and 0% idle CPU; native Rust + DirectComposition renderer; ~2.4 MB per-user installer requiring 0 admin rights.
-- Built-in extras: optional top menu bar, Dynamic Island media player with audio visualizer, Spotlight-style launcher (`Win+S`), AI coding plan usage (Claude Code / Claude Desktop, Codex, OpenCode Go, Gemini CLI, Antigravity, Z.ai), folder stacks, weather & clock widgets, Liquid Glass and adaptive themes, and interactive dock mascots.
+- Built-in extras: optional top menu bar, Dynamic Island media player with audio visualizer, Spotlight-style launcher (`Win+S`), AI coding plan usage (Claude Code / Claude Desktop, Codex, OpenCode Go, Gemini CLI, Antigravity, Z.ai), folder stacks, eight optional live Dock cards (clock, weather, media player, AI usage, system monitor, system status, file shelf, your own phrases), Liquid Glass and adaptive themes, interactive dock mascots with daily postcards, and 25 or 50 minute focus sessions.
 - Safety & reversibility: hides the Windows taskbar without modifying system files or registry shell keys; quitting or uninstalling restores Windows immediately.
 - Privacy: zero telemetry, zero analytics, no user accounts. Optional features (GitHub update check, weather via Open-Meteo, AI quota queries) can be toggled off in Settings.
 - Independent project by Cristian Olivera Chávez at Crafter Station, not affiliated with Apple, Microsoft, or listed AI providers.

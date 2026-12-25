@@ -83,7 +83,7 @@ pub(crate) fn add_rounded_box(
     clippy::too_many_arguments,
     reason = "Same rectangle/color inputs as add_rounded_box; retain geometry for small UI updates"
 )]
-pub(super) fn retained_rounded_box(
+pub(crate) fn retained_rounded_box(
     compositor: &Compositor,
     layers: &VisualCollection,
     x: f32,
@@ -253,7 +253,8 @@ pub(super) fn draw_usage_row(
         ink,
         1.0,
     )?;
-    if let Some(main) = usage.main_window() {
+    let mut windows = usage.windows_at(chrono::Utc::now());
+    if let Some(main) = windows.next() {
         add_panel_text(
             gfx,
             layers,
@@ -336,10 +337,7 @@ pub(super) fn draw_usage_row(
                 0.78,
             )?;
         }
-        if usage.state == State::Unavailable
-            || (usage.local_account.is_none()
-                && usage.age_minutes().is_some_and(|minutes| minutes > 5))
-        {
+        if usage.is_stale() {
             add_panel_text(
                 gfx,
                 layers,
@@ -353,7 +351,7 @@ pub(super) fn draw_usage_row(
                 0.7,
             )?;
         }
-        for (index, secondary) in usage.windows.iter().skip(1).enumerate() {
+        for (index, secondary) in windows.enumerate() {
             add_visual(
                 c,
                 layers,
@@ -449,7 +447,10 @@ pub(super) fn draw_usage_row(
 pub(super) fn usage_row_height(usage: &ProviderUsage) -> f32 {
     // A row has room for the current limit and a line; each further limit
     // adds its text and bar.
-    let more = usage.windows.len().saturating_sub(1);
+    let more = usage
+        .windows_at(chrono::Utc::now())
+        .count()
+        .saturating_sub(1);
     ISLAND_ROW_HEIGHT
         + if more == 0 {
             0.0

@@ -24,7 +24,7 @@ use windows::{
     Devices::HumanInterfaceDevice::HidDevice,
     Win32::{
         Foundation::{HANDLE, WAIT_OBJECT_0},
-        System::{JobObjects::AssignProcessToJobObject, Threading::WaitForSingleObject},
+        System::Threading::WaitForSingleObject,
     },
 };
 
@@ -115,12 +115,7 @@ fn probe(paths: &[String]) -> Result<Vec<Reading>> {
         .stderr(Stdio::null())
         .spawn()?;
     // The non-inherited job also cleans up if the watcher process crashes.
-    unsafe {
-        if let Err(error) = AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) {
-            let _ = child.kill();
-            return Err(error.into());
-        }
-    }
+    job.assign(&mut child)?;
     query_child(&mut child, paths, 4000)
 }
 
@@ -238,7 +233,7 @@ impl Sources {
                 id,
                 paths: BTreeSet::from([path]),
                 generation: self.generation,
-                next: Instant::now(),
+                next: Instant::now() + profile.settle(),
                 failures: 0,
                 devices: Vec::new(),
             },
@@ -536,6 +531,22 @@ mod tests {
     }
 
     #[test]
+    fn blackshark_dongle_settles_before_its_first_query() {
+        let path = r"\\?\hid#vid_1532&pid_0577&mi_05&col03#7&1&0&0002#{hid}";
+        let other = r"\\?\hid#vid_1532&pid_0577&mi_03#7&1&0&0000#{hid}";
+        let mut sources = Sources::default();
+        sources.add(other.into(), "audio".into());
+        assert!(sources.entries.is_empty(), "only interface 5 is asked");
+        let start = Instant::now();
+        sources.add(path.into(), "headset".into());
+        assert!(
+            sources
+                .deadline()
+                .is_some_and(|next| next >= start + Duration::from_secs(10))
+        );
+    }
+
+    #[test]
     fn watcher_recovery_rejects_old_results_and_keeps_one_probe_in_flight() {
         let path = r"\\?\hid#vid_046d&pid_c53f&mi_02#instance";
         let mut sources = Sources::default();
@@ -761,9 +772,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()?;
         let handle = HANDLE(child.as_raw_handle());
-        unsafe {
-            AssignProcessToJobObject(job.0, handle)?;
-        }
+        job.assign(&mut child)?;
         let start = Instant::now();
         assert!(query_child(&mut child, &["fixture".into()], 100).is_err());
         drop(job);
@@ -821,6 +830,47 @@ mod tests {
             )?,
             vec![razer_reading]
         );
+
+        // Issue #263: the DeathAdder V3 HyperSpeed exposes 12 collections and
+        // Windows announces its only 91-byte feature collection (MI_00) last.
+        let arrival = [
+            "mi_01&col06",
+            "mi_01&col07",
+            "mi_01&col08",
+            "mi_00&col03&col02",
+            "mi_01&col01",
+            "mi_01&col02",
+            "mi_01&col03",
+            "mi_01&col04",
+            "mi_00&col03&col01",
+            "mi_01&col05",
+            "mi_02",
+            "mi_00",
+        ]
+        .map(|collection| {
+            format!(
+                r"\\?\hid#vid_1532&pid_00c5&{collection}#8&36787dc&0&0000#{{4d1e55b2-f16f-11cf-88cb-001111000030}}"
+            )
+        });
+        let mut sources = Sources::default();
+        for path in &arrival {
+            sources.add(path.clone(), "razer".into());
+        }
+        let razer_entry = sources.entries.values().next().context("missing razer")?;
+        assert_eq!(razer_entry.paths.len(), arrival.len());
+        assert!(razer_entry.paths.contains(&arrival[11]));
+        // A full entry still fits the query process's 4 KiB request.
+        let longest = arrival
+            .iter()
+            .max_by_key(|path| path.len())
+            .context("no path")?;
+        let most = protocol::PROFILES
+            .iter()
+            .map(|profile| profile.max_collections())
+            .max()
+            .context("no profile")?;
+        let full = vec![longest.clone(); most];
+        assert!(serde_json::to_vec(&Request { paths: full })?.len() <= 4096);
 
         // Yichip accepts slot 1 keyboard or mouse.
         let yichip_path = r"\\?\hid#vid_3151&pid_5026&mi_01&col02#7&3333&0&0001#{hid-guid}";

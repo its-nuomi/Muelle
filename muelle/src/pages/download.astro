@@ -1,0 +1,296 @@
+---
+import Container from "@/components/layout/Container.astro";
+import SiteFooter from "@/components/layout/SiteFooter.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import Download from "@/components/showcase/Download.astro";
+import { buildFaqSchema, smartScreenFaq, type FaqItem } from "@/data/faq";
+import { download } from "@/data/showcase";
+import { site } from "@/data/site";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import "@/styles/showcase.css";
+
+// Where "download a Mac dock for Windows" searches, directories and assistants land:
+// the same download as the home page, plus what you need before and after it.
+const title = "Download Muelle: Free Mac Dock for Windows 11 & 10";
+const description =
+  "Download Muelle, the free open-source macOS dock and Mac-style taskbar for Windows 11 and 10. 2.4 MB, no admin rights, silent install and verifiable builds.";
+const path = "/download";
+const canonical = new URL(path, site.url).href;
+const home = new URL("/", site.url).href;
+
+const requirements = [
+  ["Windows", "64-bit Windows 11, or Windows 10 version 1903 or later"],
+  ["Installer", "Muelle-Setup.exe, about 2.4 MB, for your user only"],
+  ["Rights", "No administrator rights needed"],
+  [
+    "Settings window",
+    "Uses Microsoft Edge WebView2: Windows 11 includes it, and the installer adds it if it is missing",
+  ],
+  ["Price", `Free and open source (${site.license}), with no account and no telemetry`],
+] as const;
+
+const sections = [
+  {
+    id: "silent",
+    title: "Silent install",
+    body: "For scripts and new PCs, run the installer with /S. A silent install keeps an existing configuration or uses the normal defaults, and administrators can preconfigure it in %APPDATA%\\Muelle\\config.json.",
+    code: "Muelle-Setup.exe /S",
+  },
+  {
+    id: "verify",
+    title: "Verify the installer",
+    body: "Every release is built on GitHub Actions from the tagged commit and ships with a software bill of materials. GitHub's attestation proves which workflow and commit built the file you downloaded.",
+    code: `gh attestation verify Muelle-Setup.exe --repo ${site.repository.replace("https://github.com/", "")}`,
+  },
+  {
+    id: "updates",
+    title: "Updates",
+    body: "Muelle checks GitHub for new versions and updates itself, keeping your settings. You can turn the check off in Settings → System. Every version and its notes are in the changelog.",
+  },
+  {
+    id: "uninstall",
+    title: "Uninstall",
+    body: "Open Windows Settings → Apps → Installed apps, find Muelle and choose Uninstall. The Windows taskbar comes back as it was, because Muelle never changes system files.",
+  },
+] as const;
+
+const faqs: FaqItem[] = [
+  {
+    question: "Is Muelle free to download?",
+    answer:
+      "Yes. Muelle is free and open source under the MIT license: no trial, no paid tier, no ads and no Steam purchase. The installer comes straight from its GitHub releases.",
+  },
+  smartScreenFaq,
+  {
+    question: "Where can I download an older version?",
+    answer:
+      "Every version, with its installer and release notes, stays on the GitHub releases page. The changelog on this site lists what changed in each one.",
+  },
+];
+
+const breadcrumbs = [
+  { name: "Home", href: "/" },
+  { name: "Download", href: path },
+];
+
+const schema = [
+  {
+    "@type": "WebPage",
+    "@id": `${canonical}#page`,
+    name: title,
+    url: canonical,
+    description,
+    isPartOf: { "@id": `${home}#website` },
+    about: { "@id": `${home}#app` },
+    mainEntity: { "@id": `${home}#app` },
+    inLanguage: "en",
+    potentialAction: {
+      "@type": "DownloadAction",
+      target: site.download,
+      object: { "@id": `${home}#app` },
+    },
+  },
+  {
+    "@type": "HowTo",
+    "@id": `${canonical}#install`,
+    name: "How to install Muelle on Windows 11 or Windows 10",
+    totalTime: "PT1M",
+    supply: [{ "@type": "HowToSupply", name: "A 64-bit Windows 11 or Windows 10 (1903+) PC" }],
+    tool: [{ "@type": "HowToTool", name: "Muelle-Setup.exe (~2.4 MB)" }],
+    step: download.steps.map((step, index) => ({
+      "@type": "HowToStep",
+      position: index + 1,
+      name: step.title,
+      text: step.body,
+      url: `${canonical}#download`,
+    })),
+  },
+  buildFaqSchema(faqs, canonical),
+];
+---
+
+<BaseLayout {title} {description} product={false} {breadcrumbs} {schema}>
+  <SiteHeader />
+
+  <main id="main" class="dl pt-24" data-dl>
+    <Container>
+      <header class="intro" data-r>
+        <p class="intro-eyebrow">Download</p>
+        <h1 class="intro-title">Download Muelle for Windows 11 and 10.</h1>
+        <p class="intro-lead">
+          The free macOS dock and Mac-style taskbar for Windows, with an optional top menu bar,
+          Spotlight-style search and the Genie effect. One small installer, no administrator rights,
+          and it is all reversible.
+        </p>
+      </header>
+    </Container>
+
+    <Download />
+
+    <Container>
+      <section class="dl-block" aria-labelledby="requirements-heading" data-r>
+        <h2 id="requirements-heading">System requirements</h2>
+        <dl class="dl-specs">
+          {requirements.map(([term, value]) => (
+            <div>
+              <dt>{term}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section class="dl-block dl-grid" aria-label="Installing, updating and removing Muelle">
+        {sections.map((item) => (
+          <div class="dl-card" id={item.id} data-r>
+            <h2>{item.title}</h2>
+            <p>{item.body}</p>
+            {"code" in item && <pre><code>{item.code}</code></pre>}
+          </div>
+        ))}
+      </section>
+
+      <p class="dl-links" data-r>
+        <a href={site.releases} target="_blank" rel="noopener noreferrer">
+          All versions on GitHub
+        </a>
+        {" · "}
+        <a href="/changelog">Changelog</a>
+        {" · "}
+        <a href="/make-windows-11-look-like-mac">Make Windows look like macOS</a>
+        {" · "}
+        <a href="/compare">Compare docks</a>
+      </p>
+
+      <section class="dl-block" aria-labelledby="download-faq-heading" data-r>
+        <h2 id="download-faq-heading">Download questions</h2>
+        <div class="dl-grid">
+          {faqs.map((item) => (
+            <div class="dl-card">
+              <h3>{item.question}</h3>
+              <p>{item.answer}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+    </Container>
+  </main>
+
+  <SiteFooter />
+</BaseLayout>
+
+<style>
+  .dl-block {
+    margin-top: 64px;
+  }
+
+  .dl-block > h2 {
+    font-size: clamp(1.6rem, 3vw, 2.25rem);
+    line-height: 1.1;
+  }
+
+  .dl-specs {
+    display: grid;
+    margin-top: 24px;
+    border: 1px solid var(--color-line);
+    border-radius: 24px;
+    corner-shape: squircle;
+    background: var(--color-card);
+  }
+
+  .dl-specs > div {
+    display: grid;
+    gap: 4px 24px;
+    padding: 15px 20px;
+    border-bottom: 1px solid var(--color-line);
+  }
+
+  .dl-specs > div:last-child {
+    border-bottom: 0;
+  }
+
+  @media (min-width: 700px) {
+    .dl-specs > div {
+      grid-template-columns: 200px 1fr;
+    }
+  }
+
+  .dl-specs dt {
+    font-weight: 700;
+  }
+
+  .dl-specs dd {
+    color: var(--color-mute);
+  }
+
+  .dl-grid {
+    display: grid;
+    gap: 16px;
+  }
+
+  .dl-block .dl-grid {
+    margin-top: 24px;
+  }
+
+  @media (min-width: 900px) {
+    .dl-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .dl-card {
+    min-width: 0;
+    padding: 24px;
+    border: 1px solid var(--color-line);
+    border-radius: 22px;
+    corner-shape: squircle;
+    background: var(--color-card);
+  }
+
+  .dl-card h2,
+  .dl-card h3 {
+    font-size: 1.05rem;
+    line-height: 1.3;
+    letter-spacing: -0.02em;
+  }
+
+  .dl-card p {
+    margin-top: 8px;
+    color: var(--color-mute);
+    line-height: 1.6;
+  }
+
+  .dl-card pre {
+    text-align: left;
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+  }
+
+  .dl-links {
+    margin-top: 28px;
+    text-align: center;
+    color: var(--color-mute);
+  }
+
+  .dl-links a {
+    color: var(--color-fg);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .dl-links a:hover {
+    color: var(--color-signal);
+  }
+</style>
+
+<script>
+  import { initReveal } from "@/scripts/reveal";
+
+  const root = document.querySelector<HTMLElement>("[data-dl]");
+  if (root) initReveal(root);
+</script>

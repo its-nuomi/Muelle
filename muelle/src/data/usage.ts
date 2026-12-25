@@ -52,24 +52,24 @@ export const usageProviders: UsageProvider[] = [
 export const usageIntro = {
   eyebrow: "AI usage",
   title: "AI plan usage, at a glance.",
-  lead: "Available quotas and reset times for Claude Code, Codex, OpenCode Go, Gemini / Antigravity and Z.ai GLM Coding Plan, in the menu bar.",
+  lead: "Claude Code, Codex, OpenCode Go, Gemini, Antigravity and Z.ai, in the menu bar or in the Dock.",
 } as const;
 
 export const usageFacts = [
   {
     title: "Only while you use them",
-    body: "Providers appear while a supported client is running. Z.ai works with OpenCode and your configured Coding Plan key.",
+    body: "Each AI appears while its app is open.",
   },
   {
     title: "Your existing session",
-    body: "Muelle uses the sign-in or Coding Plan key already configured on your PC. Gemini Pro and Flash stay separate when those quotas are available.",
+    body: "It uses the sign-in already on your PC and stores no credentials.",
   },
   {
     title: "Straight to the provider",
-    body: "It checks available limits every five minutes or when you press Refresh. Antigravity is queried through its authenticated local service; a separate process keeps the dock responsive.",
+    body: "Limits refresh every five minutes, or when you ask.",
   },
   {
     title: "One switch to turn it off",
-    body: "Settings → Menu bar → Show AI provider usage. Muelle stores no credentials.",
+    body: "Turn it off in Settings whenever you like.",
   },
 ] as const;

@@ -20,6 +20,7 @@ use windows_collections::IIterable;
 const DATE_TEMPLATE: &str = "dayofweek.abbreviated month.abbreviated day";
 const DAY_TEMPLATE: &str = "dayofweek.abbreviated day";
 const LONG_TEMPLATE: &str = "dayofweek.full month.full day";
+const SHORT_TEMPLATE: &str = "month.abbreviated day";
 /// Seconds between the Windows FILETIME epoch (1601-01-01) and Unix epoch (1970-01-01).
 const WINDOWS_EPOCH_OFFSET_SECS: i64 = 11_644_473_600;
 const TICKS_PER_SECOND: i64 = 10_000_000;
@@ -59,14 +60,28 @@ pub(super) fn long_date() -> String {
     local_date_text(system::user_locale().as_deref(), LONG_TEMPLATE).unwrap_or_default()
 }
 
+/// The day and month of a date, abbreviated, as on a postmark.
+pub(crate) fn short_date(date: (i32, u32, u32)) -> String {
+    date_text(system::user_locale().as_deref(), SHORT_TEMPLATE, date).unwrap_or_default()
+}
+
 fn local_date_text(locale: Option<&str>, template: &'static str) -> Option<String> {
     // SAFETY: `GetLocalTime` returns the current local system time by value.
     let now = unsafe { GetLocalTime() };
-    let stamp = civil_date_to_winrt(
+    let today = (
         i32::from(now.wYear),
         u32::from(now.wMonth),
         u32::from(now.wDay),
-    )?;
+    );
+    date_text(locale, template, today)
+}
+
+fn date_text(
+    locale: Option<&str>,
+    template: &'static str,
+    (year, month, day): (i32, u32, u32),
+) -> Option<String> {
+    let stamp = civil_date_to_winrt(year, month, day)?;
     DATE_FORMATTER.with(|slot| {
         let mut guard = slot.borrow_mut();
         let needs_rebuild = match guard.as_ref() {
@@ -122,7 +137,7 @@ fn civil_date_to_winrt(year: i32, month: u32, day: u32) -> Option<DateTime> {
 }
 
 /// Days since 1970-01-01 (Howard Hinnant's proleptic Gregorian algorithm).
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = year - i64::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

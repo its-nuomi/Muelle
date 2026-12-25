@@ -7,6 +7,7 @@ use muelle_shell::system::{UiLanguage, ui_language};
 
 mod ar;
 mod bn;
+mod de;
 mod en;
 mod es;
 mod fa;
@@ -15,7 +16,9 @@ mod hi;
 mod ko;
 mod pt;
 mod ru;
+mod tr;
 mod zh;
+mod zh_tw;
 
 #[cfg(test)]
 pub use en::STRINGS as ENGLISH;
@@ -139,7 +142,9 @@ pub fn for_language(language: Language) -> &'static Strings {
         Language::Es => UiLanguage::Spanish,
         Language::En => UiLanguage::English,
         Language::Fr => UiLanguage::French,
-        Language::Zh => UiLanguage::Chinese,
+        Language::De => UiLanguage::German,
+        Language::Zh => UiLanguage::ChineseSimplified,
+        Language::ZhTw => UiLanguage::ChineseTraditional,
         Language::Hi => UiLanguage::Hindi,
         Language::Ar => UiLanguage::Arabic,
         Language::Bn => UiLanguage::Bengali,
@@ -147,6 +152,7 @@ pub fn for_language(language: Language) -> &'static Strings {
         Language::Ru => UiLanguage::Russian,
         Language::Ko => UiLanguage::Korean,
         Language::Fa => UiLanguage::Persian,
+        Language::Tr => UiLanguage::Turkish,
     };
     catalog(chosen)
 }
@@ -156,7 +162,9 @@ fn catalog(language: UiLanguage) -> &'static Strings {
         UiLanguage::Spanish => &es::STRINGS,
         UiLanguage::English => &en::STRINGS,
         UiLanguage::French => &fr::STRINGS,
-        UiLanguage::Chinese => &zh::STRINGS,
+        UiLanguage::German => &de::STRINGS,
+        UiLanguage::ChineseSimplified => &zh::STRINGS,
+        UiLanguage::ChineseTraditional => &zh_tw::STRINGS,
         UiLanguage::Hindi => &hi::STRINGS,
         UiLanguage::Arabic => &ar::STRINGS,
         UiLanguage::Bengali => &bn::STRINGS,
@@ -164,6 +172,7 @@ fn catalog(language: UiLanguage) -> &'static Strings {
         UiLanguage::Russian => &ru::STRINGS,
         UiLanguage::Korean => &ko::STRINGS,
         UiLanguage::Persian => &fa::STRINGS,
+        UiLanguage::Turkish => &tr::STRINGS,
     }
 }
 
@@ -173,8 +182,8 @@ mod tests {
 
     #[test]
     fn every_language_is_complete_and_keeps_its_placeholders() {
-        use Language::{Ar, Bn, En, Es, Fa, Fr, Hi, Ko, Pt, Ru, Zh};
-        for language in [En, Es, Fr, Zh, Hi, Ar, Bn, Pt, Ru, Ko, Fa] {
+        use Language::{Ar, Bn, De, En, Es, Fa, Fr, Hi, Ko, Pt, Ru, Tr, Zh, ZhTw};
+        for language in [En, Es, Fr, De, Zh, ZhTw, Hi, Ar, Bn, Pt, Ru, Ko, Fa, Tr] {
             let s = for_language(language);
             for (text, placeholders) in [
                 (s.search_for, &["{text}"][..]),

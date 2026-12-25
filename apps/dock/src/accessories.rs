@@ -20,19 +20,13 @@ use std::{
     thread,
 };
 
+use crate::worker_job::WorkerJob;
 use anyhow::{Context, Result, bail, ensure};
 use muelle_shell::accessories::{Snapshot, State};
 use serde::{Deserialize, Serialize};
 use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, WPARAM},
-    System::{
-        JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
-        },
-        Threading::{RegisterWaitForSingleObject, UnregisterWaitEx, WT_EXECUTEONLYONCE},
-    },
+    Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, WPARAM},
+    System::Threading::{RegisterWaitForSingleObject, UnregisterWaitEx, WT_EXECUTEONLYONCE},
     UI::WindowsAndMessaging::PostMessageW,
 };
 
@@ -248,35 +242,6 @@ unsafe extern "system" fn expired(context: *mut std::ffi::c_void, _: bool) {
     shared.kill();
 }
 
-/// The kernel also cleans up an idle helper if the dock crashes or is killed.
-/// Only the reader thread owns this non-inherited job handle.
-struct WorkerJob(HANDLE);
-impl WorkerJob {
-    fn new() -> Result<Self> {
-        // SAFETY: Own unnamed job; closing its sole handle terminates its children.
-        unsafe {
-            let job = Self(CreateJobObjectW(None, None)?);
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )?;
-            Ok(job)
-        }
-    }
-}
-impl Drop for WorkerJob {
-    fn drop(&mut self) {
-        // SAFETY: This handle is owned here and never inherited by the helper.
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
 fn read_worker(shared: &Arc<Shared>) -> Result<()> {
     let job = WorkerJob::new()?;
     let mut child = Command::new(&shared.executable)
@@ -292,14 +257,11 @@ fn read_worker(shared: &Arc<Shared>) -> Result<()> {
         .take()
         .context("accessory worker output unavailable")?;
     let process = HANDLE(child.as_raw_handle());
+    job.assign(&mut child)?;
     *shared
         .child
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
-    // SAFETY: The child is live; failure is handled by the reader's cleanup.
-    unsafe {
-        AssignProcessToJobObject(job.0, process)?;
-    }
     if !shared.alive.load(Ordering::Acquire) {
         shared.kill();
         return Ok(());

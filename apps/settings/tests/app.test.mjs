@@ -22,7 +22,7 @@ for (const file of readdirSync(source).filter((name) => /\.tsx?$/.test(name))) {
   });
   compiled.set(filename, runInThisContext(`(function(require,module,exports){${code}\n})`, { filename }));
 }
-const texts = Object.fromEntries(["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru", "ko", "fa"].map((language) => [
+const texts = Object.fromEntries(["en", "es", "fr", "de", "zh", "zh-TW", "hi", "ar", "bn", "pt", "ru", "ko", "fa", "tr"].map((language) => [
   language, JSON.parse(readFileSync(path.join(source, "i18n", `${language}.json`), "utf8")),
 ]));
 const base = {
@@ -510,13 +510,14 @@ test("retired Windows status-item overrides expose no controls and create no sav
       texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
       texts[language].menuBarDimInactive,
       texts[language].menuBarLocalMusic,
-      texts[language].menuBarCircle, texts[language].menuBarCircleMenu]);
+      texts[language].menuBarCircle, texts[language].menuBarCircleMenu,
+      texts[language].menuBarCircleExtraActions]);
       const island = fixture("island", {
         language, menuBarMusic: true, aiUsage: true, menuBarSearch: old, menuBarTaskView: old,
         menuBarWidgets: old, menuBarBatteryPercent: old, menuBarIconAnimation: old, menuBarIslandShadow: old
       });
       assert.deepEqual([...elements(island.body())].filter((node) => "checked" in node.props).map((node) => node.props.label),
-        [texts[language].islandShow, texts[language].menuBarIslandAiNotices, texts[language].menuBarUsageSeparate, texts[language].islandHoverExpand,
+        [texts[language].islandShow, texts[language].menuBarIslandAiNotices, texts[language].menuBarShelf, texts[language].menuBarUsageSeparate, texts[language].islandHoverExpand,
         texts[language].musicVisualizer, texts[language].menuBarIslandMerged, texts[language].menuBarIslandCoverTint, texts[language].menuBarIslandDarkPopups, texts[language].menuBarUsagePercent, texts[language].menuBarUsageWeekly, texts[language].menuBarUsageManualSpacing]);
       view.fire(32);
       await settle();
@@ -526,7 +527,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
   }
 });
 
-test("menu bar extras start on and each saves only its own choice", async () => {
+test("menu bar extras keep their defaults and each saves only its own choice", async () => {
   const view = fixture("menubar");
   const unmount = await view.mount();
   try {
@@ -540,6 +541,13 @@ test("menu bar extras start on and each saves only its own choice", async () => 
       await settle();
       assert.deepEqual(view.calls.at(-1), { [key]: false });
     }
+    const extraKey = "menuBarCircleExtraActions";
+    const extraText = texts.en[extraKey];
+    assert.equal(checked(extraText), false, extraKey);
+    view.change(extraText, true);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { [extraKey]: true });
   } finally { unmount(); }
 });
 
@@ -565,6 +573,8 @@ test("the Island section explains what it needs instead of going blank", () => {
         assert.equal(open(t.musicVisualizer), menuBar && menuBarMusic);
         // The Claude notices need only the menu bar.
         assert.equal(open(t.menuBarIslandAiNotices), menuBar);
+        // So does the shelf: files can be dropped on the bar without an island.
+        assert.equal(open(t.menuBarShelf), menuBar);
       }
 });
 
@@ -735,12 +745,14 @@ test("the player design and the merged island show only where they apply, and ea
     assert.deepEqual(control(t.menuBarPlayerStyle).props.options.map((option) => option.value), ["classic", "card"]);
     assert.equal(control(t.menuBarIslandMerged).props.checked, false);
     assert.equal(control(t.menuBarIslandDarkPopups).props.checked, true);
-    assert.equal(control(t.menuBarIslandAiNotices).props.checked, false);
+    assert.equal(control(t.menuBarIslandAiNotices).props.checked, true);
+    assert.equal(control(t.menuBarShelf).props.checked, false);
     for (const [label, value, patch] of [
       [t.menuBarPlayerStyle, "card", { menuBarPlayerStyle: "card" }],
       [t.menuBarIslandMerged, true, { menuBarIslandMerged: true }],
       [t.menuBarIslandDarkPopups, false, { menuBarIslandDarkPopups: false }],
       [t.menuBarIslandAiNotices, true, { menuBarIslandAiNotices: true }],
+      [t.menuBarShelf, true, { menuBarShelf: true }],
     ]) {
       view.change(label, value);
       view.fire(32);
@@ -802,7 +814,7 @@ test("the menu bar icon starts as Windows and a refused picture says why without
   } finally { unmount(); }
 });
 
-test("the notifications button is opt-in and the clock target can be chosen and reset", async () => {
+test("the notifications button is on by default and the clock target can be chosen and reset", async () => {
   const picked = "C:\\Apps\\Calendar.lnk";
   const native = { clockTarget: picked };
   const view = fixture("menubar", { menuBarNotifications: undefined, menuBarClockTarget: undefined }, async () => { }, native);
@@ -811,14 +823,14 @@ test("the notifications button is opt-in and the clock target can be chosen and 
   const markup = () => renderToStaticMarkup(view.body());
   const unmount = await view.mount();
   try {
-    assert.equal(bell(), false);
+    assert.equal(bell(), true);
     assert.match(markup(), new RegExp(texts.en.clockTargetDefault));
     assert.doesNotMatch(markup(), new RegExp(texts.en.clockTargetReset));
-    view.change(texts.en.menuBarNotifications, true);
+    view.change(texts.en.menuBarNotifications, false);
     view.fire(32);
     await settle();
-    assert.equal(bell(), true);
-    assert.deepEqual(view.calls, [{ menuBarNotifications: true }]);
+    assert.equal(bell(), false);
+    assert.deepEqual(view.calls, [{ menuBarNotifications: false }]);
 
     view.button(texts.en.clockTargetChoose);
     await settle();
@@ -1182,6 +1194,13 @@ test("dock choices save only the selected preferences and preserve icon size", a
       dockDensity: "compact", dockAutoHideSpeed: "fast"
     }]);
     const controls = [...elements(view.body())];
+    const startChoice = controls.find((node) =>
+      node.props.label === texts.en.startIcon && "options" in node.props);
+    assert.equal(startChoice.props.value, "logo");
+    const logoOption = startChoice.props.options.find((option) => option.value === "logo");
+    const previewTree = logoOption.preview.type(logoOption.preview.props);
+    assert.deepEqual([...elements(previewTree)].map((node) => node.props.item).filter(Boolean), ["start-logo"],
+      "the preview shows only the icon being chosen");
     for (const label of [texts.en.showStart, texts.en.pinExplorer, texts.en.showTrash, texts.en.showDownloads]) {
       assert.equal(controls.find((node) => node.props.label === label && "checked" in node.props).props.checked, false);
     }
@@ -1952,4 +1971,121 @@ test("segmented radios and outer window clip prevent focus-scrolling the sidebar
   assert.match(css, /\.content-body\s*\{[^}]*position:\s*relative;/s);
   assert.match(css, /\.segment\s*\{[^}]*position:\s*relative;/s);
   assert.match(css, /\.sr-only,\s*\.visual-choice input\s*\{[^}]*top:\s*0;[^}]*inset-inline-start:\s*0;/s);
+});
+
+test("dock usage card is off by default and does not touch the menu bar's own usage", async () => {
+  const view = fixture("dock", { menuBar: false, aiUsage: false });
+  const cleanup = await view.mount();
+  try {
+    view.change(texts.en.dockUsage, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockUsage: true }]);
+    const notices = [...elements(view.body())].find((node) => node.props.label === texts.en.menuBarIslandAiNotices && "open" in node.props);
+    assert.equal(notices.props.open, true);
+  } finally { cleanup(); }
+});
+
+test("dock media card toggle works independently of the menu bar and exposes player controls", async () => {
+  const view = fixture("dock", { menuBar: false, dockMusic: false });
+  const cleanup = await view.mount();
+  const subRow = (label) =>
+    [...elements(view.body())].find((node) => node.props.label === label && "open" in node.props);
+  try {
+    assert.equal(subRow(texts.en.menuBarPlayerStyle).props.open, false);
+    assert.equal(subRow(texts.en.menuBarLocalMusic).props.open, false);
+    view.change(texts.en.dockMusic, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockMusic: true }]);
+    assert.equal(subRow(texts.en.menuBarPlayerStyle).props.open, true);
+    assert.equal(subRow(texts.en.menuBarIslandDarkPopups).props.open, true);
+    assert.equal(subRow(texts.en.menuBarLocalMusic).props.open, true);
+    assert.equal(subRow(texts.en.menuBarMusicFolder).props.open, true);
+  } finally { cleanup(); }
+});
+
+test("dock status card toggle works independently of the menu bar and exposes notifications option", async () => {
+  const view = fixture("dock", { menuBar: false, dockStatus: false });
+  const cleanup = await view.mount();
+  const subRow = (label) =>
+    [...elements(view.body())].find((node) => node.props.label === label && "open" in node.props);
+  try {
+    assert.equal(subRow(texts.en.menuBarNotifications).props.open, false);
+    assert.equal(subRow(texts.en.accessoryBattery).props.open, false);
+    view.change(texts.en.dockStatus, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockStatus: true }]);
+    assert.equal(subRow(texts.en.menuBarNotifications).props.open, true);
+    assert.equal(subRow(texts.en.accessoryBattery).props.open, true);
+  } finally { cleanup(); }
+});
+
+test("dock system monitor card toggle works independently of the menu bar", async () => {
+  const view = fixture("dock", { menuBar: false, menuBarSystemMonitor: false, dockSystemMonitor: false });
+  const cleanup = await view.mount();
+  try {
+    view.change(texts.en.dockSystemMonitor, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockSystemMonitor: true }]);
+  } finally { cleanup(); }
+});
+
+test("dock shelf card is off by default and leaves the menu bar's own shelf alone", async () => {
+  const view = fixture("dock", { menuBar: false });
+  const cleanup = await view.mount();
+  try {
+    view.change(texts.en.dockShelf, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockShelf: true }]);
+  } finally { cleanup(); }
+});
+
+test("the phrases start with samples, keep one per line and are shared by the bar and the Dock", () => {
+  for (const language of Object.keys(texts)) {
+    const t = texts[language];
+    const view = fixture("menubar", { language });
+    const { QuotesCard, DockQuoteRows, quotesFrom } = view.module("QuotesCard.tsx");
+    const samples = quotesFrom(t.quotesSample);
+    assert.equal(samples.length, 3, language);
+    for (const [Part, key, label] of [[QuotesCard, "menuBarQuote", t.quotesShow], [DockQuoteRows, "dockQuote", t.dockQuote]]) {
+      const part = (config) => {
+        const patches = [];
+        const props = { t, config, update: (patch) => patches.push(patch) };
+        const nodes = [...elements(Part(props))].flatMap((node) =>
+          node.type.name === "QuoteOptions" ? [...elements(node.type(node.props))] : [node]);
+        return { patches, by: (name, prop) => nodes.find((node) => node.props.label === name && prop in node.props) };
+      };
+      const off = part({ quotes: [] });
+      assert.equal(off.by(t.quotesList, "open").props.open, false);
+      off.by(label, "onChange").props.onChange(true);
+      assert.deepEqual(off.patches, [{ [key]: true, quotes: samples }]);
+
+      // The user's own are never replaced, and one alone has nothing to change to.
+      const own = part({ quotes: ["Mine"] });
+      own.by(label, "onChange").props.onChange(true);
+      own.by(label, "onChange").props.onChange(false);
+      assert.deepEqual(own.patches, [{ [key]: true }, { [key]: false }]);
+      assert.equal(part({ [key]: true, quotes: ["Mine"] }).by(t.quotesChange, "open").props.open, false);
+
+      const on = part({ [key]: true, quotes: ["a", "b"] });
+      assert.equal(on.by(t.quotesChange, "open").props.open, true);
+      on.by(t.quotesChange, "onChange").props.onChange("daily");
+      on.by(t.quotesList, "onSave").props.onSave(quotesFrom("  a \n\n" + "x".repeat(99) + "\n1\n2\n3\n4\n5"));
+      assert.deepEqual(on.patches, [{ quoteChange: "daily" }, { quotes: ["a", "x".repeat(80), "1", "2", "3", "4"] }]);
+    }
+  }
+});
+
+test("the Dock's phrase shows in the cards preview only when there is one", () => {
+  const html = (config) => renderToStaticMarkup(fixture("dock", config).body()).split('class="cards-hint"')[0];
+  assert.ok(!html({ dockQuote: true, quotes: [] }).includes("mini-quote"));
+  assert.ok(!html({ menuBarQuote: true, quotes: ["Mine"] }).includes("mini-quote"));
+  assert.match(html({ dockQuote: true, quotes: ["Mine"] }), /mini-quote[^>]*><span>Mine</);
+});
+
+test("every Dock card is drawn beside its switch, even while all are off", () => {
+  const html = renderToStaticMarkup(fixture("dock", { weather: false, quotes: [] }).body());
+  const rows = html.split('class="dock-card-icon"').slice(1);
+  assert.deepEqual(rows.map((row) => row.match(/class="mini-([a-z]+)"/)[1]),
+    ["clock", "weather", "media", "usage", "monitor", "shelf", "quote", "status"]);
+  assert.ok(html.includes(texts.en.quotesSample.split("\n")[0]), "a sample phrase stands in until there is one");
 });

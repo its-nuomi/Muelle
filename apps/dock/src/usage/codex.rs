@@ -131,7 +131,7 @@ pub(super) fn scan_rollout(path: &std::path::Path) -> Option<ProviderUsage> {
             state: State::Ready,
             windows,
             fetched_at,
-            local_account: None,
+            ..Default::default()
         });
     }
     None

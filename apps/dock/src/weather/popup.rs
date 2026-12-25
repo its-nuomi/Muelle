@@ -7,7 +7,7 @@ mod layout;
 pub mod text;
 #[path = "popup/view.rs"]
 mod view;
-use crate::{appearance::Look, gfx::Gfx};
+use crate::{appearance::Look, gfx::Gfx, menubar::keyboard::MusicKeyboard};
 use anyhow::Result;
 use data::{Data, Selection};
 use layout::{Hit, Layout};
@@ -20,7 +20,7 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::{
-            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, SetFocus},
+            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
             WindowsAndMessaging::*,
         },
     },
@@ -69,7 +69,7 @@ pub struct Popup {
     context: Context,
     layout: Layout,
     view: view::View,
-    previous: HWND,
+    keyboard: Option<MusicKeyboard>,
     selection: Selection,
     days: Vec<i64>,
     hours: Vec<Option<i64>>,
@@ -110,7 +110,7 @@ impl Popup {
             context,
             layout,
             view,
-            previous: HWND::default(),
+            keyboard: None,
             selection: data.selection,
             days: data.days.iter().map(|d| d.time).collect(),
             hours: data.hours.iter().map(|h| h.time).collect(),
@@ -127,13 +127,11 @@ impl Popup {
     }
     pub fn show(&mut self) -> bool {
         unsafe {
-            self.previous = GetForegroundWindow();
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            let _ = SetForegroundWindow(self.hwnd);
-            if GetForegroundWindow() != self.hwnd {
+            self.keyboard = MusicKeyboard::acquire(self.hwnd);
+            if self.keyboard.is_none() {
                 return false;
             }
-            let _ = SetFocus(Some(self.hwnd));
             SetCapture(self.hwnd);
         }
         true
@@ -275,17 +273,7 @@ impl Drop for Popup {
                 let _ = ReleaseCapture();
             }
             // Escape restores the previous app; an external focus change wins.
-            if GetForegroundWindow() == self.hwnd {
-                let previous = if IsWindow(Some(self.previous)).as_bool()
-                    && IsWindowVisible(self.previous).as_bool()
-                    && !IsIconic(self.previous).as_bool()
-                {
-                    self.previous
-                } else {
-                    GetShellWindow()
-                };
-                let _ = SetForegroundWindow(previous);
-            }
+            self.keyboard = None;
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -341,6 +329,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             return LRESULT(0);
         }
         WM_ACTIVATE if w.0 & 0xffff == WA_INACTIVE as usize => post(hwnd, CLOSE),
+        // The Windows panel in front did not give up the focus.
+        WM_CANCELMODE => post(hwnd, CLOSE),
         WM_CAPTURECHANGED if l.0 != hwnd.0 as isize => post(hwnd, CLOSE),
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
             let mut rect = RECT::default();

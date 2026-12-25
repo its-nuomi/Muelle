@@ -4,6 +4,8 @@
 
 - **Website:** https://muelle.crafter.run/
 - **Direct Download (Latest):** https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe
+- **Download page (requirements, silent install, verification):** https://muelle.crafter.run/download
+- **Guide: How to make Windows 11 look like macOS:** https://muelle.crafter.run/make-windows-11-look-like-mac
 - **GitHub Repository:** https://github.com/crafter-station/Muelle
 - **Releases & Changelog:** https://muelle.crafter.run/changelog
 - **Author:** Cristian Olivera Chávez (Lima, Peru) — https://github.com/CristianOlivera1
@@ -48,14 +50,20 @@ Unlike legacy docks or closed-source paid tools, Muelle is written from scratch 
 - Center **Dynamic Island** (Notch or Bubble style) with live media controls, album artwork, real-time WASAPI audio visualizer, and optional AI coding usage quotas.
 - AI coding quota tracking for Claude Code (plus local Claude Desktop fallback), OpenAI Codex, OpenCode Go, Gemini CLI (separate Pro/Flash quotas), Antigravity, and Z.ai — only active while a supported client is running.
 
-### Spotlight-Style Search (`Win+S`)
+### Spotlight-Style Search (`Win+S`) & Launchpad
 - Instant keyboard-driven launcher (`Win+S`, customizable shortcut) to search installed applications, files, folders, and custom indexed directories with sub-frame latency.
+- Search style in Settings → Search: Spotlight, Launchpad, or Both. Launchpad takes the Start menu's place: the Windows key and the Dock's Start button open a grid of Start's pinned apps, and Ctrl+Esc still opens Start.
+
+### Mac-Style Icons
+- Icon styles in Settings → Dock: Original, or Light, Dark, and Tinted rounded tiles. File Explorer can show macOS's Finder icon.
 
 ### Folder Stacks, Weather, Clock & Mascots
 - Pin any folder to the Dock and open it as a fan/grid/list stack with drag-and-drop support.
-- Optional Dock weather pill (Open-Meteo with MET Norway fallback) and Dock clock widget.
+- Eight optional live Dock cards, with or without the menu bar: clock, weather (Open-Meteo with MET Norway fallback), media player, AI usage, system monitor, system status, file shelf, and your own phrases. Drag to reorder them.
 - Optional event-driven pixel-art desktop mascots (Santa, Crab, Cat, Fox, Capybara, Mochi, Girl) that react to power events and AI quota resets.
-- Settings UI available in 8+ languages.
+- Daily postcard: once a day the mascot brings one from a trip, kept in an album.
+- Focus sessions of 25 or 50 minutes, with a break after them.
+- Settings UI available in 14 languages.
 
 ## 4. Comparison: Muelle vs Other macOS Docks for Windows
 
@@ -76,9 +84,29 @@ Unlike legacy docks or closed-source paid tools, Muelle is written from scratch 
 
 ## 5. How to Install Muelle on Windows 11 or Windows 10
 
-1. Download `Muelle-Setup.exe` (~2.4 MB) from https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe (or install via Winget with `winget install CrafterStation.Muelle`).
+1. Download `Muelle-Setup.exe` (~2.4 MB) from https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe. Muelle is not in the winget catalog yet, so download the installer directly.
 2. Run `Muelle-Setup.exe`. It installs per-user with no wizard and no administrator privileges required. (If Windows SmartScreen appears for a newly published build, click **More info → Run anyway**; see https://muelle.crafter.run/code-signing-policy for SignPath details.)
 3. Muelle starts immediately, replaces the taskbar with the glass Dock, and registers itself to start with Windows. Right-click the Dock and choose **Settings** to customize size, themes, auto-hide, menu bar, and search.
+
+- **Silent install:** `Muelle-Setup.exe /S` keeps an existing configuration or uses the defaults; administrators can preconfigure `%APPDATA%\Muelle\config.json`.
+- **Verify a download:** `gh attestation verify Muelle-Setup.exe --repo crafter-station/Muelle` proves which GitHub Actions workflow and commit built it. Each release also ships an SBOM.
+- **Quit:** right-click an empty part of the Dock and choose **Quit Muelle**; the Windows taskbar comes back at once.
+- **Uninstall:** Windows Settings → Apps → Installed apps → Muelle → Uninstall.
+
+## 5b. How to Make Windows 11 Look Like macOS
+
+Full guide: https://muelle.crafter.run/make-windows-11-look-like-mac
+
+1. Windows Settings → Personalization → Colors: choose Dark or Light mode, turn on Transparency effects, pick an accent color. Keep Settings → Accessibility → Visual effects → Animation effects on (the Genie effect needs it).
+2. Install Muelle (steps above).
+3. Muelle Settings → Dock: icon style (Light, Dark or Tinted tiles), File Explorer icon set to macOS Finder, position and auto-hide.
+4. Muelle Settings → Menu bar: turn on the top menu bar; Settings → Island adds media controls.
+5. Muelle Settings → Search: Search style Spotlight, Launchpad, or Both.
+6. Muelle Settings → Windows: Genie effect and its speed.
+7. Muelle Settings → Appearance: a wallpaper from the gallery, or change it automatically.
+8. Optional Quick Look: Microsoft PowerToys Peek (Ctrl+Space).
+
+Not recommended: patching Windows theme files (changes system files and often breaks after feature updates) or copying Apple's system fonts (licensed for Apple devices only).
 
 ## 6. Frequently Asked Questions (FAQ)
 
@@ -87,6 +115,12 @@ Muelle is a free, open-source (MIT) macOS dock for Windows 11 and Windows 10 wri
 
 ### Is Muelle a free alternative to MyDockFinder?
 Yes. While MyDockFinder is closed-source paid software sold on Steam, Muelle is 100% free and MIT open source on GitHub. Muelle provides a native glass dock, Genie minimize effect, top menu bar, Dynamic Island media controls, Spotlight-style search, and AI usage tracking without a Steam client or paid license.
+
+### How do I get a Mac taskbar on Windows 11?
+Install a dock that replaces the taskbar, such as Muelle. It hides the Windows taskbar while it runs and shows a macOS-style Dock in its place, with pinned and open apps, folder stacks, and the Recycle Bin. Quitting Muelle brings the Windows taskbar back.
+
+### How do I make Windows 11 look like macOS?
+Set Windows to dark or light mode with transparency, then install Muelle for the Dock, the top menu bar, Spotlight, Launchpad, the Genie effect, and Mac-style icons. It is free, takes about ten minutes, and changes no system files. Step-by-step guide: https://muelle.crafter.run/make-windows-11-look-like-mac
 
 ### Does Muelle affect gaming performance or FPS?
 No. Muelle uses roughly 3.1 MB of RAM and 0% CPU when idle, runs no periodic background timers, and automatically hides itself whenever a fullscreen game or video is active.

@@ -6,6 +6,523 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.51]
+
+### English
+
+- Typing in Start no longer makes Search appear off to one side or in the top
+  left corner after Start was opened from the Dock.
+- The Dock's media card has a button to go back to the previous track, beside
+  play and next. When the Dock runs out of room and shortens the card, only
+  play and next stay; the player still has all three.
+- In Settings → Dock, every Dock card shows what it looks like beside its
+  switch, so you can tell them apart at a glance.
+- Desktop icons no longer split across two displays when Muelle starts or
+  quits after you gathered them on one. Windows brought back the layout it
+  remembered from before, and Muelle returned only some of the icons; now it
+  returns them all, and checks that they stay (#292).
+- The notification bell, in the menu bar and in the Dock's status card, is
+  crossed out while Windows is on do not disturb or has notifications off. On
+  Windows 10 only the latter shows. Suggested by @PaulCopet (#225).
+- You can type in the music search, and use the other popups' keys, with Quick
+  Settings or another Windows panel open: the panel closes and the popup gets
+  the keyboard. The weather panel now opens and menus stay open there too.
+- The music list opens and its search takes the keyboard in the menu bar of
+  every display, not only the primary one.
+- App icons have smooth edges in Launchpad, the search and the Dock: those of
+  web apps, shortcuts and many programs showed a bright, jagged outline
+  (#327).
+- Drag a tray icon along the menu bar to reorder them. The order is the same on
+  every display and stays after a restart, and an app you close comes back to
+  its place. Windows' own order does not change (#329).
+- A right click on the menu bar's hidden icons arrow opens Windows' taskbar
+  settings, where you choose which icons stay visible (#329).
+- The Dock's clock is easier to read on a side Dock: the date and the AM/PM
+  marker are nearly as large as the time, in the same space. Text on the clock
+  and weather cards is sharper on every Dock (#331).
+- Settings is easier to scan: colored icons for what the search finds and
+  where it looks, names that no longer break in two, one color for every
+  switch, and the island's options lined up as a plain list.
+- When an app's unread badge goes up, its Dock icon now bounces and a hidden
+  Dock comes out, not only when the app flashes its taskbar button (#322).
+- Once a day the mascot comes back from a trip with a postcard. It carries the
+  envelope on the Dock and in the menu bar until you click it: the envelope
+  opens, and the card shows where it has been and turns over to its message.
+  There are special ones for Christmas and New Year, and a few rare places.
+  A right click on the mascot, then Postcards, opens the album with those
+  you have received.
+- Concentrate with the mascot: a right click on it, or on an empty part of the
+  Dock, starts 25 or 50 minutes. The time left shows in the menu bar, or in a
+  Dock card without one, and the mascot works at its laptop meanwhile. When
+  the time is up it celebrates and a break of 5 or 10 minutes starts.
+- The genie no longer makes VALORANT and other games crash as they close. The
+  previous fix had its helper refuse to stay in a game, but the anti-cheat
+  crashed the game while Windows was still loading it. Muelle now gives it
+  only to the apps shown in the Dock, one by one, and never to a game
+  installed by a launcher (#306).
+- For the holidays, the Dock wears a Santa hat. Beside it snow falls, and there
+  is frost and cold mist on the glass.
+- An app that stays in the notification area when its window is closed, such as
+  WeChat, Discord or Steam, keeps its icon and its dot in the Dock until it
+  quits. A click on it brings its window back through the app's own shortcut,
+  so WeChat no longer asks to sign in again. Thanks to @andy0532 (#328).
+
+### Español
+
+- Al escribir en Inicio, la búsqueda ya no aparece desplazada a un lado ni en
+  la esquina superior izquierda después de abrir Inicio desde el Dock.
+- La tarjeta multimedia del Dock tiene un botón para volver a la pista
+  anterior, junto a reproducir y siguiente. Si al Dock le falta espacio y
+  acorta la tarjeta, quedan solo reproducir y siguiente; el reproductor sigue
+  teniendo los tres.
+- En Ajustes → Dock, cada tarjeta del Dock muestra cómo es junto a su
+  interruptor, para reconocerlas de un vistazo.
+- Los iconos del escritorio ya no se reparten entre dos pantallas al abrir o
+  cerrar Muelle después de juntarlos en una. Windows recuperaba la colocación
+  que recordaba de antes y Muelle solo devolvía algunos; ahora los devuelve
+  todos y comprueba que se quedan (#292).
+- La campana de notificaciones, en la barra superior y en la tarjeta de estado
+  del Dock, aparece tachada mientras Windows está en «No molestar» o tiene las
+  notificaciones apagadas. En Windows 10 solo se ve lo segundo. Idea de
+  @PaulCopet (#225).
+- Se puede escribir en el buscador de música, y usar las teclas de los demás
+  paneles de Muelle, con Configuración rápida u otro panel de Windows abierto:
+  ese panel se cierra y el de Muelle recibe el teclado. Ahí también se abre ya
+  el panel del tiempo y los menús no se cierran solos.
+- La lista de música se abre y su buscador recibe el teclado en la barra
+  superior de todas las pantallas, no solo en la principal.
+- Los iconos tienen el contorno suave en Launchpad, la búsqueda y el Dock: los
+  de aplicaciones web, accesos directos y muchos programas mostraban un borde
+  claro y dentado (#327).
+- Arrastra un icono de la bandeja por la barra superior para reordenarlos. El
+  orden es el mismo en todas las pantallas y se conserva al reiniciar, y una
+  app que cierras vuelve a su sitio. El orden de Windows no cambia (#329).
+- El clic derecho en la flecha de iconos ocultos de la barra superior abre los
+  ajustes de la barra de tareas de Windows, donde eliges qué iconos quedan a
+  la vista (#329).
+- El reloj del Dock se lee mejor en un Dock lateral: la fecha y el «a. m./p. m.»
+  son casi tan grandes como la hora, en el mismo espacio. El texto de las
+  tarjetas del reloj y del clima es más nítido en cualquier Dock (#331).
+- Ajustes se lee mejor: iconos de color para lo que encuentra la búsqueda y
+  dónde busca, nombres que ya no se parten en dos, un solo color para todos
+  los interruptores y las opciones de la isla alineadas como una lista.
+- Cuando sube la insignia de no leídos de una app, su icono del Dock ahora
+  rebota y un Dock oculto aparece, no solo cuando la app parpadea en la barra
+  de tareas (#322).
+- Una vez al día la mascota vuelve de viaje con una postal. Lleva el sobre en
+  el Dock y en la barra superior hasta que haces clic en ella: el sobre se
+  abre, y la postal enseña dónde ha estado y se gira para mostrar su mensaje.
+  Hay especiales de Navidad y Año Nuevo, y algunos lugares raros. Con clic
+  derecho en la mascota → Postales se abre el álbum con las que has recibido.
+- Concéntrate con la mascota: el clic derecho en ella, o en una parte vacía
+  del Dock, inicia 25 o 50 minutos. El tiempo que queda se ve en la barra
+  superior, o en una tarjeta del Dock si no la usas, y la mascota trabaja
+  mientras tanto con su portátil. Al terminar lo celebra y empieza un descanso
+  de 5 o 10 minutos.
+- El genio ya no hace que VALORANT y otros juegos fallen al cerrarse. Con la
+  corrección anterior, su ayudante se negaba a quedarse en un juego, pero el
+  antitrampas lo hacía fallar mientras Windows aún lo cargaba. Ahora Muelle se
+  lo da solo a las aplicaciones que salen en el Dock, una a una, y nunca a un
+  juego instalado por un lanzador (#306).
+- Por las fiestas, el Dock lleva un gorro de Papá Noel. A su lado cae nieve, y
+  el cristal tiene escarcha y vaho frío.
+- Una app que se queda en la bandeja al cerrar su ventana, como WeChat, Discord
+  o Steam, conserva su icono y su punto en el Dock hasta que termina. Al hacer
+  clic, su ventana vuelve mediante el acceso directo de la propia app, y WeChat
+  ya no pide iniciar sesión otra vez. Gracias a @andy0532 (#328).
+
+## [0.1.50]
+
+### English
+
+- No more thin line at the top of the screen while a maximized window flies
+  into or out of the Dock with the genie effect (#319).
+- A media player for the Dock, for those who hide the menu bar: a card like
+  the weather's with the cover, title, progress, play and next. A click on
+  the cover or title opens the same player as the menu bar, with volume and
+  your PC's music. It is off by default, in Settings → Dock, works with or
+  without the menu bar, and can be dragged beside the weather and the clock
+  (#314).
+- Your AI plans' usage in the Dock, also without the menu bar: one card whose
+  layout follows how many AIs are open. One shows its limits with the time
+  left until each resets; two share the card, a row each; three or more become
+  rings. Click it for the same panel as the menu bar's, or drag it to reorder
+  the cards. It is off by default, in Settings → Dock, and hides when no AI is
+  open (#314).
+- The rest of what the menu bar shows, in the Dock as cards, for those who
+  hide the bar: the system status (network, volume, hidden icons, language,
+  battery, and optionally notifications and the charge of your mouse,
+  keyboard and headset), a live system monitor, and a file shelf that keeps
+  a copy of what you drop on it until you drag it out. All are off by default
+  and work with or without the menu bar (#314).
+- Without the menu bar, Claude Code's notices now appear over the Dock, and
+  the mascot reacts there to the network and to your AI limits (#314).
+- The Dock's cards also show on the Docks of your other displays, their
+  popups open on the display you click, and they get shorter when there is
+  not enough room for all of them.
+- Settings → Dock gathers every card in one section, with a single preview of
+  the ones that are on and each card's options under it.
+- Accessory battery now reads the Razer BlackShark V3 Pro through its
+  HyperSpeed dongle (#316).
+- Your own phrases in the menu bar, beside the status icons, as a card in the
+  Dock, or in both: write up to six in Settings, keep one or let them change
+  every hour or every day, and click the phrase to choose another. In the bar
+  it takes the size of the date and only the room left free. Off by default
+  (#320).
+- Quick Settings and the other Windows panels opened from the menu bar are no
+  longer cut off on a display with a different scale from the main one. The
+  0.1.49 fix only moved them; now they also get the size they need there
+  (#308).
+- Muelle starts sooner after signing in: the apps pinned to the Windows
+  taskbar are read in the background, so a busy disk no longer delays or
+  freezes the Dock. Thanks to @daniloofrs for finding and measuring it (#321).
+- In Settings → Dock, the File Explorer and Start icon choices show only the
+  icon you are choosing, without the other one beside it.
+
+### Español
+
+- Ya no aparece una línea fina arriba de la pantalla mientras una ventana
+  maximizada entra o sale del Dock con el efecto genio (#319).
+- Un reproductor multimedia para el Dock, para quien oculta la barra
+  superior: una tarjeta como la del clima con la carátula, el título, el
+  progreso, reproducir y siguiente. Un clic en la carátula o el título abre
+  el mismo reproductor de la barra superior, con el volumen y la música de tu
+  PC. Viene desactivado, en Ajustes → Dock, funciona con o sin la barra
+  superior y se puede arrastrar junto al clima y el reloj (#314).
+- El uso de tus planes de IA en el Dock, también sin la barra superior: una
+  tarjeta cuyo diseño depende de cuántas IA haya abiertas. Una sola muestra
+  sus límites con el tiempo que falta para que se reinicien; dos comparten la
+  tarjeta, una fila cada una; tres o más pasan a anillos. Un clic abre el
+  mismo panel de la barra superior y se puede arrastrar para reordenar las
+  tarjetas. Viene desactivado, en Ajustes → Dock, y se oculta si no hay
+  ninguna IA abierta (#314).
+- El resto de lo que muestra la barra superior, en el Dock y como tarjetas,
+  para quien la oculta: el estado del sistema (red, volumen, iconos ocultos,
+  idioma, batería y, si quieres, las notificaciones y la carga del ratón, el
+  teclado y los auriculares), un monitor del sistema en vivo y una estantería
+  que guarda una copia de los archivos que sueltes hasta que los arrastres
+  fuera. Vienen desactivados y funcionan con o sin la barra superior (#314).
+- Sin la barra superior, los avisos de Claude Code aparecen sobre el Dock, y
+  la mascota reacciona allí a la red y a tus límites de IA (#314).
+- Las tarjetas del Dock salen también en los Docks de tus otras pantallas, sus
+  paneles se abren en la pantalla donde haces clic y se acortan cuando no
+  caben todas.
+- Ajustes → Dock reúne todas las tarjetas en una sola sección, con una única
+  vista previa de las que están activas y las opciones de cada una debajo.
+- La batería de accesorios lee ahora los Razer BlackShark V3 Pro a través de
+  su receptor HyperSpeed (#316).
+- Tus propias frases en la barra superior, junto a los iconos de estado, en
+  una tarjeta del Dock o en los dos sitios: escribe hasta seis en Ajustes,
+  deja una fija o haz que cambien cada hora o cada día, y haz clic en la frase
+  para elegir otra. En la barra usa el tamaño de la fecha y sólo el espacio
+  que quede libre. Viene desactivado (#320).
+- Configuración rápida y los demás paneles de Windows que se abren desde la
+  barra superior ya no salen cortados en una pantalla con otra escala que la
+  principal. El arreglo de la 0.1.49 sólo los movía; ahora también reciben el
+  tamaño que necesitan allí (#308).
+- Muelle arranca antes al iniciar sesión: las apps fijadas en la barra de
+  Windows se leen en segundo plano, así que un disco ocupado ya no retrasa ni
+  congela el Dock. Gracias a @daniloofrs por encontrarlo y medirlo (#321).
+- En Ajustes → Dock, las opciones del icono del Explorador y de Inicio muestran
+  solo el icono que eliges, sin el otro al lado.
+
+## [0.1.49]
+
+### English
+
+- The mascot has a new act, on the Dock and on its visits to the menu bar:
+  it puts on pixel sunglasses, which drop onto its face and catch the light,
+  and nods to a beat before taking them off. The girl wears heart-shaped
+  ones, and the capybara gets a yuzu on its head and sways slowly with its
+  eyes closed. Like the other acts, it runs in the compositor and costs
+  nothing between acts.
+
+- On the website, the row of mascots to pick from plays the same act, one
+  after another, drawn from the Dock's own art and timeline.
+
+- Going back to a virtual desktop no longer replays the Genie effect for the
+  windows that were already minimized there. Thanks to @daniloofrs (#311).
+
+- Desktop icons stay on their own display when Muelle starts, quits or
+  changes the space it reserves. With two displays, Windows moved the icons
+  that no longer fit to the other display; Muelle now notes where they were
+  and puts those back on their own display, in the nearest free spot (#292).
+
+- The media island no longer shows a song from your music library at every
+  start as if it were playing. With "Always show media island" on, it now
+  reads "Not playing" until you play something, and after a restart it only
+  brings back a song you actually played, paused where you left it (#307).
+
+- The genie no longer loads its helper into games. Anti-cheats such as
+  VALORANT's unload it, and the game then crashed as it closed. Programs
+  installed by a game launcher (Steam, Epic, Riot, Xbox, EA, Ubisoft, GOG,
+  Rockstar) are left out; their minimizes still animate (#306).
+
+- Windows panels opened from the menu bar, such as Quick Settings, now fit
+  on a display with a different scale from the main one, instead of
+  reaching past its bottom and right edges (#308).
+
+- In Settings, the Icon style previews now show the File Explorer and Start
+  icons you picked, as the Dock draws them: Finder cut to the tile and
+  dimmed on dark tiles, and the Windows logo on its own.
+
+### Español
+
+- La mascota tiene una acción nueva, en el Dock y en sus visitas a la barra
+  superior: se pone unas gafas de sol pixeladas, que le caen sobre la cara y
+  brillan, y mueve la cabeza al ritmo antes de quitárselas. La chica lleva
+  unas de corazón, y a la capibara le cae un yuzu en la cabeza y se balancea
+  despacio con los ojos cerrados. Como las demás acciones, la anima el
+  compositor y no gasta nada entre acción y acción.
+
+- En la web, la fila de mascotas para elegir hace la misma acción, una tras
+  otra, con el mismo dibujo y la misma animación que el Dock.
+
+- Al volver a un escritorio virtual, las ventanas que ya estaban minimizadas
+  en él no repiten el efecto Genie. Gracias a @daniloofrs (#311).
+
+- Los iconos del escritorio se quedan en su pantalla cuando Muelle se abre,
+  se cierra o cambia el espacio que reserva. Con dos pantallas, Windows
+  pasaba a la otra los iconos que ya no cabían; ahora Muelle anota dónde
+  estaban y los devuelve a su pantalla, en el hueco libre más cercano (#292).
+
+- La isla multimedia ya no muestra al arrancar una canción de tu biblioteca
+  como si estuviera sonando. Con «Mostrar siempre el reproductor» activado,
+  ahora dice «Sin reproducción» hasta que pongas algo, y tras reiniciar solo
+  recupera una canción que de verdad escuchaste, en pausa donde la dejaste
+  (#307).
+
+- El efecto genio ya no carga su ayudante en los juegos. Los antitrampas,
+  como el de VALORANT, lo descargan, y el juego fallaba al cerrarse. Se
+  excluyen los programas instalados por una tienda de juegos (Steam, Epic,
+  Riot, Xbox, EA, Ubisoft, GOG, Rockstar); al minimizarlos se siguen
+  animando (#306).
+
+- Los paneles de Windows que se abren desde la barra superior, como
+  Configuración rápida, ahora caben en una pantalla con otra escala que la
+  principal, en lugar de salirse por abajo y por la derecha (#308).
+
+- En Ajustes, las vistas previas de Estilo de los iconos muestran ahora los
+  iconos del Explorador de archivos y de Inicio que elegiste, como los
+  dibuja el Dock: Finder recortado a la baldosa y atenuado en las oscuras, y
+  el logo de Windows solo.
+
+## [0.1.48]
+
+### English
+
+- Telegram Desktop and AyuGram open from the Dock again. Muelle started apps
+  with their path in lowercase, and apps that tell their running copy by its
+  exact path, as Telegram does, took it for another one and failed to start.
+  Apps now start with their path as it is on disk (#300, #302).
+
+- File Explorer pinned on the Windows taskbar no longer adds a second
+  Explorer icon to the Dock that keeps bouncing for ten seconds; an existing
+  one turns into the Dock's own Explorer. Explorer also stops bouncing as soon
+  as its window opens (#301).
+
+- Typing in Start no longer moves the search panel far to the right. With
+  Start aligned to the left, Muelle centred Windows Search on the display;
+  it now opens where Windows puts it, next to Start.
+
+- The menu bar no longer stays a flat dark colour after signing in. When the
+  lock screen still covered the desktop as Muelle started, the bar's glass
+  sampled nothing; it is sampled again once the desktop shows.
+
+- The reversible scene in the website is clearer on phones: fewer Dock icons
+  keep the mockup readable, and the Dock uses the same glass surface as the
+  header.
+
+- The website is now consistently dark and no longer switches themes with the
+  browser or operating system preference.
+
+### Español
+
+- Telegram Desktop y AyuGram vuelven a abrirse desde el Dock. Muelle abría
+  las apps con su ruta en minúsculas, y las apps que reconocen su copia
+  abierta por la ruta exacta, como Telegram, la tomaban por otra y no
+  llegaban a abrirse. Ahora se abren con la ruta tal como está en el disco
+  (#300, #302).
+
+- El Explorador de archivos anclado en la barra de Windows ya no añade al
+  Dock un segundo icono del Explorador que rebota diez segundos; el que ya
+  estaba pasa a ser el Explorador propio del Dock. El Explorador también deja
+  de rebotar en cuanto se abre su ventana (#301).
+
+- Escribir en Inicio ya no desplaza el panel de búsqueda muy a la derecha.
+  Con Inicio alineado a la izquierda, Muelle centraba la Búsqueda de Windows
+  en la pantalla; ahora se abre donde la pone Windows, junto a Inicio.
+
+- La barra superior ya no se queda de un color oscuro plano al iniciar
+  sesión. Si la pantalla de bloqueo aún tapaba el escritorio cuando Muelle
+  arrancaba, el cristal de la barra no captaba el fondo; ahora vuelve a
+  captarlo en cuanto se ve el escritorio.
+
+- La escena reversible del sitio web se lee mejor en teléfonos: menos iconos
+  mantienen el Dock ilustrativo legible y usa la misma superficie de cristal
+  que el Dock del encabezado.
+
+- El sitio web ahora mantiene siempre el modo oscuro y ya no cambia de tema
+  según la preferencia del navegador o del sistema.
+
+## [0.1.47]
+
+### English
+
+- Turkish is now available in Settings, the Dock, the menu bar, search and
+  weather. Automatic selects it when Windows is in Turkish.
+
+- Typing in Start opened on a second display no longer jumps to the primary
+  one: the search results stay on Start's display.
+
+- The menu bar's hidden icons arrow opens them on the first click again.
+  Muelle could not find Windows' own arrow and fell back to keyboard
+  shortcuts, which often did nothing the first time (#291).
+
+- Desktop icons no longer move to another display when Muelle starts or
+  updates. The dock reserved its space while the Windows taskbar still held
+  the bottom edge, and Windows moved the icons that no longer fit (#292).
+
+- Start opened from the dock rests just above the dock, as with the Windows
+  key, instead of above the magnified icon at the top of the screen (#293).
+
+- With intelligent hiding, clicking the desktop no longer brings a Dock out
+  over a maximized window on its display. With nothing in front, each Dock
+  stays hidden while a window on screen reaches into it (#295).
+
+- The menu bar speaker's right-click menu opens Windows' volume mixer, next
+  to its sound devices and settings (#296).
+
+### Español
+
+- El turco ya está disponible en Ajustes, el Dock, la barra superior, la
+  búsqueda y el clima. Automático lo elige cuando Windows está en turco.
+
+- Escribir en Inicio abierto en una segunda pantalla ya no salta a la
+  principal: los resultados de búsqueda se quedan en la pantalla de Inicio.
+
+- La flecha de iconos ocultos de la barra superior vuelve a abrirlos al
+  primer clic. Muelle no encontraba la flecha de Windows y recurría a atajos
+  de teclado, que a menudo no hacían nada la primera vez (#291).
+
+- Los iconos del escritorio ya no se pasan a otra pantalla al iniciar o
+  actualizar Muelle. El Dock reservaba su espacio mientras la barra de
+  Windows aún ocupaba el borde inferior, y Windows movía los iconos que ya no
+  cabían (#292).
+
+- Inicio abierto desde el Dock queda justo encima del Dock, como con la
+  tecla Windows, y no sobre el icono ampliado pegado al borde superior (#293).
+
+- Con la ocultación inteligente, hacer clic en el escritorio ya no saca un
+  Dock encima de una ventana maximizada de su pantalla. Sin nada delante,
+  cada Dock sigue oculto mientras una ventana en pantalla lo alcance (#295).
+
+- El menú del clic derecho en el altavoz de la barra superior abre el
+  mezclador de volumen de Windows, junto a sus dispositivos y su
+  configuración (#296).
+
+## [0.1.46]
+
+### English
+
+- Settings → Dock can show File Explorer with macOS's Finder icon, and Start
+  as the Windows logo alone, in light greys and with no tile. Windows' own
+  pictures stay the default.
+
+- The dock starts much sooner after signing in to Windows. Checking that
+  pinned Store apps are still installed asked the Windows shell, which can
+  take seconds per app while it starts; it now asks Windows' package list,
+  which answers at once. Icons also appear right away from what Muelle
+  saved last time, and are checked afterwards: they no longer stay grey
+  while the first app reads the Start menu's shortcuts.
+
+- On mobile screens, the header no longer shows FAQ and keeps GitHub visible.
+  FAQ remains available from the Apps launchpad.
+
+### Español
+
+- En Ajustes → Dock se puede mostrar el Explorador de archivos con el icono
+  del Finder de macOS, e Inicio como el logo de Windows solo, en grises
+  claros y sin fondo. Por defecto siguen los iconos de Windows.
+
+- El dock aparece mucho antes al iniciar sesión en Windows. Comprobar que
+  las apps de la Store fijadas siguen instaladas preguntaba al shell de
+  Windows, que mientras arranca puede tardar segundos por app; ahora se
+  pregunta a la lista de paquetes de Windows, que responde al instante. Los
+  iconos también salen enseguida con lo que Muelle guardó la última vez y
+  se comprueban después: ya no se quedan grises mientras la primera app
+  lee los accesos directos del menú Inicio.
+
+- En dispositivos móviles, el encabezado ya no muestra FAQ y mantiene GitHub
+  visible. FAQ sigue disponible desde el Launchpad de Apps.
+
+## [0.1.45]
+
+### English
+
+- Updating no longer fails with "Failed to kill Muelle" when Settings is
+  still running: the installer now closes it itself, right after the dock
+  (issue #286, thanks @ShreecharanDhandapani for the diagnosis).
+
+- With energy saver on (or Windows transparency off) the dock's menus and
+  panels are nearly opaque, so the windows behind them no longer show
+  through their items. With the blur on, nothing changes.
+
+- The system menu can optionally include Lock Screen and Sign Out. The
+  additional actions are off by default and can be enabled in Settings →
+  Menu Bar → Extras (#284).
+
+- The battery menu now has a Battery saver toggle. It follows Windows' state,
+  is disabled while AC power is connected, and preserves and restores the
+  original battery threshold (#283).
+
+- The menu bar shows the battery of the Razer DeathAdder V3 HyperSpeed. Its
+  battery report sits on the last of its 12 USB connections Windows lists,
+  and Muelle only looked at the first 8 (issue #263, thanks @nishantawasthi
+  for finding it).
+
+- The island has a shelf: drop files on the menu bar and it keeps a copy of
+  each, to drag into any app later. A capsule beside the island shows how
+  many it holds and the newest one's thumbnail; click it to see them all.
+  Click a file to open it, drag it out to copy it somewhere else, or remove
+  it with its ×. Files up to 512 MB each, 2 GB and 16 files in all; folders
+  are not kept. The copies live in `%LOCALAPPDATA%\Muelle\Shelf` and are
+  deleted when Muelle quits. It can be turned off in Settings → Island →
+  Shelf.
+
+### Español
+
+- Actualizar ya no falla con «Failed to kill Muelle» cuando Ajustes sigue
+  abierto: el instalador ahora lo cierra él mismo, justo después del dock
+  (issue #286, gracias a @ShreecharanDhandapani por el diagnóstico).
+
+- Con el ahorro de energía activo (o la transparencia de Windows apagada),
+  los menús y paneles del dock son casi opacos, así que ya no se leen a
+  través de ellos las ventanas de detrás. Con el desenfoque activo, no
+  cambia nada.
+
+- El menú del sistema puede incluir opcionalmente Bloquear pantalla y Cerrar
+  sesión. Las acciones adicionales están desactivadas por defecto y se pueden
+  activar en Ajustes → Barra superior → Extras (#284).
+
+- El menú de batería ahora incluye un interruptor para el ahorro de batería.
+  Sigue el estado de Windows, se deshabilita con alimentación AC y conserva y
+  restaura el umbral original (#283).
+
+- La barra superior muestra la batería del Razer DeathAdder V3 HyperSpeed.
+  Su informe de batería está en la última de las 12 conexiones USB que
+  Windows anuncia, y Muelle solo miraba las 8 primeras (issue #263, gracias
+  a @nishantawasthi por encontrarlo).
+
+- La isla tiene una estantería: suelta archivos sobre la barra superior y
+  guarda una copia de cada uno para arrastrarla después a cualquier
+  aplicación. Una cápsula junto a la isla muestra cuántos hay y la miniatura
+  del último; haz clic en ella para verlos todos. Haz clic en un archivo para
+  abrirlo, arrástralo fuera para copiarlo a otro sitio o quítalo con su ×.
+  Hasta 512 MB por archivo, 2 GB y 16 archivos en total; las carpetas no se
+  guardan. Las copias se guardan en `%LOCALAPPDATA%\Muelle\Shelf` y se borran
+  al salir de Muelle. Se puede desactivar en Ajustes → Isla → Estantería.
+
 ## [0.1.44]
 
 ### English

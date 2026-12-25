@@ -25,9 +25,9 @@ use windows::{
             Shell::{
                 BHID_DataObject, Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
                 FOS_NODEREFERENCELINKS, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
-                IShellItem, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_DISPLAYNAME,
-                SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGetFileInfoW, SIGDN_FILESYSPATH,
-                StrCmpLogicalW,
+                IShellItem, SHCreateItemFromParsingName, SHDoDragDrop, SHFILEINFOW,
+                SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGetFileInfoW,
+                SIGDN_FILESYSPATH, StrCmpLogicalW,
             },
             WindowsAndMessaging::DestroyIcon,
         },
@@ -244,6 +244,21 @@ pub fn drag_file(path: &str) -> windows::core::Result<()> {
         } else {
             Err(windows::core::Error::from(hr))
         }
+    }
+}
+
+/// Starts a native drag of `path` that only lets the target copy it, with the
+/// shell's own drag image (its thumbnail or icon). For files that must stay
+/// where they are, such as the island's shelf. Runs a modal OLE loop; never
+/// call while holding dock state borrows.
+pub fn drag_copy(path: &str) -> windows::core::Result<()> {
+    // SAFETY: OLE/COM is initialized on the dock UI thread; the COM objects
+    // stay alive for the duration of SHDoDragDrop.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+        let source: IDropSource = FileDropSource.into();
+        SHDoDragDrop(None, &data, &source, DROPEFFECT_COPY).map(|_| ())
     }
 }
 

@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Appearance, ClockFormat, DEFAULT_ICON_TILE_SCALE, DOCK_EDGE_GAP_RANGE, DOCK_WINDOW_GAP_RANGE,
-    DockApps, DockAutoHideSpeed, DockDensity, DockGroup, DockPosition, DockWidget, GenieSpeed,
-    ICON_SIZE_RANGE, ICON_TILE_SCALE_RANGE, IconPlate, IconTileStyle, IslandPosition, IslandStyle,
-    MAX_ICON_TILE_COLORS, MAX_MAGNIFIED_SIZE, MascotCharacter, MenuBarIcon, PinnedFolder,
-    PlayerStyle, SearchConfig, UsageGauge, UsageGrouping, WeatherCity, WeatherLocation,
-    WeatherLocationMode, WeatherStyle, WeatherTemperatureUnit, WindowPreviews,
+    DockApps, DockAutoHideSpeed, DockDensity, DockGroup, DockPosition, DockWidget, ExplorerIcon,
+    GenieSpeed, ICON_SIZE_RANGE, ICON_TILE_SCALE_RANGE, IconPlate, IconTileStyle, IslandPosition,
+    IslandStyle, MAX_ICON_TILE_COLORS, MAX_MAGNIFIED_SIZE, MAX_QUOTE_CHARS, MAX_QUOTES,
+    MascotCharacter, MenuBarIcon, PinnedFolder, PlayerStyle, QuoteChange, SearchConfig, StartIcon,
+    UsageGauge, UsageGrouping, WeatherCity, WeatherLocation, WeatherLocationMode, WeatherStyle,
+    WeatherTemperatureUnit, WindowPreviews,
 };
 
 pub const CURRENT_VERSION: u32 = 1;
@@ -19,7 +20,10 @@ pub enum Language {
     Es,
     En,
     Fr,
+    De,
     Zh,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
     Hi,
     Ar,
     Bn,
@@ -27,6 +31,7 @@ pub enum Language {
     Ru,
     Ko,
     Fa,
+    Tr,
     /// Follow the Windows display language. Also what a language added by a
     /// newer version reads as, so the file stays valid for older versions
     /// (serde requires this fallback to be the last variant).
@@ -65,6 +70,10 @@ pub struct Config {
     pub icon_tiles: bool,
     /// What those tiles are made of.
     pub icon_tile_style: IconTileStyle,
+    /// File Explorer's picture on the Dock.
+    pub explorer_icon: ExplorerIcon,
+    /// The Start button's picture on the Dock.
+    pub start_icon: StartIcon,
     /// The color of tinted tiles as `#rrggbb`; empty takes Windows' accent.
     pub icon_tint: String,
     /// Tiles the user chose from an app's menu, by Dock id: `"#rrggbb"`, or
@@ -158,9 +167,9 @@ pub struct Config {
     /// Expand the music or AI usage island automatically on pointer hover.
     pub menu_bar_island_hover_expand: bool,
     /// A bell at the right end of the menu bar that opens the Windows
-    /// notification center (issue #55). Off by default, so the bar looks as
-    /// it always did; the clock opens notifications either way unless
-    /// `menu_bar_clock_target` says otherwise.
+    /// notification center and shows an unread indicator dot (issues #55, #322).
+    /// On by default so unread notifications remain visible even while the Dock
+    /// is hidden; can be disabled in Settings for a minimal bar.
     pub menu_bar_notifications: bool,
     /// What clicking the clock opens: an app, a shortcut, a document or a URI
     /// (e.g. the Clock app or a calendar). `None` keeps the notification
@@ -173,8 +182,10 @@ pub struct Config {
     /// A circle before the name of the app in front.
     pub menu_bar_circle: bool,
     /// Pressing the circle opens a menu like macOS's Apple menu: settings,
-    /// Force Quit, sleep, restart, shut down, lock and sign out.
+    /// Force Quit, sleep, restart and shut down.
     pub menu_bar_circle_menu: bool,
+    /// Add Lock Screen and Sign Out to the circle's system menu.
+    pub menu_bar_circle_extra_actions: bool,
     /// What the icon before the app's name looks like.
     pub menu_bar_icon: MenuBarIcon,
     /// Muelle's copy of the user's picture, for `MenuBarIcon::Custom`.
@@ -217,6 +228,15 @@ pub struct Config {
     pub menu_bar_clock_format: ClockFormat,
     /// Font size of the clock, in logical pixels.
     pub menu_bar_clock_size: u8,
+    /// One of the user's own phrases beside the status icons (issue #320),
+    /// at the clock's size. Off by default.
+    pub menu_bar_quote: bool,
+    /// The phrases, for the menu bar and the Dock's card (`dock_quote`).
+    pub quotes: Vec<String>,
+    pub quote_change: QuoteChange,
+    /// Which phrase shows: its place in the list, counted on from the hour or
+    /// the day while they change by themselves (see the Dock's `quote`).
+    pub quote_offset: u8,
     /// The notch grows into its popup, as one piece.
     pub menu_bar_island_merged: bool,
     /// The grown notch takes the colour of what is playing, as a solid shape,
@@ -228,6 +248,10 @@ pub struct Config {
     /// Claude Code notices (finished, permission request) in the menu bar;
     /// installs hooks in Claude Code's settings.
     pub menu_bar_island_ai_notices: bool,
+    /// The island's shelf: files dropped on the island are copied there, to
+    /// be dragged into another app later. Emptied when the dock quits. Off by
+    /// default: it shows nothing until it is enabled and a file is dropped.
+    pub menu_bar_shelf: bool,
     /// Opt-in peripheral monitoring. Off means no accessory reader or queries.
     pub accessory_battery: bool,
     /// Weather card; enabled by default.
@@ -242,9 +266,34 @@ pub struct Config {
     /// The time and date in the Dock, beside the weather (issue #159). Off
     /// by default: the menu bar already shows them.
     pub dock_clock: bool,
+    /// A Now Playing media card at the Dock's end (issue #314). Off by
+    /// default; automatically hides when nothing is playing unless local music
+    /// is always visible.
+    pub dock_music: bool,
+    /// The AI plans' usage at the Dock's end (issue #314), apart from the menu
+    /// bar's (`ai_usage`). Off by default; it shows while an AI is running.
+    pub dock_usage: bool,
+    /// System status icons (network, volume, control center, hidden tray icons,
+    /// keyboard language, battery, privacy) grouped as a compact Control Center
+    /// card in the Dock (issue #314). Off by default.
+    pub dock_status: bool,
+    /// Live system monitor card (CPU %, RAM %, and network throughput) at the
+    /// Dock's end (issue #314). Off by default.
+    pub dock_system_monitor: bool,
+    /// The shelf as a card in the Dock (issue #314): files dropped on it are
+    /// copied there, to be dragged into another app later. The same shelf as
+    /// the menu bar's (`menu_bar_shelf`). Off by default.
+    pub dock_shelf: bool,
+    /// One of the user's own phrases (`quotes`) as a card in the Dock (issue
+    /// #320), apart from the menu bar's. Off by default.
+    pub dock_quote: bool,
     /// The order of the cards at the Dock's end, as dragged there. See
     /// `Config::dock_widgets`.
     pub dock_widget_order: Vec<DockWidget>,
+    /// The menu bar's tray icons as dragged there, by their Windows id. Text,
+    /// because they are 64-bit numbers that JavaScript would round. Empty:
+    /// Windows' own order. See `Config::tray_order`.
+    pub menu_bar_tray_order: Vec<String>,
     /// Display preference only: provider data and caches always remain Celsius.
     pub weather_temperature_unit: WeatherTemperatureUnit,
     /// A coarse Windows fix obtained by Settings with foreground consent.
@@ -307,11 +356,34 @@ pub struct Config {
 }
 
 impl Config {
+    /// Whether Claude Code's notices have somewhere to show: the menu bar, or
+    /// the Dock's AI usage card without one.
+    #[must_use]
+    pub fn claude_notices(&self) -> bool {
+        self.menu_bar_island_ai_notices && (self.menu_bar || self.dock_usage)
+    }
+
+    /// Whether anything takes files for the shelf.
+    #[must_use]
+    pub fn shelf(&self) -> bool {
+        (self.menu_bar && self.menu_bar_shelf) || self.dock_shelf
+    }
+
     /// The cards shown at the Dock's end, in their saved order. A card the
     /// saved order lacks (added by a newer version, or never dragged) goes
     /// where it first appears; repeats and unknown cards are ignored.
     #[must_use]
     pub fn dock_widgets(&self) -> Vec<DockWidget> {
+        self.dock_widgets_showing(|_| true)
+    }
+
+    /// Same as [`Self::dock_widgets`], without the cards that have nothing to
+    /// show now: they reserve no Dock space (no music, no AI running).
+    #[must_use]
+    pub fn dock_widgets_showing(
+        &self,
+        has_content: impl Fn(DockWidget) -> bool,
+    ) -> Vec<DockWidget> {
         let mut order: Vec<DockWidget> = Vec::with_capacity(DockWidget::ALL.len());
         for &widget in &self.dock_widget_order {
             if widget != DockWidget::Unknown && !order.contains(&widget) {
@@ -323,10 +395,19 @@ impl Config {
                 order.insert(at.min(order.len()), widget);
             }
         }
-        order.retain(|widget| match widget {
-            DockWidget::Weather => self.weather,
-            DockWidget::Clock => self.dock_clock,
-            DockWidget::Unknown => false,
+        order.retain(|&widget| {
+            let on = match widget {
+                DockWidget::Weather => self.weather,
+                DockWidget::Clock => self.dock_clock,
+                DockWidget::Media => self.dock_music,
+                DockWidget::Usage => self.dock_usage,
+                DockWidget::Monitor => self.dock_system_monitor,
+                DockWidget::Shelf => self.dock_shelf,
+                DockWidget::Quote => self.dock_quote && !self.quotes.is_empty(),
+                DockWidget::Status => self.dock_status,
+                DockWidget::Unknown => false,
+            };
+            on && has_content(widget)
         });
         order
     }
@@ -372,9 +453,22 @@ impl Config {
         self.auto_hide || self.smart_hide
     }
 
+    /// `menu_bar_tray_order` as numbers, without what is not one or is repeated.
+    pub fn tray_order(&self) -> Vec<u64> {
+        let mut order = Vec::new();
+        for id in self.menu_bar_tray_order.iter().flat_map(|id| id.parse()) {
+            if !order.contains(&id) {
+                order.push(id);
+            }
+        }
+        order
+    }
+
     /// Brings out-of-range values (a hand-edited file) back into range.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        let order = self.tray_order();
+        self.menu_bar_tray_order = order.iter().map(u64::to_string).collect();
         self.icon_size = self.icon_size.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1);
         self.icon_tile_scale = self
             .icon_tile_scale
@@ -450,6 +544,17 @@ impl Config {
             .menu_bar_clock_target
             .map(|target| target.trim().to_owned())
             .filter(|target| !target.is_empty());
+        self.quotes = self
+            .quotes
+            .iter()
+            .map(|quote| {
+                let line = quote.replace(char::is_control, " ");
+                let kept: String = line.trim().chars().take(MAX_QUOTE_CHARS).collect();
+                kept.trim_end().to_owned()
+            })
+            .filter(|quote| !quote.is_empty())
+            .take(MAX_QUOTES)
+            .collect();
         self.menu_bar_music_folder = self
             .menu_bar_music_folder
             .map(|folder| folder.trim().to_owned())
@@ -526,6 +631,8 @@ impl Default for Config {
             icon_size: 48,
             icon_tiles: false,
             icon_tile_style: IconTileStyle::Light,
+            explorer_icon: ExplorerIcon::Native,
+            start_icon: StartIcon::Logo,
             icon_tint: String::new(),
             icon_tile_colors: std::collections::BTreeMap::new(),
             icon_tile_scale: DEFAULT_ICON_TILE_SCALE,
@@ -563,7 +670,7 @@ impl Default for Config {
             menu_bar_music_folder: None,
             menu_bar_island_style: IslandStyle::Notch,
             menu_bar_island_hover_expand: false,
-            menu_bar_notifications: false,
+            menu_bar_notifications: true,
             menu_bar_system_monitor: false,
             menu_bar_all_displays: true,
             menu_bar_dim_inactive: false,
@@ -584,13 +691,19 @@ impl Default for Config {
             menu_bar_icon_spacing: 16,
             menu_bar_clock_format: ClockFormat::Full,
             menu_bar_clock_size: 13,
+            menu_bar_quote: false,
+            quotes: Vec::new(),
+            quote_change: QuoteChange::Never,
+            quote_offset: 0,
             menu_bar_island_merged: false,
             menu_bar_island_cover_tint: false,
             menu_bar_island_dark_popups: true,
-            menu_bar_island_ai_notices: false,
+            menu_bar_island_ai_notices: true,
+            menu_bar_shelf: false,
             menu_bar_clock_target: None,
             menu_bar_circle: true,
             menu_bar_circle_menu: true,
+            menu_bar_circle_extra_actions: false,
             menu_bar_icon: MenuBarIcon::Windows,
             menu_bar_icon_file: None,
             accessory_battery: false,
@@ -598,7 +711,14 @@ impl Default for Config {
             weather_compact: false,
             weather_style: WeatherStyle::Sky,
             dock_clock: false,
+            dock_music: false,
+            dock_usage: false,
+            dock_system_monitor: false,
+            dock_shelf: false,
+            dock_quote: false,
+            dock_status: false,
             dock_widget_order: DockWidget::ALL.to_vec(),
+            menu_bar_tray_order: Vec::new(),
             weather_temperature_unit: WeatherTemperatureUnit::Celsius,
             weather_location: None,
             weather_auto_city: None,

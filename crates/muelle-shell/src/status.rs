@@ -33,7 +33,7 @@ use windows::{
     core::{HSTRING, PCWSTR, Result, implement, w},
 };
 
-fn notify(window: isize, message: u32) {
+pub(crate) fn notify(window: isize, message: u32) {
     // SAFETY: Only posts a message; a window that no longer exists ignores it.
     unsafe {
         let _ = PostMessageW(Some(HWND(window as *mut _)), message, WPARAM(0), LPARAM(0));
@@ -411,7 +411,7 @@ fn search_icon_visible(mode: Option<u32>) -> bool {
     matches!(mode.unwrap_or(1), 1 | 3)
 }
 
-fn dword(key: PCWSTR, value: &str) -> Option<u32> {
+pub(crate) fn dword(key: PCWSTR, value: &str) -> Option<u32> {
     let mut data = 0u32;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: `data` and `size` live for the call and match the requested type.

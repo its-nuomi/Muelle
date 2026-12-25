@@ -30,12 +30,12 @@ use super::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct IslandGeometry {
-    pub(super) left: f32,
-    pub(super) top: f32,
-    pub(super) width: f32,
-    pub(super) scale: f32,
-    pub(super) light: bool,
+pub(crate) struct IslandGeometry {
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) width: f32,
+    pub(crate) scale: f32,
+    pub(crate) light: bool,
 }
 
 impl IslandGeometry {
@@ -108,7 +108,8 @@ pub(super) fn available_panel(
         Island::Music => music,
         Island::Usage => usage,
         Island::Volume => volume,
-        Island::Notice => true,
+        // Drawn only while the shelf is on; otherwise the bar closes it.
+        Island::Notice | Island::Shelf => true,
     })
 }
 
@@ -277,26 +278,34 @@ pub(super) fn bubble_panel_span(anchor: Span, screen_width: f32, desired: f32) -
     }
 }
 
-pub(super) type IslandProvider<'a> = (Provider, &'a ProviderUsage, Color);
+pub(crate) type IslandProvider<'a> = (Provider, &'a ProviderUsage, Color);
 
-pub(super) fn island_providers(look: &Look) -> Vec<IslandProvider<'_>> {
+pub(crate) fn provider_accent(provider: Provider) -> Color {
+    match provider {
+        Provider::Claude => rgba(217, 119, 87, 255),
+        Provider::Codex => rgba(135, 190, 245, 255),
+        Provider::OpenCode => rgba(132, 196, 166, 255),
+        Provider::Gemini => rgba(111, 146, 255, 255),
+        Provider::Zai => rgba(79, 110, 247, 255),
+    }
+}
+
+pub(crate) fn usage_providers(
+    usage: &usage::Snapshot,
+    active: ActiveProviders,
+) -> Vec<IslandProvider<'_>> {
     Provider::ALL
         .into_iter()
-        .filter(|provider| look.active_providers.has(*provider))
-        .map(|provider| {
-            let accent = match provider {
-                Provider::Claude => rgba(217, 119, 87, 255),
-                Provider::Codex => rgba(135, 190, 245, 255),
-                Provider::OpenCode => rgba(132, 196, 166, 255),
-                Provider::Gemini => rgba(111, 146, 255, 255),
-                Provider::Zai => rgba(79, 110, 247, 255),
-            };
-            (provider, look.usage.get(provider), accent)
-        })
+        .filter(|provider| active.has(*provider))
+        .map(|provider| (provider, usage.get(provider), provider_accent(provider)))
         .collect()
 }
 
-pub(super) fn popup_surface(
+pub(super) fn island_providers(look: &Look) -> Vec<IslandProvider<'_>> {
+    usage_providers(&look.usage, look.active_providers)
+}
+
+pub(crate) fn popup_surface(
     gfx: &Gfx,
     theme: Theme,
     layers: &VisualCollection,
@@ -483,7 +492,7 @@ pub(super) fn bubble_surface(
 /// the previous update with this one: a limit reset to 0 % (after being in
 /// use), past 90 %, or at 100 %. Nothing on the first figures after starting,
 /// which have nothing to compare with.
-pub(super) fn usage_moment(
+pub(crate) fn usage_moment(
     old: &usage::Snapshot,
     new: &usage::Snapshot,
     active: &ActiveProviders,
@@ -497,6 +506,7 @@ pub(super) fn usage_moment(
             if previous.state != State::Ready
                 || current.state != State::Ready
                 || previous.local_account != current.local_account
+                || previous.antigravity != current.antigravity
             {
                 return None;
             }
@@ -718,9 +728,15 @@ pub(super) fn draw_bubble_usage(
     Ok(anchors)
 }
 
-pub(super) fn track_title(track: &Track) -> &str {
+pub(crate) fn track_title(track: &Track) -> &str {
     if track.title.trim().is_empty() {
-        strings::text().media_title
+        // Muelle's own player kept on screen before any track plays must not
+        // read as playing (#307).
+        if track.player == crate::media::LOCAL_PLAYER_ID && !track.playing {
+            strings::text().media_idle
+        } else {
+            strings::text().media_title
+        }
     } else {
         &track.title
     }

@@ -1,0 +1,349 @@
+/* The mascot's postcard. Sizes are in cells (`--c`), a pixel of the artwork,
+   and the opening follows the app's times. */
+
+.mail {
+  --c: 3px;
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 36px;
+  margin-top: 56px;
+  padding: 44px 32px 36px;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 30px;
+  corner-shape: squircle;
+  box-shadow: 0 40px 90px rgb(0 0 0 / 0.4);
+}
+
+/* The place itself, out of focus, all around. */
+.mail-sky {
+  position: absolute;
+  inset: -60px;
+  z-index: -1;
+  background-position: center;
+  background-size: cover;
+  filter: blur(34px) saturate(130%) brightness(0.62);
+  transition: background-image 0.6s ease;
+}
+
+.mail-post {
+  position: relative;
+  display: block;
+  width: calc(132 * var(--c));
+  height: calc(150 * var(--c));
+  cursor: pointer;
+  color: #3b2a1d;
+}
+
+.mail-post :is(i, span) {
+  display: block;
+  font-style: normal;
+}
+
+.mail-envelope,
+.mail-card,
+.mail-side,
+.mail-scene,
+.mail-mascot,
+.mail-lining,
+.mail-flap,
+.mail-seal {
+  position: absolute;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+}
+
+.mail-envelope {
+  bottom: 0;
+  left: calc(2 * var(--c));
+  width: calc(128 * var(--c));
+  height: calc(97 * var(--c));
+  transition: opacity 0.32s 1.5s;
+}
+
+.is-ahead {
+  filter: drop-shadow(0 16px 26px rgb(0 0 0 / 0.35));
+}
+
+.mail-lining,
+.mail-flap {
+  left: 0;
+  width: 100%;
+  height: calc(52 * var(--c));
+}
+
+.mail-lining {
+  bottom: 100%;
+  transform: scaleY(0);
+  transform-origin: 50% 100%;
+  transition: transform 0.18s 0.34s ease-out;
+}
+
+.mail-flap {
+  top: 0;
+  transform-origin: 50% 0;
+  transition: transform 0.18s 0.16s ease-in;
+}
+
+.mail-seal {
+  top: calc(36 * var(--c));
+  left: calc(50.5 * var(--c));
+  width: calc(27 * var(--c));
+  height: calc(27 * var(--c));
+  transition: opacity 0.16s;
+}
+
+.mail-card {
+  bottom: calc(2 * var(--c));
+  left: calc(6 * var(--c));
+  width: calc(120 * var(--c));
+  height: calc(92 * var(--c));
+  visibility: hidden;
+  perspective: 1400px;
+}
+
+.mail-side {
+  inset: 0;
+  backface-visibility: hidden;
+  filter: drop-shadow(0 14px 22px rgb(0 0 0 / 0.35));
+  transition: transform 0.6s cubic-bezier(0.3, 0, 0.2, 1);
+}
+
+.is-back {
+  transform: rotateY(180deg);
+}
+
+.mail-scene {
+  inset: calc(4 * var(--c));
+}
+
+.mail-mascot {
+  width: calc(var(--w) * var(--c));
+  height: calc(var(--h) * var(--c));
+}
+
+.is-front > .mail-mascot {
+  bottom: calc(6 * var(--c));
+  left: calc(50% - var(--w) * var(--c) / 2);
+}
+
+/* On the grass of the stamp. */
+.is-back > .mail-mascot {
+  top: calc((41 - var(--h)) * var(--c));
+  left: calc((97 - var(--w) / 2) * var(--c));
+}
+
+.mail-side > :is(b, span, small) {
+  position: absolute;
+  left: calc(7 * var(--c));
+  display: grid;
+  place-content: center;
+  width: calc(106 * var(--c));
+  text-align: center;
+  line-height: 1.25;
+}
+
+.mail-side > b {
+  top: calc(7 * var(--c));
+  left: calc(4 * var(--c));
+  width: calc(31 * var(--c));
+  height: calc(34 * var(--c));
+  font-size: calc(5.2 * var(--c));
+}
+
+.mail-side > span {
+  top: calc(46 * var(--c));
+  height: calc(25 * var(--c));
+  font-size: calc(6.2 * var(--c));
+  font-weight: 600;
+}
+
+.mail-side > small {
+  top: calc(73 * var(--c));
+  height: calc(14 * var(--c));
+  font-size: calc(4.6 * var(--c));
+  opacity: 0.7;
+}
+
+/* Who brought it, sitting on the envelope until it opens. */
+.is-postman {
+  --c: 4px;
+  bottom: 288px;
+  left: calc(50% - var(--w) * var(--c) / 2);
+  transform-origin: 50% 100%;
+  animation: mail-hop 2.6s ease-in-out infinite;
+  transition: opacity 0.2s;
+}
+
+@keyframes mail-hop {
+  0%,
+  60%,
+  100% {
+    transform: none;
+  }
+  68% {
+    transform: scale(1.06, 0.92);
+  }
+  78% {
+    transform: translateY(-18px) scale(0.97, 1.04);
+  }
+  90% {
+    transform: scale(1.05, 0.94);
+  }
+}
+
+.mail-post > .mail-hint {
+  position: absolute;
+  bottom: calc(9 * var(--c));
+  left: 50%;
+  translate: -50% 0;
+  padding: 7px 16px;
+  border-radius: 99px;
+  background: rgb(20 20 24 / 0.72);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  transition: opacity 0.2s;
+}
+
+.mail-post:hover .mail-hint {
+  background: rgb(20 20 24 / 0.9);
+}
+
+.mail-post[data-open] {
+  .mail-seal,
+  .is-postman,
+  .mail-envelope,
+  .mail-hint {
+    opacity: 0;
+  }
+
+  .is-postman {
+    animation: none;
+  }
+
+  .mail-flap {
+    transform: scaleY(0);
+  }
+
+  .mail-lining {
+    transform: none;
+  }
+
+  .mail-card {
+    visibility: visible;
+    bottom: calc(28 * var(--c));
+    animation: mail-rise 1.5s 0.52s cubic-bezier(0.3, 0, 0.2, 1) backwards;
+  }
+}
+
+@keyframes mail-rise {
+  from {
+    bottom: calc(2 * var(--c));
+  }
+  55% {
+    bottom: calc(56 * var(--c));
+  }
+}
+
+.mail-post[data-back] {
+  .is-front {
+    transform: rotateY(-180deg);
+  }
+
+  .is-back {
+    transform: none;
+  }
+}
+
+.mail-album {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  max-width: 680px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mail-album button,
+.mail-more {
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 63px;
+  overflow: hidden;
+  border: 3px solid #fbf3e2;
+  border-radius: 6px;
+  box-shadow: 0 6px 14px rgb(0 0 0 / 0.3);
+  transition:
+    translate 0.2s,
+    border-color 0.2s;
+}
+
+.mail-album button {
+  cursor: pointer;
+}
+
+.mail-album button:hover {
+  translate: 0 -5px;
+}
+
+.mail-album button[aria-pressed="true"] {
+  border-color: var(--color-primary);
+}
+
+.mail-album img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.mail-more {
+  border-color: rgb(255 255 255 / 0.3);
+  border-style: dashed;
+  color: #fff;
+  font-weight: 700;
+}
+
+.mail :is(button):focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 4px;
+}
+
+@media (max-width: 639px) {
+  .mail {
+    --c: 2px;
+    padding: 28px 14px 24px;
+    border-radius: 24px;
+  }
+
+  .is-postman {
+    --c: 3px;
+    bottom: 192px;
+  }
+
+  .mail-album button,
+  .mail-more {
+    width: 64px;
+    height: 48px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-postman,
+  .mail-post[data-open] .mail-card {
+    animation: none;
+  }
+
+  .mail-side,
+  .mail-envelope,
+  .mail-flap,
+  .mail-lining {
+    transition: none;
+  }
+}

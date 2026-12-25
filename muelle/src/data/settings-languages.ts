@@ -1,6 +1,7 @@
 import en from "../../../apps/settings/src/i18n/en.json";
 import es from "../../../apps/settings/src/i18n/es.json";
 import fr from "../../../apps/settings/src/i18n/fr.json";
+import de from "../../../apps/settings/src/i18n/de.json";
 import zh from "../../../apps/settings/src/i18n/zh.json";
 import hi from "../../../apps/settings/src/i18n/hi.json";
 import ar from "../../../apps/settings/src/i18n/ar.json";
@@ -8,12 +9,14 @@ import bn from "../../../apps/settings/src/i18n/bn.json";
 import pt from "../../../apps/settings/src/i18n/pt.json";
 import ru from "../../../apps/settings/src/i18n/ru.json";
 import ko from "../../../apps/settings/src/i18n/ko.json";
+import tr from "../../../apps/settings/src/i18n/tr.json";
 import { site } from "./site";
 
 export const settingsLanguages = [
   { value: "en", label: "English" },
   { value: "es", label: "Español" },
   { value: "fr", label: "Français" },
+  { value: "de", label: "Deutsch" },
   { value: "zh", label: "简体中文" },
   { value: "hi", label: "हिन्दी" },
   { value: "ar", label: "العربية" },
@@ -21,6 +24,7 @@ export const settingsLanguages = [
   { value: "pt", label: "Português" },
   { value: "ru", label: "Русский" },
   { value: "ko", label: "한국어" },
+  { value: "tr", label: "Türkçe" },
 ] as const;
 
 /** Only demo-specific text lives here; app labels come from the real catalogs. */
@@ -104,6 +108,12 @@ export const settingsText = {
     "Vous pouvez aussi retirer Démarrer, Téléchargements ou la Corbeille par un clic droit dans Muelle.",
     "Valeurs de démonstration ; la compatibilité dépend de l’appareil.",
   ),
+  de: preview(
+    de,
+    "Muelle-Einstellungen",
+    "Du kannst in Muelle auch mit der rechten Maustaste auf Start, Downloads oder den Papierkorb klicken und Aus dem Dock entfernen wählen.",
+    "Nur Beispielwerte; die Unterstützung hängt vom Gerät ab.",
+  ),
   zh: preview(
     zh,
     "Muelle 设置",
@@ -145,6 +155,12 @@ export const settingsText = {
     "Muelle 설정",
     "Muelle에서 시작, 다운로드 또는 휴지통을 우클릭해 독에서 제거할 수도 있습니다.",
     "미리 보기용 예시 값이며 장치 지원 여부는 다를 수 있습니다.",
+  ),
+  tr: preview(
+    tr,
+    "Muelle Ayarları",
+    "Muelle’de Başlat, İndirilenler veya Geri Dönüşüm Kutusu’na sağ tıklayıp Dock’tan Kaldır’ı da seçebilirsiniz.",
+    "Yalnızca örnek değerlerdir; destek aygıta göre değişir.",
   ),
 };
 

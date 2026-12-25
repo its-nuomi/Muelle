@@ -5,9 +5,11 @@ import Hero from "@/components/sections/Hero.astro";
 import AiUsage from "@/components/showcase/AiUsage.astro";
 import Customize from "@/components/showcase/Customize.astro";
 import DockAnatomy from "@/components/showcase/DockAnatomy.astro";
+import DockCardsScene from "@/components/showcase/DockCardsScene.astro";
 import Download from "@/components/showcase/Download.astro";
 import Faq from "@/components/showcase/Faq.astro";
 import Mascot from "@/components/showcase/Mascot.astro";
+import Postcards from "@/components/showcase/Postcards.astro";
 import Reversible from "@/components/showcase/Reversible.astro";
 import { buildFaqSchema, homeFaqs } from "@/data/faq";
 import { download } from "@/data/showcase";
@@ -62,8 +64,10 @@ const schema = [
   <main id="main">
     <Hero />
     <DockAnatomy />
+    <DockCardsScene />
     <AiUsage />
     <Mascot />
+    <Postcards />
     <Customize />
     <Reversible />
     <Faq />

@@ -1,4 +1,5 @@
 ---
+import FeatureVisual from "@/components/features/FeatureVisual.astro";
 import Container from "@/components/layout/Container.astro";
 import SiteFooter from "@/components/layout/SiteFooter.astro";
 import SiteHeader from "@/components/layout/SiteHeader.astro";
@@ -17,10 +18,10 @@ const canonical = new URL("/features", site.url).href;
 
 const sections = [
   {
+    visual: "dock",
     eyebrow: "Glass Dock",
-    heading: "Translucent macOS Dock with Hover Magnification & Liquid Glass",
-    summary:
-      "Muelle replaces the Windows taskbar with a hardware-accelerated glass dock built on Windows DirectComposition and Direct2D.",
+    heading: "A glass macOS Dock for Windows.",
+    summary: "It grows under your cursor and follows your theme.",
     bullets: [
       "Smooth cursor-driven magnification with customizable icon size (24–96 px), magnified scale, and Compact, Normal, or Spacious density.",
       "Adaptive visual themes including Liquid Glass, Frosted, Dark, and Light presets that follow your Windows theme automatically.",
@@ -29,10 +30,23 @@ const sections = [
     ],
   },
   {
+    visual: "cards",
+    eyebrow: "Dock Cards",
+    heading: "Live cards in the Dock.",
+    summary: "Weather, music, AI limits, your files.",
+    bullets: [
+      "Eight cards: clock, weather, media player, AI usage, system monitor, system status, file shelf, and your own phrases.",
+      "Each works with or without the menu bar, opens its own panel, and can be dragged along the Dock to reorder it.",
+      "The AI usage card changes its layout with the number of AIs you have open, and hides when there are none.",
+      "The file shelf keeps a copy of what you drop on it until you drag it into another app.",
+      "Pin any folder to open it as a stack with sorting and drag-and-drop support.",
+    ],
+  },
+  {
+    visual: "genie",
     eyebrow: "Window Management",
-    heading: "Genie Minimize Effect & Live Window Previews",
-    summary:
-      "Minimizing and switching windows feels tactile and immediate, without sluggish overlays or visual flicker.",
+    heading: "The Genie effect.",
+    summary: "Windows fold into their icon, and back.",
     bullets: [
       "GPU-accelerated Genie minimize and restore animation folds windows smoothly into their Dock icon at configurable speeds.",
       "Optional live minimized-window thumbnails right beside the Recycle Bin, plus multi-window hover preview cards with quick close buttons.",
@@ -41,10 +55,10 @@ const sections = [
     ],
   },
   {
+    visual: "menubar",
     eyebrow: "Top Menu Bar & Island",
-    heading: "macOS Top Menu Bar, Dynamic Island & AI Usage Tracker",
-    summary:
-      "Add a sleek top menu bar to Windows 11 and 10 with system controls, a Dynamic Island media player, and real-time developer AI quotas.",
+    heading: "Menu bar and Dynamic Island.",
+    summary: "Music, status and your AI limits, up top.",
     bullets: [
       "Active application title, customizable system menu icon (Ring, Windows, macOS, or custom image), system tray indicators (Wi-Fi, Bluetooth, battery, volume, input language), and microphone/camera privacy dots.",
       "Center Dynamic Island in Notch or Bubble style with live album art, playback controls, and a real-time WASAPI music visualizer.",
@@ -53,10 +67,10 @@ const sections = [
     ],
   },
   {
+    visual: "search",
     eyebrow: "Quick Launcher",
-    heading: "Spotlight-Style Search for Windows (Win+S)",
-    summary:
-      "Find apps, folders, and files instantly from anywhere on Windows without touching the mouse.",
+    heading: "Spotlight-style search.",
+    summary: "Win+S, type, Enter.",
     bullets: [
       "Press Win+S (or record your own global shortcut) to open a low-latency Spotlight-style search bar.",
       "Search installed Start Menu apps, UWP apps, custom folders, and user-defined keywords with instant keyboard navigation.",
@@ -64,10 +78,10 @@ const sections = [
     ],
   },
   {
+    visual: "displays",
     eyebrow: "Multi-Monitor & Gaming",
-    heading: "Multi-Monitor Placement, Intelligent Auto-Hide & Gaming Mode",
-    summary:
-      "Designed for multi-display desks and full-screen gaming without costing frames per second.",
+    heading: "Every display. Out of the way in games.",
+    summary: "One Dock, or one on each screen.",
     bullets: [
       "Place the Dock on your primary screen, a specific display, automatically follow your active monitor, or mirror it across all displays.",
       "Three visibility modes: Always Visible, Automatic Auto-Hide, and Intelligent Auto-Hide (hides only when an open window overlaps the Dock).",
@@ -76,15 +90,24 @@ const sections = [
     ],
   },
   {
-    eyebrow: "Widgets, Stacks & Safety",
-    heading: "Folder Stacks, Weather, Clock, Mascots & Reversible Safety",
-    summary:
-      "Everyday macOS conveniences paired with a strictly non-destructive Windows integration.",
+    visual: "mascots",
+    eyebrow: "Mascots",
+    heading: "Company on your Dock.",
+    summary: "Postcards every day, and a hand to focus.",
     bullets: [
-      "Pin any folder to open it as a responsive stack with sorting and drag-and-drop support, plus optional Dock weather (Open-Meteo) and clock pills.",
-      "Optional event-driven pixel-art mascots (Santa, Crab, Cat, Fox, Capybara, Mochi, Girl) perched on the Dock.",
+      "Seven optional pixel-art mascots (Santa, Crab, Cat, Fox, Capybara, Mochi, Girl) that walk, lift weights and put on their sunglasses.",
+      "Once a day the mascot brings a postcard from a trip, kept in an album.",
+      "Focus sessions of 25 or 50 minutes: the mascot works at its laptop until it is time for a break.",
+    ],
+  },
+  {
+    visual: "safety",
+    eyebrow: "Reversible",
+    heading: "Your taskbar comes right back.",
+    summary: "Quit, and Windows is as it was.",
+    bullets: [
       "Zero system file modifications: a lightweight guardian process restores your native Windows taskbar immediately on exit or crash.",
-      "100% MIT open source, zero telemetry, 8+ interface languages, and a ~2.4 MB per-user installer requiring no administrator rights.",
+      "100% MIT open source, zero telemetry, 14 interface languages, and a ~2.4 MB per-user installer requiring no administrator rights.",
     ],
   },
 ] as const;
@@ -121,9 +144,7 @@ const schema = [
         <p class="intro-eyebrow">Features</p>
         <h1 class="intro-title">A native macOS Dock and Menu Bar for Windows.</h1>
         <p class="intro-lead">
-          Muelle brings hover magnification, the Genie minimize effect, a translucent top menu bar, Dynamic Island media
-          controls, and Spotlight-style search to Windows 11 and 10 — written in native Rust for minimal memory and zero
-          idle CPU.
+          Dock, menu bar, Spotlight and Launchpad for Windows 11 and 10, in native Rust.
         </p>
       </header>
 
@@ -132,15 +153,21 @@ const schema = [
       <div class="feat-grid">
         {
           sections.map((section) => (
-            <article class="feat-card" data-r>
-              <p class="feat-eyebrow">{section.eyebrow}</p>
-              <h2>{section.heading}</h2>
-              <p class="feat-summary">{section.summary}</p>
-              <ul class="feat-list">
-                {section.bullets.map((bullet) => (
-                  <li>{bullet}</li>
-                ))}
-              </ul>
+            <article class="feat-card" data-visual={section.visual} data-r>
+              <FeatureVisual name={section.visual} />
+              <div class="feat-text">
+                <p class="feat-eyebrow">{section.eyebrow}</p>
+                <h2>{section.heading}</h2>
+                <p class="feat-summary">{section.summary}</p>
+                <details>
+                  <summary aria-label={`More about ${section.heading}`}>More</summary>
+                  <ul class="feat-list">
+                    {section.bullets.map((bullet) => (
+                      <li>{bullet}</li>
+                    ))}
+                  </ul>
+                </details>
+              </div>
             </article>
           ))
         }
@@ -181,21 +208,44 @@ const schema = [
     margin-top: 64px;
   }
 
-  @media (min-width: 900px) {
+  @media (min-width: 720px) {
     .feat-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+
+    .feat-card {
+      grid-column: span 3;
+    }
+
+    .feat-card[data-visual="dock"] {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .feat-card:is([data-visual="displays"], [data-visual="mascots"], [data-visual="safety"]) {
+      grid-column: span 2;
+    }
+  }
+
+  @media (min-width: 720px) and (max-width: 1023px) {
+    .feat-card[data-visual="safety"] {
+      grid-column: 1 / -1;
     }
   }
 
   .feat-card {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    padding: 32px;
+    overflow: hidden;
     border: 1px solid var(--color-line);
     border-radius: 26px;
     corner-shape: squircle;
     background: var(--color-card);
+  }
+
+  .feat-text {
+    display: grid;
+    gap: 8px;
+    padding: 24px 28px 26px;
   }
 
   .feat-eyebrow {
@@ -212,8 +262,20 @@ const schema = [
   }
 
   .feat-summary {
-    color: var(--color-fg);
-    line-height: 1.6;
+    color: var(--color-mute);
+    line-height: 1.5;
+  }
+
+  .feat-text summary {
+    width: fit-content;
+    padding: 4px 0;
+    cursor: pointer;
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+
+  .feat-text summary:hover {
+    color: var(--color-signal);
   }
 
   .feat-list {

@@ -583,6 +583,10 @@ pub fn query(paths: &[String]) -> Result<Vec<Reading>> {
                 .into_iter()
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("missing HID collection"))?;
+            if model == Model::BlackSharkV3 {
+                // Its dongle asks the headset over the radio.
+                hid.reply = HIDPP_REPLY;
+            }
             Ok(super::headsets::read(model, &mut hid)?
                 .into_iter()
                 .collect())

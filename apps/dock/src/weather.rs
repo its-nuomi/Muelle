@@ -7,9 +7,11 @@ mod placement;
 #[path = "weather/text.rs"]
 pub mod text;
 pub(crate) use card::glass_tile;
-pub(crate) use card::label;
 pub use card::{Card, Face, Key, Model, event};
-pub use placement::{Placement, card_spans, cards_length, place_card, reserve_cards};
+pub(crate) use card::{label, moved_to_drag};
+pub use placement::{
+    Placement, Sizes, card_spans, cards_length, place_card, popup_origin, reserve_cards,
+};
 #[cfg(test)]
 pub use placement::{place, reserve};
 
@@ -44,7 +46,7 @@ pub fn glyph(condition: Condition, is_day: Option<bool>) -> WeatherGlyph {
 
 /// Only for weather-owned trees: no brushes from the Dock/asset cache enter them.
 /// Detach first, then explicitly release surfaces on the shared compositor.
-fn close_tree(root: &windows::UI::Composition::ContainerVisual) {
+pub(crate) fn close_tree(root: &windows::UI::Composition::ContainerVisual) {
     use windows::{
         UI::Composition::{
             CompositionDrawingSurface, CompositionSurfaceBrush, ContainerVisual, SpriteVisual,

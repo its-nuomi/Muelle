@@ -1,5 +1,6 @@
 //! The genie's minimize hook (issue #249): a `WH_CBT` hook procedure that the
-//! dock installs for the whole desktop while the genie is on.
+//! dock installs on the threads of the app windows it follows while the genie
+//! is on.
 //!
 //! With the genie on, a window's own minimize animation is off, so it
 //! vanishes the instant it minimizes, and every other notice of a minimize
@@ -12,11 +13,15 @@
 //! [`TIMEOUT_MS`]: the dock puts the stand-in up, waits for it to reach the
 //! screen and returns, and only then does Windows hide the window.
 //!
-//! Windows loads this DLL into every 64-bit program on the desktop that it
-//! may (not into elevated ones); for 32-bit programs it calls the procedure
-//! in the dock instead, on the thread that installed it. It must never panic:
+//! Windows loads this DLL into the 64-bit programs that own those windows (not
+//! into elevated ones); a 32-bit program cannot load it. It must never panic:
 //! a panic would end the program it runs in. So it allocates nothing and
 //! calls nothing that can fail but Win32, whose errors it ignores.
+//!
+//! Games must never be sent this DLL (#306), and it cannot see to that itself:
+//! an anti-cheat may take the module out while Windows is still loading it,
+//! and the game then crashes calling the entry point, before any code here
+//! runs. The dock chooses which windows to hook (`muelle::minimize_hook`).
 
 use windows::{
     Win32::{

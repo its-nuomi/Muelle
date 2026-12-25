@@ -87,7 +87,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
     }
 }
 
-fn dropped_files(data: &IDataObject) -> Vec<String> {
+pub(crate) fn dropped_files(data: &IDataObject) -> Vec<String> {
     let format = FORMATETC {
         cfFormat: CF_HDROP.0,
         ptd: std::ptr::null_mut(),

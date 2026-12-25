@@ -1,0 +1,93 @@
+---
+/**
+ * The mascot's daily postcard, with the app's artwork, sizes and opening
+ * (`apps/dock/src/postcards/window.rs`). `--c` is a cell, a pixel of the art.
+ */
+import Section from "@/components/layout/Section.astro";
+import SectionIntro from "@/components/showcase/SectionIntro.astro";
+import { placeCount, postcardArt as art, postcards, postcardsIntro } from "@/data/postcards";
+import { MASCOT_FRAME_COUNT, MASCOT_PREVIEWS } from "../../../../apps/settings/src/mascots";
+import "@/styles/showcase.css";
+import "@/styles/postcards.css";
+
+const REST = 2;
+const sprite = (name: keyof typeof MASCOT_PREVIEWS) => {
+  const { src, width, height } = MASCOT_PREVIEWS[name];
+  return [
+    `--w: ${width}`,
+    `--h: ${height}`,
+    `background-image: url(${src.src})`,
+    `background-size: ${MASCOT_FRAME_COUNT * 100}% 100%`,
+    `background-position: ${(REST / (MASCOT_FRAME_COUNT - 1)) * 100}% 0`,
+  ].join("; ");
+};
+const cards = postcards.map((card) => ({ ...card, sprite: sprite(card.mascot) }));
+const [first] = cards;
+const paper = (name: keyof typeof art) => `background-image: url(${art[name]})`;
+---
+
+<Section id="postcards">
+  <SectionIntro {...postcardsIntro} />
+
+  <div class="mail" data-mail data-r>
+    <i class="mail-sky" style={`background-image: url(${first.picture})`} data-mail-sky aria-hidden="true"></i>
+
+    <button type="button" class="mail-post" data-mail-post aria-label="Open the envelope">
+      <span class="mail-envelope is-behind" style={paper("envelope-back")}>
+        <i class="mail-lining" style={paper("flap-open")}></i>
+      </span>
+      <span class="mail-card">
+        <span class="mail-side is-front" style={paper("card-front")}>
+          <i class="mail-scene" style={`background-image: url(${first.picture})`} data-mail-scene></i>
+          <i class="mail-mascot" style={first.sprite} data-mail-mascot></i>
+        </span>
+        <span class="mail-side is-back" style={paper("card-back")}>
+          <i class="mail-mascot" style={first.sprite} data-mail-mascot></i>
+          <b data-mail-title>{first.title}</b>
+          <span data-mail-message>{first.message}</span>
+          <small data-mail-note>{first.note}</small>
+        </span>
+      </span>
+      <span class="mail-envelope is-ahead" style={paper("envelope-front")}>
+        <i class="mail-flap" style={paper("flap-closed")}></i>
+        <i class="mail-seal" style={paper("seal")}></i>
+      </span>
+      <i class="mail-mascot is-postman" style={first.sprite} data-mail-mascot></i>
+      <span class="mail-hint" data-mail-hint>Open me</span>
+    </button>
+
+    <ul class="mail-album" role="list" aria-label="Some of the places">
+      {
+        cards.map((card, index) => (
+          <li>
+            <button
+              type="button"
+              aria-pressed={index === 0 ? "true" : "false"}
+              aria-label={card.title}
+              data-mail-pick
+              data-title={card.title}
+              data-message={card.message}
+              data-note={card.note}
+              data-picture={card.picture}
+              data-sprite={card.sprite}
+            >
+              <img src={card.picture} alt="" width="112" height="84" loading="lazy" />
+            </button>
+          </li>
+        ))
+      }
+      <li class="mail-more" aria-hidden="true">+{placeCount - cards.length}</li>
+    </ul>
+  </div>
+</Section>
+
+<script>
+  import { initPostcards } from "@/scripts/postcards";
+  import { initReveal } from "@/scripts/reveal";
+
+  const section = document.querySelector<HTMLElement>("#postcards");
+  if (section) {
+    initReveal(section);
+    initPostcards(section);
+  }
+</script>

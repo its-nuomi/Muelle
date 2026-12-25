@@ -5,57 +5,15 @@
  * order: the clock, then the weather. The clock keeps time; the weather is a
  * fixed example, so the page never asks a weather service.
  */
+import ClockFace from "@/components/dock/ClockFace.astro";
+import WeatherFace from "@/components/dock/WeatherFace.astro";
 import { dockWeather } from "@/data/dock";
 ---
 
 <li class="dock-card dock-clock">
-  <span class="dock-clock-time">
-    <b data-dock-time>9:41</b>
-    <small data-dock-marker>AM</small>
-  </span>
-  <span class="dock-clock-date" data-dock-date>Fri, 14 Nov</span>
+  <ClockFace />
 </li>
 
 <li class="dock-card dock-weather" aria-label={`${dockWeather.condition} in ${dockWeather.place}, ${dockWeather.degrees}`}>
-  <span class="dock-weather-text" aria-hidden="true">
-    <b>{dockWeather.condition}</b>
-    <span>{dockWeather.place}</span>
-  </span>
-  <span class="dock-weather-degrees" aria-hidden="true">{dockWeather.degrees}</span>
-  <!-- The app's sun, in its 40 × 40 box: a glow, eight rays and a lit disc. -->
-  <svg class="dock-weather-sun" viewBox="0 0 40 40" aria-hidden="true">
-    <defs>
-      <radialGradient id="dock-sun-glow" cx="20" cy="20" r="17.63" gradientUnits="userSpaceOnUse">
-        <stop offset="0.45" stop-color="rgb(255 214 77 / 0.55)"></stop>
-        <stop offset="1" stop-color="rgb(255 204 64 / 0)"></stop>
-      </radialGradient>
-      <radialGradient
-        id="dock-sun-disc"
-        cx="20"
-        cy="20"
-        r="8.6"
-        fx="16.99"
-        fy="16.56"
-        gradientUnits="userSpaceOnUse"
-      >
-        <stop offset="0" stop-color="rgb(255 247 158)"></stop>
-        <stop offset="0.55" stop-color="rgb(255 209 41)"></stop>
-        <stop offset="1" stop-color="rgb(255 143 0)"></stop>
-      </radialGradient>
-    </defs>
-    <circle cx="20" cy="20" r="17.63" fill="url(#dock-sun-glow)"></circle>
-    <g stroke="rgb(255 194 26)" stroke-width="2.3" stroke-linecap="round">
-      {
-        Array.from({ length: 8 }, (_, ray) => {
-          const angle = (ray * Math.PI) / 4 + Math.PI / 8;
-          const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
-          const at = (r: number) => [20 + cos * r, 20 + sin * r].map((v) => v.toFixed(2));
-          const [x1, y1] = at(11.2);
-          const [x2, y2] = at(14);
-          return <line x1={x1} y1={y1} x2={x2} y2={y2} />;
-        })
-      }
-    </g>
-    <circle cx="20" cy="20" r="8.6" fill="url(#dock-sun-disc)"></circle>
-  </svg>
+  <WeatherFace id="dock-sun" />
 </li>

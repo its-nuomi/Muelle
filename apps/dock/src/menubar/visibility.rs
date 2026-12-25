@@ -221,7 +221,7 @@ impl MenuBar {
             && !self
                 .keyboard
                 .as_ref()
-                .is_some_and(super::keyboard::MusicKeyboard::owns_focus)
+                .is_some_and(|keyboard| keyboard.owns_focus() || keyboard.waiting())
         {
             // SAFETY: Read-only Escape state; checked only while a popup is open without keyboard focus.
             if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } < 0 {
@@ -236,6 +236,9 @@ impl MenuBar {
 
     pub(super) fn pointer_left_at(&mut self, gfx: &Gfx, point: POINT) -> Result<()> {
         let x = (point.x - self.bounds.left) as f32;
+        if self.drag_tray(x, primary_button_pressed()) {
+            return Ok(());
+        }
         if self.seeking() {
             self.move_progress(x);
             if !primary_button_pressed() {
@@ -295,6 +298,11 @@ impl MenuBar {
 
     /// Leaving the island sideways still stays inside the full-width bar window.
     pub fn pointer_moved(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<()> {
+        if self.drag_shelf_item(x, y, primary_button_pressed())
+            || self.drag_tray(x, primary_button_pressed())
+        {
+            return Ok(());
+        }
         if self.seeking() {
             self.move_progress(x);
             return self.progress_tick(gfx);
@@ -319,6 +327,8 @@ impl MenuBar {
             self.icon_row_span
         } else if self.panel == Some(Island::Usage) && self.usage_span.width() > 0.0 {
             self.usage_span
+        } else if self.panel == Some(Island::Shelf) && self.shelf_span.width() > 0.0 {
+            self.shelf_span
         } else {
             self.triggers_span
         };
@@ -694,7 +704,7 @@ impl MenuBar {
         }
         let on_screen = self.visible && (!hidden || self.hide_until.is_some());
         if let Some(monitor) = &self.accessories {
-            monitor.set_visible(on_screen && !hidden);
+            monitor.set_visible(self.accessories_shared || (on_screen && !hidden));
         }
         let bar_shown = self.visible && !hidden;
         self.sync_monitor(bar_shown);

@@ -91,6 +91,13 @@ impl AppBar {
         })
     }
 
+    /// Clears the cached reservation so the next `reserve` call re-applies
+    /// `ABM_QUERYPOS` / `ABM_SETPOS` (e.g. after unlocking the session when
+    /// Explorer may have reset the monitor's work area).
+    pub fn invalidate(&mut self) {
+        self.reserved = None;
+    }
+
     /// Reserves a strip `thickness` pixels deep along `edge` of monitor
     /// `screen`. Calls the system only when the strip changes because each
     /// reservation triggers a settings-change notification; repeating it would
@@ -113,6 +120,7 @@ impl AppBar {
             rc: wanted,
             ..Default::default()
         };
+        crate::desktop_icons::hold();
         // SAFETY: `data` has its size initialized and remains valid for both synchronous calls.
         unsafe {
             SHAppBarMessage(ABM_QUERYPOS, &mut data);
@@ -134,6 +142,9 @@ impl Drop for AppBar {
             hWnd: self.hwnd,
             ..Default::default()
         };
+        if self.reserved.is_some() {
+            crate::desktop_icons::hold();
+        }
         // SAFETY: `data` has its size initialized and remains valid for the synchronous call.
         unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
     }

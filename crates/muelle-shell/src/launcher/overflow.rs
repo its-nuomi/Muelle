@@ -228,6 +228,15 @@ impl UiaSession {
             if text_cache.AddProperty(UIA_NamePropertyId).is_err() {
                 return false;
             }
+            // The button's glyph is in a text that only the raw view shows:
+            // the default control view hides it, the chevron was never found
+            // and every click fell back to Win+B and Space (#291).
+            let Ok(raw) = self.automation.RawViewCondition() else {
+                return false;
+            };
+            if text_cache.SetTreeFilter(&raw).is_err() {
+                return false;
+            }
 
             for index in 0..count.min(32) {
                 let Ok(element) = nodes.GetElement(index) else {

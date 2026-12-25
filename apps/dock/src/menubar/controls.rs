@@ -224,8 +224,7 @@ impl MenuBar {
         let Some(viewport) = &self.usage_viewport else {
             return Ok(false);
         };
-        let (left, top, right, bottom) = viewport.bounds;
-        if x < left || x >= right || y < top || y >= bottom {
+        if !viewport.contains(x, y) {
             return Ok(false);
         }
         self.scroll_usage(-f32::from(delta) / 120.0 * 48.0)
@@ -427,9 +426,7 @@ impl MenuBar {
         self.release_volume(None)?;
         self.release_library_scroll(gfx, None)?;
         self.library_search_focused = true;
-        if self.mirror.is_none() {
-            self.focus_music();
-        }
+        self.focus_music();
         let now = Instant::now();
         let double_click = self.last_search_click.is_some_and(|(at, prev_x)| {
             now.saturating_duration_since(at) <= Duration::from_millis(450)
@@ -522,33 +519,8 @@ impl MenuBar {
         let Some(viewport) = &self.usage_viewport else {
             return Ok(false);
         };
-        let next = (self.usage_scroll + delta).clamp(0.0, viewport.maximum);
-        if next != self.usage_scroll {
-            self.usage_scroll = next;
-            self.position_usage_body()?;
-        }
+        self.usage_scroll = viewport.scroll(self.usage_scroll, delta)?;
         Ok(true)
-    }
-
-    pub(super) fn position_usage_body(&mut self) -> Result<()> {
-        let Some(viewport) = &self.usage_viewport else {
-            return Ok(());
-        };
-        let offset = (self.usage_scroll * viewport.scale).round();
-        viewport
-            .content
-            .SetOffset(Vector3::new(0.0, -offset, 0.0))?;
-        viewport
-            .up
-            .SetOpacity(if self.usage_scroll > 0.0 { 0.8 } else { 0.22 })?;
-        viewport
-            .down
-            .SetOpacity(if self.usage_scroll < viewport.maximum {
-                0.8
-            } else {
-                0.22
-            })?;
-        Ok(())
     }
 
     pub(super) fn paint_volume_preview(&mut self, gfx: &Gfx) -> Result<()> {
@@ -637,7 +609,7 @@ pub(super) fn primary_button_pressed() -> bool {
 
 /// Whole percents for a wheel movement, two per notch. Touchpads send small
 /// fractions of a notch, which add up in `remainder`.
-fn wheel_percent(remainder: &mut f32, delta: i16) -> i32 {
+pub(crate) fn wheel_percent(remainder: &mut f32, delta: i16) -> i32 {
     if *remainder * f32::from(delta) < 0.0 {
         *remainder = 0.0;
     }
@@ -650,7 +622,7 @@ fn wheel_percent(remainder: &mut f32, delta: i16) -> i32 {
 /// Windows reports both as a wheel. A mouse moves in whole notches and a
 /// precision touchpad in any amount; the whole ones inside a swipe are still
 /// the touchpad's.
-fn from_touchpad(seen: &mut Option<Instant>, now: Instant, delta: i16) -> bool {
+pub(crate) fn from_touchpad(seen: &mut Option<Instant>, now: Instant, delta: i16) -> bool {
     let touchpad = delta % 120 != 0
         || seen.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(300));
     if touchpad {
@@ -659,7 +631,7 @@ fn from_touchpad(seen: &mut Option<Instant>, now: Instant, delta: i16) -> bool {
     touchpad
 }
 
-pub(super) fn volume_percent(span: VolumeTrack, x: f32, y: f32) -> u8 {
+pub(crate) fn volume_percent(span: VolumeTrack, x: f32, y: f32) -> u8 {
     let at = if span.horizontal { x } else { y };
     let length = span.end - span.start;
     if length == 0.0 || !at.is_finite() {
@@ -733,11 +705,11 @@ pub(super) fn same_volume_indicator(old: Option<Volume>, new: Option<Volume>) ->
 }
 
 impl LibraryViewport {
-    pub(super) fn thumb_offset(&self, scroll: f32) -> f32 {
+    pub(crate) fn thumb_offset(&self, scroll: f32) -> f32 {
         pill_thumb_offset(scroll, self.maximum, self.track_height, self.thumb_height)
     }
 
-    pub(super) fn needs_rewindow(&self, scroll: f32) -> bool {
+    pub(crate) fn needs_rewindow(&self, scroll: f32) -> bool {
         if self.total_rows == 0 || self.row_logical <= 0.0 {
             return false;
         }
@@ -786,7 +758,7 @@ pub(super) fn pill_thumb_offset(
     ((scroll / maximum).clamp(0.0, 1.0) * travel).round()
 }
 
-pub(super) fn pill_scroll_for_y(
+pub(crate) fn pill_scroll_for_y(
     y: f32,
     window_track_top: f32,
     track_height: f32,

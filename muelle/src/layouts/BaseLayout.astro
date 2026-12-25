@@ -176,7 +176,7 @@ const schema = noindex
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="dark" />
     <meta name="google-site-verification" content="MNGdMnCWivH5Bkg6WwcT-K_uSRLYkw1-dVJltkWgFPc" />
     <title>{title}</title>
     <meta name="description" content={description} />
@@ -233,8 +233,7 @@ const schema = noindex
     <link rel="manifest" href="/site.webmanifest" />
     <link rel="sitemap" type="application/xml" href="/sitemap-index.xml" />
 
-    <meta name="theme-color" content="#f5f3ec" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0c0e0f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#0c0e0f" />
 
     <meta name="generator" content={Astro.generator} />
     {schema && <script type="application/ld+json" set:html={JSON.stringify(schema)} />}

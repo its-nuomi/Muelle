@@ -13,6 +13,8 @@ pub enum StatusMenu {
     Sound,
     /// The power mode.
     Power,
+    /// The user's phrases.
+    Quotes,
 }
 
 impl MenuBar {
@@ -29,6 +31,7 @@ impl MenuBar {
                 let menu = match action {
                     Action::Sound => StatusMenu::Sound,
                     Action::Power => StatusMenu::Power,
+                    Action::Quote => StatusMenu::Quotes,
                     _ => return None,
                 };
                 Some((

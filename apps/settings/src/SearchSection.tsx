@@ -18,6 +18,7 @@ import {
 import { Card, Row, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
 import { LaunchStylePreview } from "./visuals";
 import type { Texts } from "./i18n";
+import { KindIcon, type KindId } from "./icons";
 
 /** The search process applies a change a moment after it is saved. */
 const STATUS_DELAY_MS = 700;
@@ -192,15 +193,16 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
       "showAddresses" | "showWebSearch" | "learn" | "hiddenFiles" | "keywordsEnabled",
     label: string,
     hint?: string,
+    kind?: KindId,
   ) => (
-    <Row label={label} hint={hint}>
+    <Row icon={kind && <KindIcon kind={kind} />} label={label} hint={hint}>
       <Toggle label={label} checked={search[key]} onChange={(on) => onChange({ [key]: on })} />
     </Row>
   );
 
   const folderList = (list: "folders" | "excludedFolders", label: string) => (
     <>
-      <Row label={label}>
+      <Row icon={<KindIcon kind={list === "folders" ? "added" : "excluded"} />} label={label}>
         <button type="button" className="push" onClick={() => addFolder(list)}>{t.searchAddFolder}</button>
       </Row>
       {search[list].map((folder) => (
@@ -353,23 +355,23 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
             <p className="card-note row-hint">{t.searchWindowHint}</p>
           </Card>
           <Card title={t.searchGroupResults}>
-            {toggle("showApps", t.searchShowApps)}
-            {toggle("showSystemSettings", t.searchShowSystemSettings)}
-            {toggle("showFolders", t.searchShowFolders)}
-            {toggle("showFiles", t.searchShowFiles)}
-            {toggle("showContents", t.searchShowContents, t.searchShowContentsHint)}
+            {toggle("showApps", t.searchShowApps, undefined, "apps")}
+            {toggle("showSystemSettings", t.searchShowSystemSettings, undefined, "settings")}
+            {toggle("showFolders", t.searchShowFolders, undefined, "folders")}
+            {toggle("showFiles", t.searchShowFiles, undefined, "files")}
+            {toggle("showContents", t.searchShowContents, t.searchShowContentsHint, "contents")}
             <SubRow label={t.searchContentResults} open={search.showContents}>
               <Slider label={t.searchContentResults} value={search.contentResults}
                 {...SEARCH_LIMITS.contentResults} unit=""
                 onChange={(contentResults) => onChange({ contentResults })} />
             </SubRow>
             {toggle("showDefinitions", t.searchShowDefinitions,
-              status?.dictionary === false ? t.searchDictionaryMissing : undefined)}
-            {toggle("showCalculator", t.searchShowCalculator)}
-            {toggle("showAddresses", t.searchShowAddresses)}
-            {toggle("showWebSearch", t.searchShowWeb)}
-            {toggle("learn", t.searchLearn)}
-            <Row label={t.searchHistory} hint={cleared ? t.searchHistoryCleared : undefined}>
+              status?.dictionary === false ? t.searchDictionaryMissing : undefined, "definitions")}
+            {toggle("showCalculator", t.searchShowCalculator, undefined, "calculator")}
+            {toggle("showAddresses", t.searchShowAddresses, undefined, "addresses")}
+            {toggle("showWebSearch", t.searchShowWeb, undefined, "web")}
+            {toggle("learn", t.searchLearn, undefined, "learn")}
+            <Row icon={<KindIcon kind="history" />} label={t.searchHistory} hint={cleared ? t.searchHistoryCleared : undefined}>
               <button type="button" className="push"
                 onClick={() => run(() => clearSearchHistory().then(() => setCleared(true)))}>
                 {t.searchHistoryClear}
@@ -378,15 +380,15 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
           </Card>
           <Card title={t.searchGroupFiles}>
             {standard.map(([key, label]) => (
-              <Row label={label} key={key}>
+              <Row icon={<KindIcon kind={key} />} label={label} key={key}>
                 <Toggle label={label} checked={search.standardFolders[key]}
                   onChange={(on) => onChange({ standardFolders: { ...search.standardFolders, [key]: on } })} />
               </Row>
             ))}
             {folderList("folders", t.searchFolders)}
             {folderList("excludedFolders", t.searchExcluded)}
-            {toggle("hiddenFiles", t.searchHiddenFiles)}
-            <Row label={t.searchRefresh}>
+            {toggle("hiddenFiles", t.searchHiddenFiles, undefined, "hidden")}
+            <Row icon={<KindIcon kind="refresh" />} label={t.searchRefresh}>
               <Select
                 label={t.searchRefresh}
                 value={String(search.refreshMinutes)}
@@ -397,7 +399,7 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
                 onChange={(minutes) => onChange({ refreshMinutes: Number(minutes) })}
               />
             </Row>
-            <Row label={t.searchRebuild}>
+            <Row icon={<KindIcon kind="index" />} label={t.searchRebuild}>
               <button type="button" className="push" onClick={() => run(rebuildSearchIndex)}>
                 {t.searchRebuildAction}
               </button>

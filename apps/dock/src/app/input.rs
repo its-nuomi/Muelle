@@ -17,9 +17,7 @@ use windows::Win32::{
 
 use super::{
     App, DRAG_POLL_MS, DRAG_TIMER, Entry, HIDE_DELAY_MS, HIDE_TIMER, LEAVE_HALO, LEAVE_RECHECK_MS,
-    LEAVE_TIMER, Outside, Press, Role,
-    preferences::{explorer_id, save_settings},
-    window_of,
+    LEAVE_TIMER, Outside, Press, Role, preferences::explorer_id, window_of,
 };
 
 pub(crate) fn primary_button_down() -> bool {
@@ -103,8 +101,7 @@ impl App {
         let (along, across) = stage.to_dock(point);
         // The fixed cards occupy the same Dock input bounds, but must never
         // start icon magnification when Windows routes a move here.
-        let cards = [stage.weather_place, stage.clock_place];
-        let over_weather = cards.into_iter().flatten().any(|p| {
+        let over_weather = stage.places.all().any(|p| {
             let start = stage
                 .to_dock(POINT {
                     x: p.bounds.left,
@@ -416,11 +413,8 @@ impl App {
         if windows.is_empty() && !app_exists(&id) {
             // Uninstalled while the dock was running: it leaves the dock
             // instead of failing to open.
-            if self.prune_missing_apps() {
-                save_settings(&self.roster, &self.config);
-                if let Err(error) = self.refresh() {
-                    muelle_shell::log::line(&format!("app desinstalada: {error:#}"));
-                }
+            if let Err(error) = self.forget_missing_app(id) {
+                muelle_shell::log::line(&format!("app desinstalada: {error:#}"));
             }
             None
         } else if windows.is_empty() {

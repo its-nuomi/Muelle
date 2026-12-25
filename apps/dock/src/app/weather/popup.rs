@@ -4,6 +4,7 @@ use crate::weather::popup::{
     Action, Context, Popup,
     data::{Data, Selection, Status},
 };
+use muelle_config::DockWidget;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, WindowFromPoint};
 
 fn now() -> i64 {
@@ -13,8 +14,8 @@ fn now() -> i64 {
 }
 impl App {
     pub(super) fn weather_popup_context(&self) -> Option<Context> {
-        let card = self.weather.card.as_ref()?;
-        let stage = self.stage.as_ref()?;
+        let card = self.site_card(DockWidget::Weather)?;
+        let stage = self.site_stage()?;
         Some(Context {
             anchor: card.key.placement.bounds,
             screen: stage.key.screen,
@@ -72,6 +73,7 @@ impl App {
         self.close_preview();
         self.close_group_view();
         self.close_folder_stack();
+        self.close_card_popups();
         self.suspend_companion();
         self.on_mouse_leave()?;
         self.hovering = false;
@@ -84,7 +86,7 @@ impl App {
         }
         self.render()
     }
-    pub(super) fn close_weather_popup(&mut self) {
+    pub(in crate::app) fn close_weather_popup(&mut self) {
         let released = self.weather.popup.is_some();
         self.weather.popup = None;
         if released {

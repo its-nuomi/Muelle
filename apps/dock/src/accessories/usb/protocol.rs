@@ -26,6 +26,9 @@ pub enum Model {
     Nova5,
     CloudAlpha,
     Cloud2Kingston,
+    /// Razer BlackShark V3 Pro HyperSpeed dongle: 64-byte settings reports,
+    /// unrelated to the 90-byte feature protocol of `Razer`.
+    BlackSharkV3,
     /// Compx 2.4 GHz receivers (VID 3554) used by several gaming mice.
     Compx,
     /// Razer 90-byte HID feature-report receivers/mice (VID 1532).
@@ -39,12 +42,23 @@ impl Model {
         match self {
             Self::NovaDiscrete | Self::NovaPercent | Self::Nova5 | Self::ProX2 => Some(3),
             Self::Compx => Some(1),
+            Self::BlackSharkV3 => Some(5),
             _ => None,
         }
     }
 }
 
 impl Profile {
+    /// How long a dongle that has just appeared is left alone before its first
+    /// query. The BlackShark V3 Pro's can go silent when read about a second
+    /// after it is plugged in, until it drops off the bus and comes back.
+    pub fn settle(self) -> Duration {
+        match self.model {
+            Model::BlackSharkV3 => Duration::from_secs(10),
+            _ => Duration::ZERO,
+        }
+    }
+
     /// Whether this protocol talks over HID Feature reports (`HidD_SetFeature` /
     /// `HidD_GetFeature`) rather than interrupt Output/Input reports.
     pub fn uses_feature_report(self) -> bool {
@@ -54,7 +68,12 @@ impl Profile {
     /// Maximum HID collections grouped under one receiver entry.
     pub fn max_collections(self) -> usize {
         match self.model {
-            Model::Razer => 8,
+            // Every collection of the device must fit: Windows announces them
+            // in no fixed order, and the DeathAdder V3 HyperSpeed exposes 12
+            // with its one 91-byte feature collection (MI_00) arriving last
+            // (issue #263). Sixteen real paths stay well inside the 4 KiB
+            // request to the query process.
+            Model::Razer => 16,
             Model::Logitech => 2,
             _ => 1,
         }
@@ -76,7 +95,9 @@ impl Profile {
             Model::LogitechHeadset => {
                 page == self.page && usage == self.usage && input == 20 && output == 20
             }
-            Model::ProX2 => page == self.page && usage == self.usage && input == 64 && output == 64,
+            Model::ProX2 | Model::BlackSharkV3 => {
+                page == self.page && usage == self.usage && input == 64 && output == 64
+            }
             Model::CloudAlpha => {
                 page >= 0xff00 && (4..=64).contains(&input) && matches!(output, 31 | 32)
             }
@@ -107,6 +128,7 @@ impl Profile {
             Model::ProX2 => 0x51,
             Model::CloudAlpha => 0x21,
             Model::Cloud2Kingston => 6,
+            Model::BlackSharkV3 => 2,
             Model::Compx => COMPX_REPORT,
             _ => 0,
         }
@@ -181,6 +203,7 @@ pub const PROFILES: &[Profile] = &[
     // requires the exact output length and report ID before any request.
     headset(0x03f0, 0x098d, 0, 0, Model::CloudAlpha),
     headset(0x0951, 0x1718, 0, 0, Model::Cloud2Kingston),
+    headset(0x1532, 0x0577, 0xff14, 1, Model::BlackSharkV3), // issue #316
     Profile {
         vendor: 0x1038,
         product: 0x2202,

@@ -26,12 +26,14 @@
 //! The host covers the dock's display and stays shown while the genie is on:
 //! empty, layered, click-through and without a redirection bitmap, so DWM has
 //! nothing of it to draw or hit-test (`spike_standin_cost`: no more frames
-//! composed, no CPU). It leaves the display's top row out: a topmost window
-//! over a whole display reads as a full-screen app to Windows, which then
-//! holds back notifications (`SHQueryUserNotificationState` says busy). A row
-//! of the window missing for the few frames of a stand-in is not seen. It is
-//! hidden while an app is full
-//! screen there (games, video), when nothing can minimize into the dock
+//! composed, no CPU). While it waits it leaves the display's top row out: a
+//! topmost window over a whole display reads as a full-screen app to Windows,
+//! which then holds back notifications (`SHQueryUserNotificationState` says
+//! busy). While it holds a stand-in it covers that row too, as the flight's
+//! overlay does: a maximized window reaches it, and without it the desktop
+//! showed through there, on screen and in the flight's copy (issue #319). It is
+//! hidden while an app is full screen there (games, video), when nothing can
+//! minimize into the dock
 //! anyway. The foreground window's thumbnail waits in it, invisible, from the
 //! moment that window comes to the front; DWM does not draw a hidden
 //! thumbnail. Any other window, or one on another display, gets the slower
@@ -48,7 +50,8 @@ use windows::Win32::{
         DwmUpdateThumbnailProperties,
     },
     UI::WindowsAndMessaging::{
-        DestroyWindow, GetWindowRect, LWA_ALPHA, SW_HIDE, SetLayeredWindowAttributes, ShowWindow,
+        DestroyWindow, GetWindowRect, LWA_ALPHA, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
     },
 };
 
@@ -153,7 +156,7 @@ thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
 }
 
-/// Where a host for `screen` sits (see the module notes).
+/// Where a host for `screen` waits (see the module notes).
 fn host_rect(screen: RECT) -> RECT {
     RECT {
         top: screen.top + 1,
@@ -161,9 +164,25 @@ fn host_rect(screen: RECT) -> RECT {
     }
 }
 
-/// A window to draw a stand-in thumbnail in, over `screen`.
-fn create_host(screen: RECT) -> Option<HWND> {
-    let window = create_window(host_rect(screen))?;
+/// Moves a host over `rect`, keeping its place in the stack.
+fn place(window: HWND, rect: RECT) {
+    // SAFETY: Our own window.
+    unsafe {
+        let _ = SetWindowPos(
+            window,
+            None,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+    }
+}
+
+/// A window to draw a stand-in thumbnail in, over `rect`.
+fn create_host(rect: RECT) -> Option<HWND> {
+    let window = create_window(rect)?;
     // SAFETY: The live window created above. Layered opacity set on a window
     // without a DesktopWindowTarget makes Windows 10's DWM present its
     // thumbnail at once.
@@ -189,7 +208,7 @@ pub fn stand_by(screen: RECT, window: Option<isize>, behind: Option<HWND>) {
             *host = None;
         }
         if host.is_none() {
-            *host = create_host(screen).map(|window| Host {
+            *host = create_host(host_rect(screen)).map(|window| Host {
                 window,
                 screen,
                 shown: false,
@@ -261,13 +280,16 @@ impl Lease {
                 mine.leased = false;
                 if mine.retired {
                     *host = None;
-                } else if !mine.shown {
+                    return;
+                }
+                if !mine.shown {
                     // A host the flight had to show goes back to how it was.
                     // SAFETY: Our own window.
                     unsafe {
                         let _ = ShowWindow(mine.window, SW_HIDE);
                     }
                 }
+                place(mine.window, host_rect(mine.screen));
             });
         } else {
             // SAFETY: Our own window, destroyed once.
@@ -293,8 +315,7 @@ pub(super) struct StandIn {
 /// `screen`: its waiting thumbnail when it was the window at the front.
 pub(super) fn begin(screen: RECT, hwnd: isize, from: RECT) -> Option<StandIn> {
     let size = (from.right - from.left, from.bottom - from.top);
-    let host_rect = host_rect(screen);
-    let origin = (host_rect.left, host_rect.top);
+    let origin = (screen.left, screen.top);
     let shared = HOST.with(|host| {
         let mut host = host.borrow_mut();
         let host = host
@@ -309,6 +330,8 @@ pub(super) fn begin(screen: RECT, hwnd: isize, from: RECT) -> Option<StandIn> {
             None => (register(host.window, hwnd)?, None),
         };
         host.leased = true;
+        // The waiting thumbnail is still hidden: nothing moves on screen.
+        place(host.window, screen);
         Some(StandIn {
             lease: Lease {
                 window: host.window,
@@ -436,6 +459,9 @@ mod native_tests {
         };
         let stand_in = begin(screen, id, from).ok_or_else(|| anyhow::anyhow!("no stand-in"))?;
         assert!(stand_in.shown && stand_in.source_size.is_some());
+        // Holding a stand-in it covers the top row too (issue #319).
+        unsafe { GetWindowRect(host, &mut placed) }?;
+        assert_eq!(placed, screen);
         assert_eq!(armed_source(), None);
         unsafe {
             let _ = DwmUnregisterThumbnail(stand_in.thumbnail);
@@ -445,6 +471,8 @@ mod native_tests {
             unsafe { IsWindowVisible(host) }.as_bool(),
             "stays for the next"
         );
+        unsafe { GetWindowRect(host, &mut placed) }?;
+        assert_eq!(placed, host_rect(screen), "leaves the top row out again");
 
         // Another display gets a window of its own, destroyed after use.
         let other = RECT {

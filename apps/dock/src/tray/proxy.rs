@@ -2,8 +2,8 @@
 //! queries itself, waits on UIA, or decodes bitmaps in WM_COPYDATA.
 use super::{
     Signal,
-    order::OrderWatch,
     protocol::{self, Button, Identity, Notification, Operation, RectCorner, RectQuery},
+    proxy_order::OrderWatch,
 };
 use anyhow::{Context, Result, ensure};
 use muelle_shell::{

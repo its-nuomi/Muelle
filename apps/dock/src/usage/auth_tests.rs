@@ -169,8 +169,8 @@ fn claude_authenticated_quota_fetch_preserves_zero_and_does_not_rewrite_session(
     let server = Server::new(vec![(
         200,
         serde_json::json!({
-            "five_hour": {"utilization": 0.0, "resets_at": "2026-12-02T03:00:00Z"},
-            "seven_day": {"utilization": 93.0, "resets_at": "2026-12-08T03:00:00Z"}
+            "five_hour": {"utilization": 0.0, "resets_at": Utc::now() + chrono::Duration::hours(5)},
+            "seven_day": {"utilization": 93.0, "resets_at": Utc::now() + chrono::Duration::days(7)}
         }),
     )])?;
     let fetched = fetch_claude_at(&client()?, &auth.0, &server.endpoint);
@@ -305,7 +305,7 @@ fn credentials_distinguish_absent_from_unreadable_invalid_or_oversized() -> anyh
 
 #[test]
 fn gemini_keeps_one_quota_source_and_does_not_reuse_the_other_clients_cache() {
-    let mut monitor = Monitor::new(0, 0);
+    let monitor = Monitor::new(0, 0);
     let mut clients = ActiveClients::default();
     clients.providers.0[Provider::Gemini as usize] = true;
     monitor.record_active(clients);

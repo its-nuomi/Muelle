@@ -1,7 +1,8 @@
 //! Shared placement for event acts and the quiet companion.
-use super::{Character, Place, Turn, cells};
+use super::{Character, art::cells};
 use muelle_core::frame::DockEdge;
 use windows::Win32::Foundation::RECT;
+use windows_numerics::Matrix4x4;
 
 pub(super) struct Geometry {
     pub rect: RECT,
@@ -130,6 +131,104 @@ impl Geometry {
             crab_top,
             cell,
             sprite,
+        }
+    }
+}
+
+/// Where the act happens, in screen pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Place {
+    /// Below a point of the menu bar's island: `x` is the centre, `top` the
+    /// bar's bottom edge.
+    Under { x: i32, top: i32 },
+    /// Walking on the dock's inner rim. `left..right` is the span along the
+    /// dock and `top` the rim (screen y on a bottom dock; the screen x of its
+    /// inner side on a left or right one, where the crab walks up the wall).
+    Along {
+        left: i32,
+        right: i32,
+        top: i32,
+        edge: DockEdge,
+    },
+    /// Walking inside the menu bar, smaller: `left..right` is free room in
+    /// it and `top..bottom` the bar.
+    Bar {
+        left: i32,
+        right: i32,
+        top: i32,
+        bottom: i32,
+    },
+}
+
+/// The act is choreographed upright, in a "scene" `width` long and `height`
+/// tall with the rim at the bottom; on a side dock the window holds it
+/// turned a quarter (a pure rotation, so the sprites are never mirrored).
+#[derive(Clone, Copy)]
+pub(super) struct Turn {
+    pub(super) edge: DockEdge,
+    pub(super) width: f32,
+    pub(super) height: f32,
+}
+
+impl Turn {
+    /// Scene point of a point in the window.
+    pub(super) fn to_scene(self, x: f32, y: f32) -> (f32, f32) {
+        match self.edge {
+            DockEdge::Bottom => (x, y),
+            // Head toward the screen's inside: right on a left dock...
+            DockEdge::Left => (y, self.height - x),
+            // ...left on a right dock, walking from the bottom up.
+            DockEdge::Right => (self.width - y, x),
+        }
+    }
+
+    /// The scene's transform into the window (row vectors, as Composition).
+    pub(super) fn matrix(self) -> Option<Matrix4x4> {
+        let (m11, m12, m21, m22, m41, m42) = match self.edge {
+            DockEdge::Bottom => return None,
+            DockEdge::Left => (0.0, 1.0, -1.0, 0.0, self.height, 0.0),
+            DockEdge::Right => (0.0, -1.0, 1.0, 0.0, 0.0, self.width),
+        };
+        Some(Matrix4x4 {
+            M11: m11,
+            M12: m12,
+            M21: m21,
+            M22: m22,
+            M33: 1.0,
+            M41: m41,
+            M42: m42,
+            M44: 1.0,
+            ..Matrix4x4::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scene's rim (bottom) lands on the dock side of the window, and
+    /// `to_scene` undoes the window transform.
+    #[test]
+    fn a_turned_scene_stands_on_the_dock_and_maps_back() {
+        for edge in [DockEdge::Left, DockEdge::Right] {
+            let turn = Turn {
+                edge,
+                width: 600.0,
+                height: 80.0,
+            };
+            let m = turn.matrix().unwrap_or_default();
+            let to_window =
+                |x: f32, y: f32| (x * m.M11 + y * m.M21 + m.M41, x * m.M12 + y * m.M22 + m.M42);
+            // Feet (scene bottom) at the dock: left side of a left dock's
+            // window, right side of a right dock's.
+            let (feet_x, _) = to_window(300.0, 80.0);
+            assert_eq!(feet_x, if edge == DockEdge::Left { 0.0 } else { 80.0 });
+            for (x, y) in [(0.0, 0.0), (123.0, 40.0), (600.0, 80.0)] {
+                let (wx, wy) = to_window(x, y);
+                let (sx, sy) = turn.to_scene(wx, wy);
+                assert!((sx - x).abs() < 1e-3 && (sy - y).abs() < 1e-3, "{edge:?}");
+            }
         }
     }
 }

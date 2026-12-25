@@ -37,6 +37,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             theme: Theme::new(look),
             scale: 1.0,
             frame: local,
+            shimmer_enabled: true,
             remove_label: None,
         },
     )?;
@@ -88,15 +89,21 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             max_scale: 1.6,
             indicators: false,
             widgets: vec![muelle_config::DockWidget::Weather],
-            weather_compact: false,
+            card_sizes: crate::weather::Sizes::default(),
             tiles: None,
+            explorer_icon: muelle_config::ExplorerIcon::Native,
+            start_icon: muelle_config::StartIcon::Logo,
             entries: Vec::new(),
         },
         window_zone: zone,
         scene,
         reorder: None,
-        weather_place: Some(weather),
-        clock_place: None,
+        places: {
+            let mut places = crate::app::clock::CardPlaces::default();
+            places.set(muelle_config::DockWidget::Weather, Some(weather));
+            places
+        },
+        sizes: crate::weather::Sizes::default(),
         magnifier,
         icon: metrics.icon,
         gap: metrics.gap,
@@ -263,7 +270,7 @@ fn native_weather_without_location_routes_to_settings_without_opening_an_empty_f
             .ok_or_else(|| anyhow::anyhow!("missing offscreen card"))?
             .hwnd();
         assert!(matches!(
-            app.weather_event(card, 2)?,
+            app.card_event(card, 2)?,
             Some(super::Outside::OpenSettings {
                 page: crate::shell_work::SettingsPage::Weather,
                 ..
@@ -317,14 +324,14 @@ fn native_weather_tail_reveals_both_hiding_modes_on_every_dock_edge() -> Result<
                     .ok_or_else(|| anyhow::anyhow!("missing offscreen card"))?
                     .hwnd();
                 app.slide.target = 1.0;
-                app.weather_event(card, 1)?;
+                app.card_event(card, 1)?;
                 assert!(app.weather_holds_open());
                 assert!(!app.hovering);
                 assert_eq!(app.slide.target, 0.0, "card entry reverses a pending hide");
                 app.hide_if_unused()?;
                 assert_eq!(app.slide.target, 0.0);
 
-                app.weather_event(card, 0)?;
+                app.card_event(card, 0)?;
                 app.move_pointer(icon_point)?;
                 assert_eq!(
                     app.amount.target, 1.0,
@@ -430,21 +437,21 @@ fn native_weather_queued_clicks_cannot_open_ui_while_alt_tab_owns_input() -> Res
     app.switching = true;
     app.hovering = true;
     app.amount.target = 1.0;
-    app.weather_event(card, 1)?;
+    app.card_event(card, 1)?;
     assert!(
         app.hovering && app.amount.target == 1.0,
         "card hover must not override the switcher"
     );
     for event in [2, 3] {
         assert!(
-            app.weather_event(card, event)?.is_none(),
+            app.card_event(card, event)?.is_none(),
             "a queued click must not open Settings, forecast or context menus"
         );
     }
     assert!(app.weather.popup.is_none());
     app.switching = false;
     assert!(matches!(
-        app.weather_event(card, 2)?,
+        app.card_event(card, 2)?,
         Some(super::Outside::OpenSettings {
             page: crate::shell_work::SettingsPage::Weather,
             ..

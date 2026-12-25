@@ -42,6 +42,8 @@ impl App {
         // Wake, unlock and system time changes must recover the Dock clock
         // even when the weather card itself is disabled.
         self.clock_resumed();
+        self.focus_tick()?;
+        self.dock_quote_tick()?;
         if !self.config.weather {
             return Ok(());
         }
@@ -217,12 +219,12 @@ mod tests {
             assert!(!app.weather_demand().visible);
             let hover = app.hovering;
             let amount = app.amount.target;
-            app.weather_event(card, 1)?;
-            app.weather_event(card, 0)?;
+            app.card_event(card, 1)?;
+            app.card_event(card, 0)?;
             assert_eq!(app.hovering, hover, "drag owns hover during card input");
             assert_eq!(app.amount.target, amount);
-            app.weather_event(card, 2)?;
-            app.weather_event(card, 3)?;
+            app.card_event(card, 2)?;
+            app.card_event(card, 3)?;
             assert!(app.weather.popup.is_none() && !app.menu_open);
             assert_eq!(app.weather.card.as_ref().map(Card::hwnd), Some(card));
             app.drag = None;
@@ -233,7 +235,7 @@ mod tests {
             "file drag must retain the weather tile"
         );
         assert!(!app.weather_demand().visible);
-        app.weather_event(card, 2)?;
+        app.card_event(card, 2)?;
         assert!(app.weather.popup.is_none());
         app.drag_over = false;
         assert!(app.weather_visible());

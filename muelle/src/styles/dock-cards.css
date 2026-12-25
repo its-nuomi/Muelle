@@ -1,0 +1,642 @@
+/* The Dock's cards beyond the clock and weather (those are in dock.css), and
+   the scene where they are dragged into the Dock. Sizes follow `--u`, a 48th
+   of the icon, as in the app. */
+
+.card-media,
+.card-usage,
+.card-monitor,
+.card-status,
+.card-shelf,
+.card-quote {
+  display: flex;
+  align-items: center;
+  background: rgb(14 15 18 / 0.58);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
+}
+
+.dock-card :is(i, em) {
+  font-style: normal;
+}
+
+.card-bar {
+  display: block;
+  flex: 1;
+  height: calc(var(--u) * 4);
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgb(255 255 255 / 0.2);
+}
+
+.card-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #30d158;
+  transition: width 0.6s ease;
+}
+
+.card-bar > i[data-high] {
+  background: #ff9f0a;
+}
+
+/* Media */
+.card-media {
+  width: calc(var(--icon) * 4.7);
+  gap: calc(var(--u) * 9);
+  padding: 0 calc(var(--u) * 9) 0 calc(var(--u) * 7);
+}
+
+.card-cover {
+  flex: none;
+  width: calc(var(--u) * 34);
+  height: calc(var(--u) * 34);
+  border-radius: calc(var(--u) * 8);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.24);
+}
+
+.card-song {
+  display: grid;
+  flex: 1;
+  gap: calc(var(--u) * 2.5);
+  min-width: 0;
+}
+
+.card-song > :is(b, span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-song b {
+  font-size: calc(var(--u) * 12);
+}
+
+.card-song span {
+  font-size: calc(var(--u) * 10);
+  opacity: 0.65;
+}
+
+.card-song .card-bar {
+  height: calc(var(--u) * 3);
+}
+
+.card-song .card-bar > i {
+  background: #fff;
+}
+
+.card-controls {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 5);
+}
+
+.card-controls > * {
+  display: grid;
+  place-items: center;
+  width: calc(var(--u) * 14);
+  height: calc(var(--u) * 26);
+  color: #fff;
+  opacity: 0.88;
+}
+
+.card-controls button {
+  cursor: pointer;
+}
+
+.card-controls button:hover {
+  opacity: 1;
+}
+
+.card-controls button:focus-visible,
+.widget-badge:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.card-controls svg {
+  width: calc(var(--u) * 12);
+  fill: currentColor;
+}
+
+.card-controls .card-play {
+  width: calc(var(--u) * 26);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.18);
+}
+
+.card-controls .is-previous svg {
+  scale: -1 1;
+}
+
+.card-media[data-playing] .when-paused,
+.card-media:not([data-playing]) .when-playing {
+  display: none;
+}
+
+/* AI usage: the layout follows how many AIs are open. */
+.card-usage {
+  width: calc(var(--icon) * 3.9);
+  padding: 0 calc(var(--u) * 10);
+}
+
+.card-usage > span {
+  display: none;
+  width: 100%;
+}
+
+.card-usage[data-view="1"] > .usage-one {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 9);
+}
+
+.usage-one > img {
+  width: calc(var(--u) * 26);
+  height: calc(var(--u) * 26);
+}
+
+.usage-one > span {
+  flex: 1;
+}
+
+.card-usage[data-view="2"] > .usage-two,
+.usage-one > span,
+.monitor-load {
+  display: grid;
+  gap: calc(var(--u) * 6);
+}
+
+.card-usage[data-view="4"] > .usage-four {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: calc(var(--u) * 5) calc(var(--u) * 12);
+}
+
+.usage-line {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 6);
+  font-size: calc(var(--u) * 11);
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-line img,
+.usage-cell img {
+  width: calc(var(--u) * 15);
+  height: calc(var(--u) * 15);
+}
+
+.usage-line b {
+  min-width: calc(var(--u) * 25);
+  text-align: right;
+}
+
+.usage-line em {
+  font-size: calc(var(--u) * 9.5);
+  opacity: 0.7;
+}
+
+.usage-one em {
+  min-width: calc(var(--u) * 34);
+}
+
+.usage-one small {
+  display: none;
+}
+
+.usage-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: calc(var(--u) * 11);
+}
+
+.usage-ring {
+  width: calc(var(--u) * 15);
+  height: calc(var(--u) * 15);
+  border-radius: 50%;
+  background: conic-gradient(var(--ring) var(--used), rgb(255 255 255 / 0.2) 0);
+  mask: radial-gradient(closest-side, transparent 64%, #000 68%);
+}
+
+/* System monitor */
+.card-monitor {
+  width: calc(var(--icon) * 4.4);
+  gap: calc(var(--u) * 9);
+  padding: 0 calc(var(--u) * 10);
+}
+
+.monitor-load {
+  flex: 1;
+}
+
+.monitor-load em {
+  min-width: calc(var(--u) * 23);
+}
+
+.is-cpu > i {
+  background: #3b82f6;
+}
+
+.is-ram > i {
+  background: #38bdf8;
+}
+
+.monitor-net {
+  display: grid;
+  gap: calc(var(--u) * 6);
+  width: calc(var(--u) * 66);
+  padding-left: calc(var(--u) * 9);
+  border-left: 1px solid rgb(255 255 255 / 0.16);
+  font-size: calc(var(--u) * 10);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.monitor-net > span::before {
+  content: "";
+  display: inline-block;
+  width: calc(var(--u) * 4);
+  height: calc(var(--u) * 4);
+  margin-right: calc(var(--u) * 5);
+  border-radius: 50%;
+  background: #38bdf8;
+  vertical-align: middle;
+}
+
+.monitor-net > .is-up::before {
+  background: #10b981;
+}
+
+/* System status */
+.card-status {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: calc(var(--u) * 3);
+  width: calc(var(--icon) * 2.9);
+  padding: calc(var(--u) * 4);
+}
+
+.card-status > span {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  border-radius: calc(var(--u) * 6);
+  background: rgb(255 255 255 / 0.12);
+}
+
+.card-status svg {
+  width: calc(var(--u) * 15);
+  fill: currentColor;
+}
+
+.card-status .line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.card-status .charge {
+  fill: #4ade80;
+}
+
+.status-lang {
+  font-size: calc(var(--u) * 10);
+  font-weight: 700;
+}
+
+/* File shelf */
+.card-shelf {
+  justify-content: center;
+  gap: calc(var(--u) * 13);
+  width: calc(var(--icon) * 2.4);
+}
+
+.card-shelf > span {
+  display: grid;
+}
+
+.card-shelf b {
+  font-size: calc(var(--u) * 18);
+  line-height: 1;
+}
+
+.card-shelf small {
+  font-size: calc(var(--u) * 10);
+  opacity: 0.7;
+}
+
+.shelf-files {
+  position: relative;
+  width: calc(var(--u) * 25);
+  height: calc(var(--u) * 32);
+}
+
+.shelf-files > i {
+  position: absolute;
+  inset: 0;
+  border-radius: calc(var(--u) * 4);
+  background: linear-gradient(#fff, #d5dded);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  transform-origin: 50% 100%;
+  transition: rotate 0.3s ease;
+}
+
+.shelf-files > i:nth-child(1) {
+  rotate: 14deg;
+  background: linear-gradient(#ffd48a, #ff9d5c);
+}
+
+.shelf-files > i:nth-child(2) {
+  rotate: 5deg;
+  background: linear-gradient(#a7dcff, #5aa7f5);
+}
+
+.shelf-files > i:nth-child(3) {
+  rotate: -5deg;
+}
+
+/* Your phrases */
+.card-quote {
+  justify-content: center;
+  width: calc(var(--icon) * 3.5);
+  padding: 0 calc(var(--u) * 12);
+  font-size: calc(var(--u) * 13);
+  font-weight: 500;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+  text-wrap: balance;
+}
+
+/* ------------------------------------------------------------- The scene */
+
+.cards-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 520px;
+  margin-top: 56px;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 30px;
+  corner-shape: squircle;
+  box-shadow: 0 40px 90px rgb(0 0 0 / 0.4);
+}
+
+.cards-wall {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cards-air,
+.cards-dock {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The cards waiting for a place: larger than in the Dock, over the desktop. */
+.cards-air {
+  --icon: 66px;
+  flex: 1;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: center;
+  justify-content: center;
+  gap: 40px 34px;
+  padding: 48px 36px 24px;
+}
+
+.cards-air .dock-card {
+  background-color: rgb(24 26 31 / 0.62);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.16),
+    0 18px 40px rgb(0 0 0 / 0.34);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  backdrop-filter: blur(20px) saturate(170%);
+}
+
+.cards-air .widget-float {
+  animation: card-float 5s ease-in-out infinite alternate;
+  animation-delay: calc(var(--order) * -1.3s);
+}
+
+.cards-stage:not([data-live]) .widget-float,
+.widget.is-dragged .widget-float {
+  animation-play-state: paused;
+}
+
+@keyframes card-float {
+  from {
+    translate: 0 -5px;
+  }
+  to {
+    translate: 0 5px;
+  }
+}
+
+.cards-shelf {
+  position: relative;
+  align-self: center;
+  max-width: 100%;
+  margin-bottom: 20px;
+}
+
+.cards-glass {
+  position: absolute;
+  inset: 0;
+  border-radius: 21px;
+  background: var(--site-dock-glass-tint);
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 0.14),
+    0 12px 32px -10px rgb(0 0 0 / 0.38),
+    var(--site-dock-glass-rim);
+  -webkit-backdrop-filter: blur(var(--site-dock-glass-blur)) saturate(180%);
+  backdrop-filter: blur(var(--site-dock-glass-blur)) saturate(180%);
+}
+
+.cards-dock {
+  --icon: 46px;
+  position: relative;
+  align-items: center;
+  gap: calc(var(--icon) * 0.2);
+  padding: 8px 10px;
+}
+
+.cards-app {
+  position: relative;
+  flex: none;
+  width: var(--icon);
+  height: var(--icon);
+}
+
+.cards-app img {
+  width: 100%;
+  height: 100%;
+}
+
+.cards-app > i {
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  translate: -50% 0;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.85);
+}
+
+.widget {
+  position: relative;
+  flex: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.widget .dock-card.dock-card {
+  margin: 0;
+}
+
+.widget:hover {
+  z-index: 2;
+}
+
+@media (hover: hover) {
+  .cards-stage[data-ready] .widget {
+    cursor: grab;
+  }
+}
+
+.widget.is-dragged {
+  z-index: 10;
+  cursor: grabbing;
+  filter: drop-shadow(0 18px 26px rgb(0 0 0 / 0.45));
+}
+
+.widget-name {
+  position: absolute;
+  top: calc(100% + 9px);
+  left: 50%;
+  translate: -50% 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: #fff;
+  text-shadow: 0 1px 6px rgb(0 0 0 / 0.7);
+  transition: opacity 0.2s;
+}
+
+.cards-dock .widget-name {
+  opacity: 0;
+}
+
+/* As when macOS edits its widgets: a badge to add a card, or to take it out. */
+.widget-badge {
+  position: absolute;
+  top: -12px;
+  left: -12px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgb(240 240 244 / 0.95);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.4);
+  cursor: pointer;
+  transition:
+    opacity 0.15s,
+    scale 0.15s;
+}
+
+.widget-badge::before,
+.widget-badge::after {
+  content: "";
+  grid-area: 1 / 1;
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: #1d1d1f;
+}
+
+.cards-air .widget-badge {
+  background: #30d158;
+}
+
+.cards-air .widget-badge::before,
+.cards-air .widget-badge::after {
+  background: #fff;
+}
+
+.cards-air .widget-badge::after {
+  rotate: 90deg;
+}
+
+.cards-dock .widget-badge {
+  width: 20px;
+  height: 20px;
+}
+
+.cards-dock .widget-badge::after {
+  display: none;
+}
+
+@media (hover: hover) {
+  .cards-dock .widget:not(:hover, :focus-within) .widget-badge {
+    opacity: 0;
+    scale: 0.6;
+  }
+}
+
+.cards-stage:not([data-ready]) .widget-badge {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  .cards-air {
+    --icon: 54px;
+    gap: 36px 26px;
+  }
+}
+
+@media (max-width: 639px) {
+  .cards-stage {
+    min-height: 560px;
+    border-radius: 24px;
+  }
+
+  .cards-air {
+    --icon: 44px;
+    gap: 34px 18px;
+    padding: 34px 14px 20px;
+  }
+
+  .cards-shelf {
+    margin-bottom: 14px;
+  }
+
+  /* A phone keeps one app: the cards are the story. */
+  .cards-app ~ .cards-app {
+    display: none;
+  }
+
+  /* Until the script knows how many fit. */
+  .cards-stage:not([data-ready]) .cards-dock .widget:not([data-widget="media"]) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cards-air .widget-float {
+    animation: none;
+  }
+}

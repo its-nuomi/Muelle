@@ -20,8 +20,8 @@ use crate::{mascot, menubar::MenuBar, moments};
 use super::{
     APP_BADGES_CHANGED, ATTENTION_HOPS, App, BIN_QUERY, BIN_STATE, BREAK_CHECK_MS, BREAK_TIMER,
     Bounce, CHARGING_AGAIN, Entry, HIDE_DELAY_MS, HIDE_TIMER, MAIN_WINDOW, MASCOT_POLL_MS,
-    MASCOT_TIMER, RUNNING_LAUNCH_HOPS, Role, WELCOME_DELAY_MS, WELCOME_RETRY_MS, WELCOME_TIMER,
-    WELCOME_TRIES, window_of,
+    MASCOT_TIMER, QUIET_CHANGED, RUNNING_LAUNCH_HOPS, Role, WELCOME_DELAY_MS, WELCOME_RETRY_MS,
+    WELCOME_TIMER, WELCOME_TRIES, window_of,
 };
 
 pub(super) fn app_has_attention(
@@ -197,7 +197,7 @@ pub(super) fn query_bin_in_background() {
             }
         });
     if let Err(error) = spawned {
-        BIN_QUERY.0.store(0, Ordering::Release);
+        BIN_QUERY.reset();
         eprintln!("muelle: no se pudo consultar la Papelera: {error}");
     }
 }
@@ -291,7 +291,7 @@ impl App {
     }
 
     /// The dock's inner rim from `from` to `to` along it, in dock pixels.
-    fn rim(&self, from: f32, to: f32) -> Option<mascot::Place> {
+    pub(super) fn rim(&self, from: f32, to: f32) -> Option<mascot::Place> {
         let frame = self.stage.as_ref()?.frame;
         // The rim is the dock's side away from the screen edge (dock
         // coordinate across = 0), and the walk runs along the dock.
@@ -499,9 +499,17 @@ impl App {
     pub(super) fn sync_taskband(&mut self) {
         let window = HWND(MAIN_WINDOW.load(Ordering::Relaxed) as *mut _);
         crate::overlays::start(window);
-        let need_watch =
-            self.attention_enabled || (self.config.menu_bar && self.config.menu_bar_notifications);
-        if need_watch {
+        let has_bell =
+            self.config.menu_bar_notifications && (self.config.menu_bar || self.config.dock_status);
+        if !has_bell {
+            self.quiet = None;
+        } else if self.quiet.is_none() {
+            self.quiet = Some(muelle_shell::quiet::Watch::start(
+                window.0 as isize,
+                QUIET_CHANGED,
+            ));
+        }
+        if self.attention_enabled || has_bell {
             // The badges and active toasts Windows keeps in its notification
             // database (Outlook and other web apps, Chrome PWAs, Telegram...).
             if self.app_badges.is_none() {
@@ -522,16 +530,72 @@ impl App {
         let Some(watch) = &self.app_badges else {
             return Ok(());
         };
-        let toasts = watch.toasts();
+        let risen = watch.take_risen();
         if self.attention_enabled {
             self.badge_counts = watch.badges();
             self.sync_badge_visuals()?;
             self.render()?;
         }
-        if let Some(bar) = &mut self.menubar {
-            bar.set_notifications(&self.gfx, toasts)?;
+        self.sync_bells()?;
+        if self.attention_enabled {
+            self.announce_badges(&risen)?;
         }
         Ok(())
+    }
+
+    /// Brings the bells of the menu bar and the status card up to date.
+    pub(super) fn sync_bells(&mut self) -> Result<()> {
+        let toasts = self
+            .app_badges
+            .as_ref()
+            .map_or_else(Default::default, muelle_shell::app_badges::Watch::toasts);
+        let silenced = self.notifications_silenced();
+        if let Some(bar) = &mut self.menubar {
+            bar.set_notifications(&self.gfx, toasts, silenced)?;
+        }
+        self.refresh_dock_status_snapshot();
+        Ok(())
+    }
+
+    pub(super) fn notifications_silenced(&self) -> bool {
+        self.quiet
+            .as_ref()
+            .is_some_and(muelle_shell::quiet::Watch::is_silenced)
+    }
+
+    /// Bounces the icons whose badge rose and brings a hidden dock out for
+    /// them: many apps raise it without flashing their taskbar button. Toasts
+    /// alone do not, as Windows shows those itself.
+    fn announce_badges(
+        &mut self,
+        risen: &std::collections::HashMap<String, muelle_shell::app_badges::Badge>,
+    ) -> Result<()> {
+        if risen.is_empty() {
+            return Ok(());
+        }
+        // The app in front needs no announcing, as with a taskbar flash.
+        let foreground = tracker::foreground_window();
+        let front = self
+            .windows
+            .iter()
+            .find(|window| window.hwnd == foreground && !window.minimized)
+            .map(|window| window.app_id.as_str());
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| entry_badge(risen, entry).is_some())
+            .filter_map(|entry| entry.id.clone())
+            .filter(|id| Some(id.as_str()) != front)
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if animations_enabled() {
+            for id in ids {
+                self.start_bounce(id, Some(ATTENTION_HOPS * bounce::HOP_SECONDS));
+            }
+        }
+        self.peek_for_attention(ATTENTION_HOPS * bounce::HOP_SECONDS)
     }
 
     /// Starts or stops the break reminder's minute (see `break_tick`).
@@ -589,12 +653,14 @@ impl App {
         if self.bounces.contains_key(&id) {
             return;
         }
+        let launching = until.is_none();
         let until = until.or_else(|| {
             tracker::is_running(&id).then_some(RUNNING_LAUNCH_HOPS * bounce::HOP_SECONDS)
         });
         self.bounces.entry(id).or_insert(Bounce {
             start: Instant::now(),
             until,
+            launching,
         });
         self.last_frame = Instant::now();
     }
@@ -893,11 +959,11 @@ mod attention_tests {
 
 #[cfg(test)]
 mod performance_tests {
-    use super::super::BinQueryGate;
+    use super::super::QueryGate;
 
     #[test]
     fn recycle_notifications_share_one_scan_and_preserve_the_last_change() {
-        let gate = BinQueryGate::new();
+        let gate = QueryGate::new();
         assert!(gate.request());
         gate.begin_pass();
         for _ in 0..10_000 {
@@ -911,7 +977,7 @@ mod performance_tests {
 
     #[test]
     fn quiet_recycle_scan_allows_the_next_independent_scan() {
-        let gate = BinQueryGate::new();
+        let gate = QueryGate::new();
         assert!(gate.request());
         gate.begin_pass();
         assert!(!gate.needs_another_pass());

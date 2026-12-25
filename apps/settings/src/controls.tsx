@@ -40,8 +40,6 @@ export function Row({ label, hint, icon, stacked, children }: RowProps) {
 interface SubRowProps extends Omit<RowProps, "icon"> {
   /** Whether the option it depends on is on; the row folds away while it is off. */
   open: boolean;
-  /** Optional visual preview shown above the row inside the collapsible sub-row. */
-  preview?: ReactNode;
 }
 
 /**
@@ -49,11 +47,10 @@ interface SubRowProps extends Omit<RowProps, "icon"> {
  * mounted so it can fold open and shut, and is `inert` while folded so the
  * keyboard and screen readers skip it.
  */
-export function SubRow({ open, preview, ...row }: SubRowProps) {
+export function SubRow({ open, ...row }: SubRowProps) {
   return (
     <div className="row-sub" data-open={open} inert={!open}>
       <div className="row-sub-clip">
-        {preview ? <div className="row-sub-preview">{preview}</div> : null}
         <Row {...row} />
       </div>
     </div>

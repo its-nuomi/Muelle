@@ -197,3 +197,32 @@ fn centurion_checks_lengths_nested_errors_and_radio_disconnects() {
         }
     }
 }
+
+fn blackshark_reply(kind: u8, status: u8, value: u8) -> Vec<u8> {
+    let mut raw = vec![0; 64];
+    raw[..14].copy_from_slice(&[
+        2, status, 0x60, 0, 0, 0, 5, 0, 0, 0x80, 0x21, kind, 1, value,
+    ]);
+    raw
+}
+
+#[test]
+fn blackshark_reads_the_answer_past_notices_and_knows_a_headset_that_is_off() -> Result<()> {
+    let mut request = vec![0; 64];
+    request[..11].copy_from_slice(&[2, 0, 0x60, 0, 0, 0, 4, 0, 0, 0x80, 0x21]);
+    request[62] = 0xc7; // XOR of the bytes above.
+    let ask = |replies: Vec<Vec<u8>>| {
+        let mut wire = Script(VecDeque::from([(request.clone(), replies)]));
+        read(Model::BlackSharkV3, &mut wire)
+    };
+    for level in [0, 73, 100] {
+        let replies = vec![blackshark_reply(2, 2, 12), blackshark_reply(1, 2, level)];
+        assert_eq!(ask(replies)?, Some(reading(Some(level))));
+    }
+    assert_eq!(ask(vec![blackshark_reply(1, 2, 0xff)])?, None);
+    assert!(ask(vec![blackshark_reply(1, 2, 101)]).is_err());
+    assert!(ask(vec![blackshark_reply(1, 0, 50)]).is_err());
+    assert!(ask(vec![blackshark_reply(2, 2, 50)]).is_err());
+    assert!(ask(vec![vec![2, 2, 0x60]]).is_err());
+    Ok(())
+}

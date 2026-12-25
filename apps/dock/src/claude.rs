@@ -104,7 +104,7 @@ fn remove(dir: &Path, key: &str) {
     let _ = std::fs::remove_file(ask_path(dir, key));
 }
 
-/// The notice the bar should show: the newest. Expired ones are dropped.
+/// The notice to show: the newest. Expired ones are dropped.
 pub fn pending() -> Option<Notice> {
     let dir = directory()?;
     pick(&dir, now_ms())
@@ -118,6 +118,28 @@ fn pick(dir: &Path, now: u64) -> Option<Notice> {
         remove(dir, &notice.key);
     }
     live.into_iter().max_by_key(|notice| notice.created_ms)
+}
+
+/// The notice to show now. With nowhere to show it, or with Claude Code
+/// already in front, there is nothing to say and they are dropped.
+pub fn next(shown: bool) -> Option<Notice> {
+    let mut next = pending();
+    while let Some(notice) = &next {
+        if shown && !in_front(notice) {
+            break;
+        }
+        dismiss(notice);
+        next = pending();
+    }
+    next
+}
+
+/// Brings the window Claude Code runs in to the front, and closes the notice.
+pub fn open(notice: &Notice) {
+    if notice.window != 0 {
+        muelle_shell::launcher::activate(&[notice.window]);
+    }
+    dismiss(notice);
 }
 
 /// Closes a notice.
@@ -165,7 +187,7 @@ pub fn hook_main() {
 fn enabled() -> bool {
     matches!(
         muelle_config::load(&muelle_config::default_path()),
-        Ok(Some(config)) if config.menu_bar && config.menu_bar_island_ai_notices
+        Ok(Some(config)) if config.claude_notices()
     )
 }
 

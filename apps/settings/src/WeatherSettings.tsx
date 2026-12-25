@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type Config, type LocatedWeather, type WeatherCity, type WeatherLocationMode, locateWeather, searchWeatherCities, cancelWeatherLocation, openWeatherLocationSettings } from "./config";
-import { Card, Row, SubRow, Toggle, Select, VisualChoices } from "./controls";
+import { Row, SubRow, Toggle, Select, VisualChoices } from "./controls";
 import type { WeatherStyle } from "./config";
 import type { Texts } from "./i18n";
-import { WeatherCardPreview, WeatherStylePreview } from "./visuals";
+import { DockCardIcon, WeatherStylePreview } from "./visuals";
 
 /** Location consent belongs to this foreground process. Enabled weather obtains
  * its first fix here; the Dock never opens permission prompts in the background. */
@@ -156,10 +156,8 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
     && config.weatherAutoCity.longitudeE2 === config.weatherLocation?.longitudeE2 ? config.weatherAutoCity.label : "";
 
   const style = config.weatherStyle ?? "sky";
-  return <Card title={t.weatherTitle}>
-    <WeatherCardPreview on={!!config.weather} style={style} compact={!!config.weatherCompact}
-      degrees={config.weatherTemperatureUnit === "fahrenheit" ? "64°" : "18°"} wallpaper={wallpaper} />
-    <Row label={t.weatherShow} hint={t.weatherHint}>
+  return <>
+    <Row icon={<DockCardIcon widget="weather" config={config} />} label={t.weatherShow} hint={t.weatherHint}>
       <Toggle label={t.weatherShow} checked={!!config.weather} onChange={toggle} />
     </Row>
     <SubRow label={t.weatherLocation} open={!!config.weather}>
@@ -221,6 +219,5 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
         </li>)}
       </ul> : null}
     </SubRow>
-
-  </Card>;
+  </>;
 }
