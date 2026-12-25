@@ -418,6 +418,14 @@ impl App {
             }
             None
         } else if windows.is_empty() {
+            if self.windows_of_on(&id, None).is_empty()
+                && self
+                    .menubar
+                    .as_ref()
+                    .is_some_and(|bar| bar.activate_tray_app(&id))
+            {
+                return None;
+            }
             self.start_bounce(id.clone(), None);
             Some(Outside::Open(id))
         } else if windows.len() > 1

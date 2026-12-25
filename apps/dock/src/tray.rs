@@ -107,6 +107,10 @@ impl Interaction {
             let _ = self.signal.sender.try_send(Command::Invoke(id, context));
         });
     }
+
+    pub fn activate_app(&self, app_id: &str, window: HWND) -> bool {
+        self.live.activate_app(app_id, window)
+    }
 }
 
 fn with_uia_fallback(delivered: bool, fallback: impl FnOnce()) {

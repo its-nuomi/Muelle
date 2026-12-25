@@ -330,6 +330,93 @@ impl Live {
         };
         callback.dispatch(context, window, point, rect)
     }
+
+    pub fn activate_app(&self, app_id: &str, window: HWND) -> bool {
+        if !muelle_shell::tracker::is_program(app_id) {
+            return false;
+        }
+        let candidates = {
+            let Ok(state) = self.0.lock() else {
+                return false;
+            };
+            if !state.active {
+                return false;
+            }
+            let preferred = state.preferred;
+            let primary = window.0 as isize;
+            let slot_rect = |id: u64| {
+                let hit = |slots: &Vec<(u64, RECT)>| {
+                    slots
+                        .iter()
+                        .find_map(|(slot, rect)| (*slot == id).then_some(*rect))
+                };
+                state
+                    .geometry
+                    .get(&preferred)
+                    .and_then(hit)
+                    .or_else(|| state.geometry.get(&primary).and_then(hit))
+                    .or_else(|| state.geometry.values().find_map(hit))
+            };
+            let promoted: HashMap<Key, RECT> = state
+                .promoted
+                .iter()
+                .map(|(&id, &key)| (key, slot_rect(id).unwrap_or_default()))
+                .collect();
+            state
+                .entries
+                .iter()
+                .map(|(key, entry)| {
+                    let rect = promoted.get(key).copied();
+                    (entry.callback, rect)
+                })
+                .collect::<Vec<_>>()
+        };
+        let self_pid = std::process::id();
+        let mut matches = HashMap::<u32, bool>::new();
+        let Some((callback, rect)) = pick_app_callback(&candidates, self_pid, |pid| {
+            *matches.entry(pid).or_insert_with(|| {
+                muelle_shell::tracker::process_image(pid)
+                    .is_some_and(|image| muelle_shell::tracker::normalize_id(&image) == app_id)
+            })
+        }) else {
+            return false;
+        };
+        if callback.pid != window_pid(owner(callback.hwnd)) {
+            return false;
+        }
+        let rect = rect.unwrap_or_default();
+        let point = if rect.right > rect.left && rect.bottom > rect.top {
+            POINT {
+                x: rect.left + (rect.right - rect.left) / 2,
+                y: rect.top + (rect.bottom - rect.top) / 2,
+            }
+        } else {
+            POINT::default()
+        };
+        callback.dispatch(false, window, point, rect)
+    }
+}
+
+fn pick_app_callback(
+    candidates: &[(Callback, Option<RECT>)],
+    self_pid: u32,
+    mut matches_app: impl FnMut(u32) -> bool,
+) -> Option<(Callback, Option<RECT>)> {
+    let mut fallback = None;
+    for &(callback, rect) in candidates {
+        if !(WM_USER..=0xffff).contains(&callback.message)
+            || callback.pid == 0
+            || callback.pid == self_pid
+            || !matches_app(callback.pid)
+        {
+            continue;
+        }
+        if rect.is_some() {
+            return Some((callback, rect));
+        }
+        fallback.get_or_insert((callback, None));
+    }
+    fallback
 }
 
 fn replace_image(slot: &mut Option<Arc<IconImage>>, image: IconImage) {
@@ -880,5 +967,38 @@ mod tests {
         live.active(false);
         assert!(live.picture(identity.into()).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn pick_app_callback_prefers_promoted_and_skips_invalid_or_self() {
+        let cb = |pid, message, uid| Callback {
+            hwnd: 1,
+            uid,
+            pid,
+            message,
+            version: 4,
+        };
+        let rect = RECT {
+            left: 100,
+            top: 0,
+            right: 124,
+            bottom: 32,
+        };
+        let candidates = [
+            (cb(0, WM_USER + 1, 1), Some(rect)),
+            (cb(42, WM_USER + 1, 2), Some(rect)),
+            (cb(100, WM_USER - 1, 3), Some(rect)),
+            (cb(100, WM_USER + 2, 4), None),
+            (cb(100, WM_USER + 3, 5), Some(rect)),
+        ];
+        let picked = pick_app_callback(&candidates, 42, |pid| pid == 100);
+        assert_eq!(picked.map(|(c, r)| (c.uid, r)), Some((5, Some(rect))));
+
+        let overflow_only = [(cb(100, WM_USER + 2, 4), None)];
+        assert_eq!(
+            pick_app_callback(&overflow_only, 42, |pid| pid == 100).map(|(c, r)| (c.uid, r)),
+            Some((4, None))
+        );
+        assert!(pick_app_callback(&candidates, 42, |_| false).is_none());
     }
 }

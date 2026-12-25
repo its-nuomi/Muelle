@@ -338,6 +338,12 @@ impl MenuBar {
         }
     }
 
+    pub fn activate_tray_app(&self, app_id: &str) -> bool {
+        self.tray_input
+            .as_ref()
+            .is_some_and(|tray| tray.activate_app(app_id, self.hwnd))
+    }
+
     pub fn set_app_name(&mut self, gfx: &Gfx, name: &str) -> Result<()> {
         // The transient music popup is keyboard-active, not a new document
         // app. Keep the app name that was shown when the user opened it.
